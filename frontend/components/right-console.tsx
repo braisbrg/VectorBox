@@ -200,7 +200,8 @@ export function RightConsole({
                                                         <span className="text-fg-2">{inspectedMovie.metacritic_rating}/100</span>
                                                     </div>
                                                 )}
-                                                {inspectedMovie.rating != null && (
+                                                {/* TMDB pone 0 cuando nadie ha votado: no es una nota. */}
+                                                {inspectedMovie.rating != null && inspectedMovie.rating > 0 && (
                                                     <div className="flex justify-between text-[10px]">
                                                         <span className="text-fg-3">TMDB</span>
                                                         <span className="text-fg-2">{inspectedMovie.rating.toFixed(1)}/10</span>

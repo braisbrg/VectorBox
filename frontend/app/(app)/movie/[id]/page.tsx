@@ -203,6 +203,8 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                         leer — un 8,4 de 12 votos y otro de 18.000 se pintaban iguales.
                         Sin dato se deja "—" con la etiqueta puesta: que la hayamos
                         mirado y no exista es información, y borrar la celda lo esconde.
+                        Y el 0 de TMDB es «nadie ha votado», no una nota: 961 películas
+                        lo tenían el 2026-11-21 y se pintaban "0/10".
 
                         Letterboxd sigue fuera: `Movie.letterboxd_rating` no lo escribe
                         nadie (verificado de nuevo hoy), y la ★ real sólo existe en la
@@ -211,7 +213,7 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                         {[
                             { l: "IMDb", v: movie.imdb_rating, max: "10", n: movie.imdb_vote_count },
                             { l: "META", v: movie.metacritic_rating, max: "100", n: null },
-                            { l: "TMDB", v: movie.vote_average != null ? Number(movie.vote_average.toFixed(1)) : null, max: "10", n: movie.vote_count },
+                            { l: "TMDB", v: movie.vote_average ? Number(movie.vote_average.toFixed(1)) : null, max: "10", n: movie.vote_count },
                         ].map((s) => (
                             <div key={s.l} className="py-2.5">
                                 <div className="font-display text-lg leading-none text-fg">

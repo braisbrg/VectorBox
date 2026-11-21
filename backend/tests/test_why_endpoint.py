@@ -147,3 +147,28 @@ async def test_why_404_when_movie_missing():
     with pytest.raises(HTTPException) as exc:
         await _handler()(request=None, tmdb_id=999999, current_user=_token(), db=db, qdrant=qdrant)
     assert exc.value.status_code == 404
+
+
+async def _why_for(target):
+    db = _db_with_results([_scalar_result(target), _rows_result([]), _scalars_all_result([])])
+    qdrant = Mock()
+    qdrant.get_vector = AsyncMock(return_value=None)
+    qdrant.get_vectors_batch = AsyncMock(return_value={})
+    return await _handler()(request=None, tmdb_id=target.tmdb_id, current_user=_token(), db=db, qdrant=qdrant)
+
+
+@pytest.mark.asyncio
+async def test_gem_reads_tmdb_votes_on_their_own_scale():
+    """2026-11-21: without an IMDb count the TMDB count was compared with the IMDb
+    thresholds as is, ~40x too obscure (users.py scales it; median ratio 41). 1.500 TMDB
+    votes is a ~60k-vote film on IMDb, not an under-watched one."""
+    out = await _why_for(_movie(1, 100, "Known on TMDB only", vectorbox_score=80.0,
+                                imdb_vote_count=None, vote_count=1500))
+    assert out["gem"] is None
+
+
+@pytest.mark.asyncio
+async def test_no_q_gives_no_gems_share():
+    """2026-11-21: a film with no VBS got an invented quality of 50 in the gems leg."""
+    out = await _why_for(_movie(1, 100, "No Q", vectorbox_score=None, imdb_vote_count=1000))
+    assert out["trident"]["gems"] == 0

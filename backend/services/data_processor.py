@@ -234,8 +234,6 @@ class DataProcessor:
             if key in movies_map:
                 # Additive: only set is_liked, never touch other fields
                 movies_map[key]["is_liked"] = True
-                if movies_map[key].get("rating") is None:
-                    movies_map[key]["implicit_rating"] = 4.0
             else:
                 # New entry — normalize URI (boxd.it short URLs → None, matched by title+year in upload.py)
                 movies_map[key] = {
@@ -243,7 +241,6 @@ class DataProcessor:
                     "year": DataProcessor._year(row),
                     "letterboxd_uri": DataProcessor._normalize_uri(row.get('Letterboxd URI')),
                     "rating": None,
-                    "implicit_rating": 4.0,
                     "watched_date": None,
                     "review": None,
                     "is_watchlist": False,

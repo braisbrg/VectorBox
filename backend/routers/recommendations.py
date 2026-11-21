@@ -23,6 +23,8 @@ from services.tmdb_client import TMDBClient
 from services.qdrant_service import QdrantService
 from services.feed_service import FeedService
 from services.provider_service import ProviderService
+from services.recommendation_engine import runtime_at_most
+from routers.users import GEM_IMDB_VOTES, GEM_TMDB_VOTES
 from dependencies import get_tmdb_client, get_qdrant_service, get_current_user, get_current_or_anonymous_user, get_embedding_service, get_redis
 from limiter import limiter
 from models.schemas import TokenResponse
@@ -182,6 +184,27 @@ async def get_user_clusters(
     return cluster_infos
 
 
+def _why_library_query(user_id: int, tmdb_id: int):
+    """The rated films "why this film" explains from, capped at 300 for the vector fetch.
+
+    Best-rated first, then most recently watched: anchors and the auteur count read
+    the 4★+ films, so those are the ones the cap must keep. It ordered by
+    `created_at` (the import timestamp) until 2026-11-21, and for the one user over
+    the cap (1.737 rated) the 300 it kept held 26 of their 275 films rated 4.5★+.
+    """
+    return (
+        select(UserRating, Movie)
+        .join(Movie, Movie.id == UserRating.movie_id)
+        .where(
+            UserRating.user_id == user_id,
+            UserRating.rating.isnot(None),
+            Movie.tmdb_id != tmdb_id,
+        )
+        .order_by(desc(UserRating.rating), desc(UserRating.watched_date).nullslast(), UserRating.id)
+        .limit(300)
+    )
+
+
 @router.get("/why/{tmdb_id}")
 @limiter.limit("30/minute")
 async def why_this_film(
@@ -219,20 +242,7 @@ async def why_this_film(
     # asymmetric vector space (see CLAUDE.md embedding hygiene).
     target_vec = await qdrant.get_vector(tmdb_id)
 
-    # User's rated library (most recent 300 caps the vector fetch).
-    rated_rows = (
-        await db.execute(
-            select(UserRating, Movie)
-            .join(Movie, Movie.id == UserRating.movie_id)
-            .where(
-                UserRating.user_id == user_id,
-                UserRating.rating.isnot(None),
-                Movie.tmdb_id != tmdb_id,
-            )
-            .order_by(desc(UserRating.created_at))
-            .limit(300)
-        )
-    ).all()
+    rated_rows = (await db.execute(_why_library_query(user_id, tmdb_id))).all()
 
     neighbors: list[dict] = []
     anchors: list[dict] = []
@@ -337,12 +347,16 @@ async def why_this_film(
                 "note": f"{auteur_matches} film{'s' if auteur_matches != 1 else ''} of theirs rated 4★+",
             }
 
-    # Gem signal: high quality x low visibility.
-    votes = movie.imdb_vote_count or movie.vote_count or 0
-    quality = (movie.vectorbox_score or 50.0) / 100.0
-    obscurity = 1.0 if votes < 5000 else 0.6 if votes < 20000 else 0.3 if votes < 100000 else 0.1
+    # Gem signal: high quality x low visibility. The thresholds are IMDb counts; a
+    # film without one is measured by TMDB's, scaled as routers/users.py scales it.
+    # Until 2026-11-21 the TMDB count was read as an IMDb one (~40x too obscure),
+    # and a film with no Q got an invented 50 in the gems leg.
+    fame = movie.imdb_vote_count or (movie.vote_count or 0) * (GEM_IMDB_VOTES // GEM_TMDB_VOTES)
+    quality = (movie.vectorbox_score or 0) / 100.0
+    obscurity = 1.0 if fame < 5000 else 0.6 if fame < 20000 else 0.3 if fame < 100000 else 0.1
     gem_out = (
-        {"vote_count": votes, "note": f"under-watched · Q{round((movie.vectorbox_score or 0)):d}"}
+        {"vote_count": movie.imdb_vote_count or movie.vote_count or 0,
+         "note": f"under-watched · Q{round((movie.vectorbox_score or 0)):d}"}
         if obscurity >= 0.6 and quality >= 0.7
         else None
     )
@@ -381,6 +395,41 @@ async def why_this_film(
     }
 
 
+def _space_queries(user_id: int):
+    """The two capped reads behind the taste map: rated films (the map) and watchlist
+    (context), capped separately so a fresh watchlist cannot crowd out the library.
+
+    Recency is `watched_date` for the library and `watchlist_rank` (1 = added last)
+    for the watchlist. Both caps ordered by `created_at` until 2026-11-21, which is
+    the import timestamp: one user's 1.737 rated rows shared 83 distinct seconds, so
+    "the latest 450" was whatever order the ZIP was written in.
+    """
+    rated_q = (
+        select(UserRating, Movie)
+        .join(Movie, Movie.id == UserRating.movie_id)
+        .where(
+            UserRating.user_id == user_id,
+            UserRating.rating.isnot(None),
+            UserRating.is_rejected.is_(False),
+        )
+        .order_by(desc(UserRating.watched_date).nullslast(), desc(UserRating.rating), UserRating.id)
+        .limit(450)
+    )
+    watch_q = (
+        select(UserRating, Movie)
+        .join(Movie, Movie.id == UserRating.movie_id)
+        .where(
+            UserRating.user_id == user_id,
+            UserRating.rating.is_(None),
+            UserRating.is_watchlist.is_(True),
+            UserRating.is_rejected.is_(False),
+        )
+        .order_by(UserRating.watchlist_rank.asc().nulls_last(), UserRating.id)
+        .limit(150)
+    )
+    return rated_q, watch_q
+
+
 @router.get("/space")
 @limiter.limit("10/minute")
 async def vector_space(
@@ -404,32 +453,7 @@ async def vector_space(
 
     user_id = current_user.user_id
 
-    # Cap rated and watchlist separately — rated films are the substance of
-    # the map ("seen"), watchlist is context ("unseen"). A single recency cap
-    # let a freshly-imported watchlist crowd out the rated library.
-    rated_q = (
-        select(UserRating, Movie)
-        .join(Movie, Movie.id == UserRating.movie_id)
-        .where(
-            UserRating.user_id == user_id,
-            UserRating.rating.isnot(None),
-            UserRating.is_rejected.is_(False),
-        )
-        .order_by(desc(UserRating.created_at))
-        .limit(450)
-    )
-    watch_q = (
-        select(UserRating, Movie)
-        .join(Movie, Movie.id == UserRating.movie_id)
-        .where(
-            UserRating.user_id == user_id,
-            UserRating.rating.is_(None),
-            UserRating.is_watchlist.is_(True),
-            UserRating.is_rejected.is_(False),
-        )
-        .order_by(desc(UserRating.created_at))
-        .limit(150)
-    )
+    rated_q, watch_q = _space_queries(user_id)
     rows = list((await db.execute(rated_q)).all()) + list((await db.execute(watch_q)).all())
     if len(rows) < 3:
         return {"points": [], "centroid": None, "clusters": [], "total": 0}
@@ -680,7 +704,7 @@ async def get_watchlist(
 
     # Push scalar filters to DB
     if runtime_min: stmt = stmt.where(Movie.runtime >= runtime_min)
-    if runtime_max: stmt = stmt.where(Movie.runtime <= runtime_max)
+    if runtime_max: stmt = stmt.where(runtime_at_most(runtime_max))
     if year_min: stmt = stmt.where(Movie.year >= year_min)
     if year_max: stmt = stmt.where(Movie.year <= year_max)
     if min_rating: stmt = stmt.where(Movie.vectorbox_score >= min_rating)
@@ -1177,9 +1201,17 @@ async def export_web_watches_csv(
     db: AsyncSession = Depends(get_db),
 ):
     """F-22: Letterboxd-import-compatible CSV of the user's web-marked
-    watches. Columns: Letterboxd URI (preferred), Title, Year, WatchedDate.
+    watches. Columns: Letterboxd URI (preferred), Title, Year.
     See https://letterboxd.com/about/importing-data/. Title+Year is the
-    fallback match when URI is missing."""
+    fallback match when URI is missing.
+
+    No WatchedDate, on purpose. The only date we hold is `created_at`, the day the
+    row was made here, not the day the film was seen, and Letterboxd logs every
+    dated row as a diary entry. Until 2026-11-21 it was written: one user had 47
+    web watches all made on 2026-08-10, so the export would have put 47 diary
+    entries on that day, and the next ZIP import would have read them back as real
+    `watched_date`s, feeding every recency signal. Without the column Letterboxd
+    marks them watched and leaves the diary alone."""
     import csv
     import io
     from fastapi.responses import StreamingResponse
@@ -1189,13 +1221,12 @@ async def export_web_watches_csv(
 
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["Letterboxd URI", "Title", "Year", "WatchedDate"])
+    writer.writerow(["Letterboxd URI", "Title", "Year"])
     for r in rows:
         writer.writerow([
             _csv_safe(r.letterboxd_uri),
             _csv_safe(r.title),
             _csv_safe(r.year),
-            _csv_safe(r.created_at.date().isoformat() if r.created_at else ""),
         ])
     buf.seek(0)
     return StreamingResponse(

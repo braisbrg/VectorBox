@@ -148,14 +148,10 @@ class MovieFactory:
                 imdb_vote_count=imdb_vote_count,
             )
 
-            # Fallback: TMDB-only score if OMDb unavailable and vote pool is trustworthy.
+            # No TMDB-only fallback formula: with >=10 TMDB votes the VBS already scores
+            # TMDB alone (x0.85), so the old `vote_average*6` branch could never fire
+            # (2026-11-21: stored VBS = score_row on 21.708 of 21.708 films).
             vectorbox_score = vb_score_data.score
-            if (
-                not vectorbox_score
-                and details.get("vote_average")
-                and (details.get("vote_count") or 0) >= 10
-            ):
-                vectorbox_score = round((details["vote_average"] / 10) * 100 * 0.6, 1)
 
             # 3. Process Release Dates
             release_dates_map = self._process_release_dates(details)

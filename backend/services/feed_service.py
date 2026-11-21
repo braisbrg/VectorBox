@@ -219,7 +219,8 @@ async def _post_filter_sections(sections, filters, provider_filter, country, tmd
             return False  # can't verify an unknown film under active filters → drop
         if ymin and (m.year is None or m.year < ymin): return False
         if ymax and (m.year is None or m.year > ymax): return False
-        if maxrt and (m.runtime is None or m.runtime > maxrt): return False
+        # runtime 0 = «no se sabe», no cabe en un tope (runtime_at_most).
+        if maxrt and not (m.runtime and 0 < m.runtime <= maxrt): return False
         if minvbs and (m.vectorbox_score is None or m.vectorbox_score < minvbs): return False
         if genres and not (set(m.genres or []) & genres): return False
         # `is not None` en el umbral: un mínimo de 0 es válido. Y una película sin
