@@ -133,7 +133,13 @@ async def claim_anonymous(
     # nothing to cascade to.
     # `synchronize_session=False` is safe — we delete anon_user immediately after and
     # don't read its ratings collection again.
+    guest_rows = await db.scalar(
+        select(func.count(UserRating.id)).where(UserRating.user_id == anon_user.id)
+    ) or 0
     migrated_count = await move_guest_rows(db, anon_user.id, registered_user_id)
+    account_rows = await db.scalar(
+        select(func.count(UserRating.id)).where(UserRating.user_id == registered_user_id)
+    ) or 0
 
     # Copy tag_preferences from anon → registered if registered has none yet.
     # Guests now save tags server-side directly to the anon row via the same
@@ -172,12 +178,17 @@ async def claim_anonymous(
     # Clear cookie
     _clear_anon_cookie(response)
 
-    # The registered user just inherited ratings; their clusters (probably none —
-    # they're freshly created) need to be built so BYW / picked_for_you / cult_actor
-    # don't return empty on first feed render. Same threshold the carousel uses.
-    if migrated_count >= 5:
+    # Swept BEFORE answering: the browser asks for /feed right after this response.
+    # Queued as a background task behind the clustering, the sweep let that first
+    # feed read the account's pre-claim cache, guest films included (2026-11-21).
+    await _invalidate_user_feed_cache(registered_user_id)
+
+    # The account just inherited ratings; its clusters must include them so BYW /
+    # picked_for_you / cult_actor are not empty or stale. Same 5-row threshold as
+    # the carousel, counted on the account after the merge: `migrated_count` misses
+    # merged rows and every row an existing account already had.
+    if guest_rows and account_rows >= 5:
         background_tasks.add_task(_run_post_claim_clustering, registered_user_id, qdrant)
-    background_tasks.add_task(_invalidate_user_feed_cache, registered_user_id)
 
     logger.info(
         f"[claim-anonymous] Migrated {migrated_count} ratings from "
@@ -192,7 +203,8 @@ async def claim_anonymous(
 
 
 async def _run_post_claim_clustering(user_id: int, qdrant: QdrantService) -> None:
-    """Build clusters for the user who just claimed an anonymous session.
+    """Build clusters for the user who just claimed an anonymous session, then sweep
+    the feed cache again: sections cached while it ran were built without them.
     Background task — owns its own session, never re-raises (AGENTS.md)."""
     from services.clustering_service import ClusteringService
     async with AsyncSessionLocal() as session:
@@ -201,6 +213,7 @@ async def _run_post_claim_clustering(user_id: int, qdrant: QdrantService) -> Non
             await clustering.create_user_clusters(user_id, session, groq_client=None)
         except Exception as e:
             logger.error(f"[claim-anonymous] Clustering failed for user {user_id}: {e}")
+    await _invalidate_user_feed_cache(user_id)
 
 
 async def _invalidate_user_feed_cache(user_id: int) -> None:
