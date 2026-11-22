@@ -47,14 +47,22 @@ export default clerkMiddleware(async (auth, request) => {
         return res;
     };
 
-    // Si está logueado e intenta ir a /login o /register, redirigir a home
+    // Logueado en la landing: a /feed desde aquí, que ya sabe quién es. Así la
+    // landing se pinta en el servidor para todos los demás en vez de esperar a que
+    // cargue Clerk en el navegador para decidir.
+    if (userId && request.nextUrl.pathname === '/') {
+        return finalize(NextResponse.redirect(new URL('/feed', request.url)));
+    }
+
+    // Logueado en /login o /register: pasa por /login?migrate=true, que reclama la
+    // sesión de invitado (si la hay) y luego manda a /feed. Ir directo a /feed
+    // dejaba sin reclamar a quien llegaba aquí ya con la sesión de Clerk puesta.
     if (userId && (request.nextUrl.pathname.startsWith('/login') ||
         request.nextUrl.pathname.startsWith('/register'))) {
-        // Allow /login?migrate=true to proceed (onboarding migration needs the login page)
         const isMigrate = request.nextUrl.pathname.startsWith('/login') &&
             request.nextUrl.searchParams.get('migrate') === 'true';
         if (!isMigrate) {
-            return finalize(NextResponse.redirect(new URL('/feed', request.url)));
+            return finalize(NextResponse.redirect(new URL('/login?migrate=true', request.url)));
         }
     }
 

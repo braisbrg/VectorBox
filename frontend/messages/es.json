@@ -93,7 +93,7 @@
         "rate_start": "PUNTÚA PELÍCULAS PARA EMPEZAR",
         "no_account_needed": "No necesitas cuenta para empezar a puntuar",
         "guest_unlock": "prueba el modo invitado · 15 puntuaciones para desbloquear →",
-        "migrating": "Migrando tus puntuaciones…",
+        "migrating": "Preparando tu perfil…",
         "already": "¿ya tienes cuenta? · inicia sesión",
         "try_guest": "probar modo invitado →",
         "signin_sub": "bienvenido de nuevo. ⌘K está a un atajo."
@@ -146,7 +146,16 @@
         "why_link": "i motivo →",
         "full_page": "⊞ página completa →",
         "not_tonight": "× esta noche no",
-        "not_tonight_tip": "Muestra la siguiente elección — no descarta la película"
+        "not_tonight_tip": "Muestra la siguiente elección — no descarta la película",
+        "reason_seed": "Porque viste {x}",
+        "reason_director": "Del director {x}",
+        "reason_actor": "Con {x}",
+        "reason_cluster": "De tu clúster · {x}",
+        "generated": "generado {ago}",
+        "ago_now": "ahora mismo",
+        "ago_m": "hace {n} min",
+        "ago_h": "hace {n} h",
+        "ago_d": "hace {n} d"
     },
     "inline": {
         "why": "por qué esta película →",
@@ -308,7 +317,8 @@
         "director": "director",
         "relaxed_era": "no hay más de esa época · esto responde al tema",
         "relaxed_countries": "no hay más de ese país · esto responde al tema",
-        "navigate": "navegar"
+        "navigate": "navegar",
+        "powered": "un LLM lee la frase · los embeddings ordenan las películas"
     },
     "dossier": {
         "synopsis": "sinopsis",
@@ -375,6 +385,7 @@
         "blend_meta2": "películas · mismo peso",
         "add_films": "añadir películas",
         "search_ph": "busca películas…",
+        "search": "buscar",
         "empty": "busca películas para usarlas como anclas.",
         "recs": "recomendaciones · en vivo",
         "from_anchors": "desde",
@@ -458,6 +469,7 @@
         "tier_account": "● cuenta",
         "tier_guest": "◌ invitado",
         "signin": "INICIAR SESIÓN",
+        "signin_short": "ENTRAR",
         "auth_note": "google · email · ZIP de letterboxd tras registrarte",
         "privacy": "privacidad",
         "terms": "términos",
@@ -490,7 +502,8 @@
         "chip_loneliness": "la soledad de vivir en una ciudad enorme",
         "clear": "limpiar",
         "go": "buscar",
-        "results_own": "tu búsqueda"
+        "results_own": "tu búsqueda",
+        "st_down": "La demo no responde ahora mismo. Prueba otra vez en unos minutos."
     },
     "explore": {
         "guest_session": "◌ sesión de invitado",
@@ -500,7 +513,16 @@
         "save_note": "regístrate para guardar tu perfil y desbloquear recomendaciones personalizadas y nuevas secciones.",
         "rate_more": "puntúa más películas",
         "save_profile": "guardar perfil",
-        "init_failed": "no se pudo iniciar la sesión."
+        "init_failed": "no se pudo iniciar la sesión.",
+        "initializing": "iniciando tu sesión…"
+    },
+    "try": {
+        "guest_mode": "◌ modo invitado · uso limitado",
+        "mb_title": "magic box",
+        "mb_sub": "descríbelo con tus palabras · sin cuenta",
+        "grp_title": "recomendación de grupo",
+        "grp_body": "pega de 2 a 6 usuarios de letterboxd y encuentra la película que aguantará toda la mesa — la matriz de acuerdo muestra quién ha visto ya qué.",
+        "grp_note": "esta necesita cuenta: tienes que ser miembro del grupo que consultas, para que nadie pueda husmear en las watchlists de otros."
     },
     "gonb": {
         "not_for_me": "no es para mí",
@@ -521,6 +543,7 @@
         "undo": "← deshacer",
         "search": "buscar",
         "loading_more": "[ CARGANDO MÁS PELÍCULAS… ]",
+        "loading_films": "cargando películas…",
         "kbd_space_skip": "espacio · saltar",
         "kbd_undo": "← · deshacer",
         "kbd_search": "/ · buscar",
@@ -530,6 +553,7 @@
         "peek_title": "buen gusto — sigue así",
         "peek_note": "puntúa 5 películas más para desbloquear tu perfil completo.",
         "dismiss": "[ cerrar ]",
+        "dismiss_aria": "cerrar",
         "fork_eyebrow": "⌬ trident calibrado",
         "fork_title": "tu perfil de gusto está listo",
         "films_rated_choose": "películas puntuadas — elige cómo seguir:",
@@ -558,14 +582,14 @@
         "tag_avoid": "Evitar",
         "tag_neutral": "Neutral",
         "continue": "CONTINUAR →",
-        "back_login": "← volver al login",
+        "back_start": "← volver al inicio",
         "primer": "¿conoces una peli que te encante? búscala por título → puntúa rápido",
         "sel_eyebrow": "◌ sesión de invitado",
         "sel_title": "¿cómo quieres empezar?",
         "sel_feed": "explorar el feed",
         "sel_feed_sub": "ve recomendaciones ya mismo — una prueba rápida, sin puntuar",
         "sel_rate": "puntuar películas",
-        "sel_rate_sub": "calibra tu gusto — elige qué evitar y luego puntúa para situar tu centroide",
+        "sel_rate_sub": "puntúa 15 películas que hayas visto — antes puedes descartar lo que nunca quieres ver",
         "back_to_feed": "← volver al feed",
         "import_lb": "importar letterboxd",
         "liked": "me gustó",

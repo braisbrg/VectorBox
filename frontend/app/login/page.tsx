@@ -1,30 +1,31 @@
 "use client";
 
-// Sign-in — handoff split-panel shell (auth-panel.tsx). AUTH LOGIC IS
-// BYTE-EQUIVALENT to the pre-reskin version: ?migrate=true flow,
-// claim-anonymous single-caller, flushGuestState, redirect targets and the
-// hash-routing workaround are untouched. Only the shell/JSX changed.
+// Sign-in — handoff split-panel shell (auth-panel.tsx). Every sign-in and
+// sign-up lands back here (?migrate=true) so the guest's rows are claimed
+// whichever door the visitor took: the claim is idempotent, a no-op without a
+// guest cookie. Until 2026-11-21 only the ?migrate=true door claimed, and a
+// guest who used any "sign in" link (landing, /explore, /try, the register
+// page) kept their ratings stranded on the anonymous row.
 
 import { Suspense, useState, useEffect, useRef } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { useAuth, SignIn } from "@clerk/nextjs";
 import { api } from "@/lib/api";
 import { Loader2 } from "lucide-react";
 import { AuthSplit, clerkAcidAppearance } from "@/components/auth-panel";
 import { useLanguage } from "@/components/language-provider";
 
+const AFTER_AUTH = "/login?migrate=true";
+
 function LoginContent() {
     const { t } = useLanguage();
     const { isLoaded, isSignedIn } = useAuth();
     const { push } = useRouter();
-    const searchParams = useSearchParams();
-    const isMigrate = searchParams.get("migrate") === "true";
-    const redirectUrl = isMigrate ? "/login?migrate=true" : "/";
     const [migrating, setMigrating] = useState(false);
-    const migrationAttempted = useRef(false);
-    const newUserCheckAttempted = useRef(false);
+    const claimAttempted = useRef(false);
 
-    // After sign-in: migrate guest data or show onboarding chooser for new users
+    // After sign-in: claim the guest session (if any), then hand over to /feed,
+    // which is the single source of onboarding routing.
     useEffect(() => {
         if (!isLoaded || !isSignedIn) return;
 
@@ -42,40 +43,31 @@ function LoginContent() {
                 "vb_onboarding_progress",
                 "vb_onboarding_movies",
                 "vb_skip_onboarding",
+                "vb_onb_rate",
             ].forEach((k) => localStorage.removeItem(k));
         };
 
-        if (!isMigrate) {
-            // After a plain sign-in: clear stale guest state and go to the
-            // dashboard. The dashboard is the SINGLE source of onboarding
-            // routing — it redirects 0-rating users to /onboarding. The old
-            // in-page onboarding-chooser was unreachable anyway (the <SignIn>
-            // forceRedirectUrl="/" navigates away before it could render).
-            if (newUserCheckAttempted.current) return;
-            newUserCheckAttempted.current = true;
-            flushGuestState();
-            push("/");
-            return;
-        }
+        if (claimAttempted.current) return;
+        claimAttempted.current = true;
 
-        if (migrationAttempted.current) return;
-        migrationAttempted.current = true;
-
-        const migrateGuestData = async () => {
+        const claimGuest = async () => {
             setMigrating(true);
+            let migrated = false;
             try {
-                // Promote anonymous session to registered user (transfers ratings + tag_preferences, deletes cookie)
-                await api.post("/api/auth/claim-anonymous");
-                flushGuestState();
-                push("/?onboarding_complete=true");
+                // Moves the guest's ratings + tag_preferences and expires the cookie.
+                const { data } = await api.post("/api/auth/claim-anonymous");
+                migrated = Boolean(data?.migrated);
             } catch (err) {
-                console.error("Migration failed:", err);
-                push("/");
+                // The cookie survives a failed claim, so the next sign-in retries it.
+                console.error("Guest claim failed:", err);
             }
+            flushGuestState();
+            // Straight to /feed: "/" bounces there and drops the query string.
+            push(migrated ? "/feed?onboarding_complete=true" : "/feed");
         };
 
-        migrateGuestData();
-    }, [isLoaded, isSignedIn, isMigrate, push]);
+        claimGuest();
+    }, [isLoaded, isSignedIn, push]);
 
     if (!isLoaded) {
         return (
@@ -96,11 +88,10 @@ function LoginContent() {
         );
     }
 
-    // Already signed in on the plain-login path: the useEffect above is
-    // pushing to "/". Render a redirect spinner rather than the now-dead
-    // <SignIn/> (Clerk renders it blank once a session exists) so there's
-    // never a blank flash while navigation completes.
-    if (isSignedIn && !isMigrate) {
+    // Signed in: the effect above is claiming and redirecting. Render a spinner
+    // rather than the now-dead <SignIn/> (Clerk renders it blank once a session
+    // exists) so there's never a blank flash while navigation completes.
+    if (isSignedIn) {
         return (
             <div className="flex min-h-screen items-center justify-center bg-bg">
                 <Loader2 className="size-8 animate-spin text-primary" />
@@ -131,10 +122,10 @@ function LoginContent() {
                     // Keep the "Sign up" link on OUR /register page.
                     signUpUrl="/register"
                     appearance={clerkAcidAppearance}
-                    fallbackRedirectUrl={redirectUrl}
-                    forceRedirectUrl={redirectUrl}
-                    signUpFallbackRedirectUrl={redirectUrl}
-                    signUpForceRedirectUrl={redirectUrl}
+                    fallbackRedirectUrl={AFTER_AUTH}
+                    forceRedirectUrl={AFTER_AUTH}
+                    signUpFallbackRedirectUrl={AFTER_AUTH}
+                    signUpForceRedirectUrl={AFTER_AUTH}
                 />
 
                 <button

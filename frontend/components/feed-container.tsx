@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAuth } from "@clerk/nextjs";
 import Link from "next/link";
 import Image from "next/image";
 import { SlidersHorizontal, X, Check, Loader2, RotateCw } from "lucide-react";
@@ -80,20 +81,24 @@ const NICHE_THEME_TITLES: Record<string, string> = {
 const EMPTY_PROVIDERS: number[] = [];
 const HIDDEN_KEY = "vb_hidden_sections";
 
-function agoLabel(ts: number): string {
+type T = (key: string) => string;
+
+function agoLabel(ts: number, t: T): string {
     const m = Math.max(0, Math.round((Date.now() - ts) / 60000));
-    if (m < 1) return "just now";
-    if (m < 60) return `${m}m ago`;
+    if (m < 1) return t("hero.ago_now");
+    if (m < 60) return t("hero.ago_m").replace("{n}", String(m));
     const h = Math.round(m / 60);
-    return h < 24 ? `${h}h ago` : `${Math.round(h / 24)}d ago`;
+    return h < 24
+        ? t("hero.ago_h").replace("{n}", String(h))
+        : t("hero.ago_d").replace("{n}", String(Math.round(h / 24)));
 }
 
-function contributorReason(c?: Contributor): string | undefined {
+function contributorReason(c: Contributor | undefined, t: T): string | undefined {
     if (!c) return undefined;
-    if (c.seed_title) return `Because you watched ${c.seed_title}`;
-    if (c.director) return `From the director ${c.director}`;
-    if (c.actor) return `Featuring ${c.actor}`;
-    if (c.cluster_name) return `From your cluster · ${c.cluster_name}`;
+    if (c.seed_title) return t("hero.reason_seed").replace("{x}", c.seed_title);
+    if (c.director) return t("hero.reason_director").replace("{x}", c.director);
+    if (c.actor) return t("hero.reason_actor").replace("{x}", c.actor);
+    if (c.cluster_name) return t("hero.reason_cluster").replace("{x}", c.cluster_name);
     if (c.label) return c.label;
     return undefined;
 }
@@ -105,17 +110,22 @@ function contributorReason(c?: Contributor): string | undefined {
 function FeedHero({ item, onSkip }: { item: FeedItem; onSkip: () => void }) {
     const { language, t } = useLanguage();
     const q = item.vectorbox_score ? Math.round(item.vectorbox_score) : null;
-    const fallbackReason = contributorReason(item.contributors?.[0]);
+    const fallbackReason = contributorReason(item.contributors?.[0], t);
     const displayTitle = language === "es" && item.title_es ? item.title_es : item.title;
     const displayOverview = language === "es" && item.overview_es ? item.overview_es : item.overview;
     const [onWatchlist, setOnWatchlist] = useState(false);
     const [saving, setSaving] = useState(false);
+    // /why, the watchlist and the film page need an account (/explore is the guest
+    // feed): for a guest the query answered 401 twice on every load, and three of the
+    // five actions failed or bounced to /login.
+    const { isSignedIn } = useAuth();
 
     const { data: why } = useQuery({
         queryKey: ["why", item.id],
         queryFn: () => getWhy(item.id),
         staleTime: 10 * 60 * 1000,
         retry: 1,
+        enabled: Boolean(isSignedIn),
     });
 
     const toggleWatchlist = async () => {
@@ -231,23 +241,34 @@ function FeedHero({ item, onSkip }: { item: FeedItem; onSkip: () => void }) {
 
             {/* actions — vertical stack, right (prototype .hero-actions) */}
             <div className="relative flex min-w-[170px] flex-col justify-end gap-2">
-                <button
-                    onClick={toggleWatchlist}
-                    disabled={saving}
-                    className={cn(
-                        actionCls,
-                        !onWatchlist && "border-primary bg-primary text-primary-ink hover:bg-transparent hover:text-primary"
-                    )}
-                >
-                    {saving ? <Loader2 className="size-3.5 animate-spin" /> : onWatchlist ? <Check className="size-3.5" /> : null}
-                    {onWatchlist ? t("hero.on_watchlist") : t("hero.add_watchlist")}
-                </button>
-                <Link href={`/why/${item.id}`} className={actionCls}>
-                    {t("hero.why_link")}
-                </Link>
-                <Link href={`/movie/${item.id}`} className={actionCls}>
-                    {t("hero.full_page")}
-                </Link>
+                {isSignedIn ? (
+                    <>
+                        <button
+                            onClick={toggleWatchlist}
+                            disabled={saving}
+                            className={cn(
+                                actionCls,
+                                !onWatchlist && "border-primary bg-primary text-primary-ink hover:bg-transparent hover:text-primary"
+                            )}
+                        >
+                            {saving ? <Loader2 className="size-3.5 animate-spin" /> : onWatchlist ? <Check className="size-3.5" /> : null}
+                            {onWatchlist ? t("hero.on_watchlist") : t("hero.add_watchlist")}
+                        </button>
+                        <Link href={`/why/${item.id}`} className={actionCls}>
+                            {t("hero.why_link")}
+                        </Link>
+                        <Link href={`/movie/${item.id}`} className={actionCls}>
+                            {t("hero.full_page")}
+                        </Link>
+                    </>
+                ) : (
+                    <Link
+                        href="/register"
+                        className={cn(actionCls, "border-primary bg-primary text-primary-ink hover:bg-transparent hover:text-primary")}
+                    >
+                        {t("explore.save_profile")}
+                    </Link>
+                )}
                 <Link href={getLetterboxdUrl(item.id)} target="_blank" rel="noopener noreferrer" className={actionCls}>
                     letterboxd ↗
                 </Link>
@@ -517,7 +538,7 @@ export function FeedContainer({
                 </p>
                 <div className="flex items-center gap-2">
                     {dataUpdatedAt > 0 && (
-                        <span className="hidden font-mono text-[10px] text-fg-3 sm:inline">generated {agoLabel(dataUpdatedAt)}</span>
+                        <span className="hidden font-mono text-[10px] text-fg-3 sm:inline">{t("hero.generated").replace("{ago}", agoLabel(dataUpdatedAt, t))}</span>
                     )}
                     <button
                         onClick={() => queryClient.invalidateQueries({ queryKey: ["feed"] })}

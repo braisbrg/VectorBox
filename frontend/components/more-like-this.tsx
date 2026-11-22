@@ -214,7 +214,7 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                         <button
                             type="submit"
                             disabled={searchMutation.isPending || !searchQuery.trim()}
-                            aria-label="Search"
+                            aria-label={t("mlt2.search")}
                             className="text-fg-3 transition-colors hover:text-primary disabled:opacity-40"
                         >
                             {searchMutation.isPending ? <Loader2 className="size-4 animate-spin" /> : <Search className="size-4" />}
