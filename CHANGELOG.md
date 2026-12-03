@@ -10,6 +10,17 @@ not just what changed. Where a number appears, it was taken from the running sys
 
 ## [Unreleased]
 
+### Added
+- **Crypto-agility & post-quantum deployment posture ([docs/CRYPTO_POSTURE.md](docs/CRYPTO_POSTURE.md)):**
+  - Clerk JWKS key resolution now uses `jwt.PyJWK(key)` instead of hardcoding RSA, and accepted
+    algorithms move to `CLERK_JWT_ALGORITHMS` (default `RS256`), refusing `none`, `HS*`, and
+    symmetric `kty="oct"` keys to block algorithm-confusion vectors.
+  - Guest session cookie (`vb_anon_session`) upgrades outgoing signatures to HMAC-SHA256 while
+    continuing to verify active SHA-1 cookies, and supports zero-downtime key rotation via
+    `ANON_SESSION_SECRET` + `ANON_SESSION_SECRET_FALLBACKS`.
+  - Documented the project's CBOM, key/algorithm rotation runbooks, and reverse-proxy PQC
+    guidelines (`X25519MLKEM768` + larger header buffers for future PQC JWTs).
+
 ### Fixed
 - **An import no longer removes what it could not match.** A finished ZIP import deleted every
   row it had not touched, and a full watchlist sync took off the list every film it had not
@@ -80,6 +91,13 @@ not just what changed. Where a number appears, it was taken from the running sys
 - **«Why this film» no longer calls a film under-watched** because it lacks an IMDb vote count;
   the TMDB count is scaled as the profile already does.
 - **The film page no longer shows "TMDB 0/10"** for the 961 films nobody has voted on at TMDB.
+- **`BACKEND_URL` rewrite target no longer breaks when passed a base URL** (`next.config.js`
+  normalizes both base URLs and `/api/:path*` targets).
+- **The mobile bottom sheet (`BottomSheet`) now closes on `Escape`** for keyboard accessibility.
+
+### Security
+- **Next.js `16.4.3` → `16.4.6`:** closes all 7 moderate Next.js advisories (`<=16.4.4`) and
+  eliminates `SecurityFatalError` during `next build`.
 
 ### Changed
 - **Maintenance computes mood for the whole catalogue** (new phase 13). No phase did, so every

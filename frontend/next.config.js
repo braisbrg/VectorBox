@@ -17,12 +17,15 @@ const nextConfig = {
       },
     ],
   },
-  // API Proxy
+  // API Proxy — accepts either base URL (http://backend:8000) or full rewrite
+  // target (http://backend:8000/api/:path*) so runtime & build env vars never disagree.
   async rewrites() {
+    const raw = (process.env.BACKEND_URL || 'http://backend:8000').trim();
+    const base = raw.replace(/\/api\/:path\*\/?$/, '').replace(/\/+$/, '');
     return [
       {
         source: '/api/:path*',
-        destination: process.env.BACKEND_URL || 'http://backend:8000/api/:path*',
+        destination: `${base}/api/:path*`,
       },
     ];
   },

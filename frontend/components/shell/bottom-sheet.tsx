@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect } from "react";
 import { m, AnimatePresence, useReducedMotion } from "framer-motion";
 
 interface BottomSheetProps {
@@ -18,6 +19,15 @@ export function BottomSheet({ open, onClose, ariaLabel, children }: BottomSheetP
     // Global CSS only zeroes CSS animations — framer springs need an explicit gate.
     const reduceMotion = useReducedMotion();
     const spring = reduceMotion ? { duration: 0 } : { type: "spring" as const, damping: 28, stiffness: 240 };
+
+    useEffect(() => {
+        if (!open) return;
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === "Escape") onClose();
+        };
+        window.addEventListener("keydown", onKeyDown);
+        return () => window.removeEventListener("keydown", onKeyDown);
+    }, [open, onClose]);
 
     return (
         <AnimatePresence>
