@@ -48,6 +48,20 @@ not just what changed. Where a number appears, it was taken from the running sys
   request, so every view asked TMDB about it again.
 - **The post-upload enrichment can no longer be dropped half-way**: its background task was held
   by nothing and could be garbage-collected while waiting.
+- **A runtime limit no longer lets in films of unknown length.** TMDB gives 0 minutes when it
+  does not know, and «at most 90 minutes» read that as short in the feed, the Magic Box and the
+  watchlist (20 films above the quality bar); group sessions already left them out.
+- **«Why this film» explains from your best-rated films**, not from the last 300 rows imported.
+  For a 1,737-film library those 300 held 26 of its 275 films rated 4.5★ or more. The taste map
+  now keeps the films watched and added most recently, by diary date and watchlist position.
+- **The Letterboxd export of films marked in the app no longer invents a watch date.** It wrote
+  the day the film was marked, which Letterboxd logs as a diary entry: one account would have
+  got 47 entries on the same day. The films are now exported as watched, without a date.
+- **«Available on your services» no longer ranks a film with no quality score by TMDB's average
+  alone**: a single 10/10 vote put one at the top. Those films now come last.
+- **«Why this film» no longer calls a film under-watched** because it lacks an IMDb vote count;
+  the TMDB count is scaled as the profile already does.
+- **The film page no longer shows "TMDB 0/10"** for the 961 films nobody has voted on at TMDB.
 
 ### Changed
 - **Maintenance computes mood for the whole catalogue** (new phase 13). No phase did, so every

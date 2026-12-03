@@ -7,7 +7,7 @@ from collections import Counter
 from datetime import datetime, timezone, date, timedelta
 from typing import List, Dict, Set, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, desc, func, or_
+from sqlalchemy import select, desc, func, or_, and_
 import numpy as np
 
 from utils.anti_vector import most_anti_similar
@@ -139,7 +139,7 @@ def apply_rail_filters(q, filters: Optional[Dict]):
     if filters.get("year_max"):
         q = q.where(Movie.year <= filters["year_max"])
     if filters.get("max_runtime"):
-        q = q.where(Movie.runtime <= filters["max_runtime"])
+        q = q.where(runtime_at_most(filters["max_runtime"]))
     if filters.get("min_vectorbox_score"):
         q = q.where(Movie.vectorbox_score >= filters["min_vectorbox_score"])
     if filters.get("include_genres"):
@@ -180,6 +180,18 @@ _MOVIE_QUALITY_GATE = [
 # separa solo — van de 12.5 (The Star Wars Holiday Special) a 91.3. El catálogo
 # entero viene de Letterboxd, que ya excluye las series de su universo.
 SHORT_FILM_MAX_RUNTIME = 40
+
+
+def runtime_at_most(minutes: int):
+    """«Dura como mucho N minutos»: la cláusula de todo tope de duración.
+
+    El 0 es «no se sabe» (ver `movie_quality_gate`), y una película de duración
+    desconocida no cabe en «tenemos 90 minutos». Con `runtime <= N` a secas sí
+    cabía: el 2026-11-21 eran 20 películas por encima del gate (502 en todo el
+    catálogo) colándose en cualquier tope, mientras la sesión de grupo y el
+    filtro del RSS ya las dejaban fuera.
+    """
+    return and_(Movie.runtime > 0, Movie.runtime <= minutes)
 
 
 def movie_quality_gate(include_shorts: bool = False) -> list:
@@ -331,8 +343,7 @@ def _movie_filter_clauses(filters: Dict = None) -> list:
     if filters.get("year_max"):
         clauses.append(Movie.year <= filters["year_max"])
     if filters.get("max_runtime"):
-        clauses.append(Movie.runtime.isnot(None))
-        clauses.append(Movie.runtime <= filters["max_runtime"])
+        clauses.append(runtime_at_most(filters["max_runtime"]))
     if filters.get("min_vectorbox_score"):
         clauses.append(Movie.vectorbox_score >= filters["min_vectorbox_score"])
     if filters.get("include_genres"):
@@ -1409,10 +1420,12 @@ class RecommendationEngine:
                     # esto era el ÚNICO sitio del backend que lo leía. Ahora es una
                     # variable local con su nombre, y el campo va a None como en el
                     # resto de filas que no comparan con nada.
-                    if vb and vb > 0:
-                        calidad = min(99, vb)
-                    else:
-                        calidad = 55 + min(30, max(0, (va - 5.0) * 7.5))
+                    # Sin Q, al final: el Q es la única calidad que hay. Hasta el
+                    # 2026-11-21 la sustituía una fórmula sobre `vote_average`, la
+                    # media de TMDB que el VBS rechaza por debajo de 10 votos, y una
+                    # película con un solo voto de 10 salía con 85, por encima del
+                    # 77% de la watchlist con Q del único usuario que la tenía.
+                    calidad = min(99, vb) if vb and vb > 0 else 0.0
 
                     orden.append(calidad)
                     items.append(FeedItem(

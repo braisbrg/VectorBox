@@ -415,7 +415,9 @@ class QdrantService:
                     must_conditions.append(
                         FieldCondition(
                             key="runtime",
-                            range={"lte": filters["max_runtime"]}
+                            # gt 0: runtime 0 es «no se sabe» y no cabe en un tope
+                            # (recommendation_engine.runtime_at_most).
+                            range={"gt": 0, "lte": filters["max_runtime"]}
                         )
                     )
                 
