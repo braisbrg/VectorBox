@@ -680,7 +680,7 @@ export function MagicBox({ embedded = false, onClose, initialMode }: {
             )}
 
             {/* footer hints */}
-            <div className="flex items-center justify-between border-t border-border-2 bg-bg-2 px-4 py-2.5 font-mono text-[10px] text-fg-3">
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-t border-border-2 bg-bg-2 px-4 py-2.5 font-mono text-[10px] text-fg-3">
                 {/* El hint salía cuando NO había resultados y desaparecía al
                     haberlos: se anunciaba justo cuando no había nada que navegar.
                     Ahora acompaña a la lista, en los dos modos. */}
@@ -690,24 +690,24 @@ export function MagicBox({ embedded = false, onClose, initialMode }: {
                             {mode === "title" ? titleResults.length : results.length}{" "}
                             {t("mb.matched")}
                         </span>
-                        <span>
+                        <span className="hidden md:inline">
                             <Kbd k="↑↓" /> {t("mb.navigate")}
                         </span>
-                        <span>
+                        <span className="hidden md:inline">
                             <Kbd k="↵" /> {t("mb.select")}
                         </span>
                     </div>
                 ) : (
                     <div className="flex gap-3.5">
-                        <span>
+                        <span className="hidden md:inline">
                             <Kbd k="↑↓" /> {t("mb.navigate")}
                         </span>
-                        <span>
+                        <span className="hidden md:inline">
                             <Kbd k="↵" /> {t("mb.select")}
                         </span>
                     </div>
                 )}
-                <span>powered by trident · embeddings only</span>
+                <span>{t("mb.powered")}</span>
             </div>
 
             <QuickLook film={quickLook} context="magic" onClose={() => setQuickLook(null)} />

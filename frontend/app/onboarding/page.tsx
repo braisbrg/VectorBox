@@ -66,6 +66,7 @@ export default function OnboardingCarouselPage() {
     const [currentIndex, setCurrentIndex] = useState(0);
     const [ratings, setRatings] = useState<Record<number, Signal>>({});
     const [ratedCount, setRatedCount] = useState(0);
+    const [completed, setCompleted] = useState(false);
     const [loading, setLoading] = useState(true);
     // Guests land on a start-selection (explore the feed / rate films) before the
     // carousel; picking "rate" sets vb_onb_rate and routes via the avoid-tags form.
@@ -88,6 +89,10 @@ export default function OnboardingCarouselPage() {
     const isMounted = useRef(true);
 
     useEffect(() => {
+        // Set back on mount: React's dev double-mount runs the cleanup once, and with
+        // the ref left false the hydrate below returned early and the page hung on
+        // "loading films" forever under `next dev` (2026-11-22).
+        isMounted.current = true;
         return () => { isMounted.current = false; };
     }, []);
 
@@ -109,7 +114,10 @@ export default function OnboardingCarouselPage() {
                 // they vote 15 NEW times.
                 try {
                     const { data: statusData } = await api.get("/api/onboarding/status");
-                    if (isMounted.current) setRatedCount(statusData.ratings_count || 0);
+                    if (isMounted.current) {
+                        setRatedCount(statusData.ratings_count || 0);
+                        setCompleted(Boolean(statusData.completed));
+                    }
                 } catch {
                     // Non-fatal — leave at 0; user can still rate.
                 }
@@ -128,13 +136,22 @@ export default function OnboardingCarouselPage() {
         hydrate();
     }, []);
 
-    // Save a single rating to DB via API
+    // Save a single rating to DB via API. The last request per film is kept so an
+    // undo can wait for it: a DELETE that overtakes its POST deletes nothing.
+    const pendingSaves = useRef(new Map<number, Promise<unknown>>());
     const saveRating = useCallback(async (tmdbId: number, signal: Signal) => {
-        try {
-            await api.post("/api/onboarding/rate", { tmdb_id: tmdbId, signal });
-        } catch (e) {
-            console.error("Failed to save rating:", e);
-        }
+        const req = api
+            .post("/api/onboarding/rate", { tmdb_id: tmdbId, signal })
+            .catch((e) => console.error("Failed to save rating:", e));
+        pendingSaves.current.set(tmdbId, req);
+        await req;
+    }, []);
+    const removeRating = useCallback((tmdbId: number) => {
+        const prior = pendingSaves.current.get(tmdbId) ?? Promise.resolve();
+        const req = prior
+            .then(() => api.delete(`/api/onboarding/rate/${tmdbId}`))
+            .catch((e) => console.error("Failed to undo rating:", e));
+        pendingSaves.current.set(tmdbId, req);
     }, []);
 
     // Rate handler - saves to DB via API
@@ -143,7 +160,9 @@ export default function OnboardingCarouselPage() {
             if (currentIndex >= movies.length) return;
             const movie = movies[currentIndex];
             const newRatings = { ...ratings, [movie.tmdb_id]: signal };
-            const newCount = ratedCount + 1;
+            // A film already rated this session (from search) is a re-rate: the server
+            // keeps one row, so the counter must not move or 15 arrives one film early.
+            const newCount = movie.tmdb_id in ratings ? ratedCount : ratedCount + 1;
             const newIndex = currentIndex + 1;
             setDirection(1);
             setRatings(newRatings);
@@ -152,6 +171,7 @@ export default function OnboardingCarouselPage() {
             saveRating(movie.tmdb_id, signal);
 
             if (newCount === 10) setShowPeek(true);
+            if (newCount >= 15) setCompleted(true); // the server flips it at 15 and never back
             if (newCount >= 15 && !showRegistration) setShowRegistration(true);
         },
         [currentIndex, movies, ratings, ratedCount, saveRating, showRegistration]
@@ -165,7 +185,9 @@ export default function OnboardingCarouselPage() {
         setCurrentIndex((prev) => (prev >= movies.length ? prev : prev + 1));
     }, [movies.length]);
 
-    // Undo - client-side only (rating already sent; re-rating will overwrite on next swipe)
+    // Undo - steps back AND removes the rating server-side. It used to be
+    // client-side only, so an undone rating stayed on the server whenever the
+    // film was then skipped instead of re-rated.
     const handleUndo = useCallback(() => {
         if (currentIndex <= 0) return;
         const prevIndex = currentIndex - 1;
@@ -174,17 +196,19 @@ export default function OnboardingCarouselPage() {
         const wasRated = prevMovie.tmdb_id in newRatings;
         delete newRatings[prevMovie.tmdb_id];
         const newCount = wasRated ? ratedCount - 1 : ratedCount;
+        if (wasRated) removeRating(prevMovie.tmdb_id);
         setDirection(-1);
         setCurrentIndex(prevIndex);
         setRatings(newRatings);
         setRatedCount(newCount);
-    }, [currentIndex, movies, ratings, ratedCount]);
+    }, [currentIndex, movies, ratings, ratedCount, removeRating]);
 
     const loadMoreMovies = useCallback(async () => {
         setIsLoadingMore(true);
         const nextPage = page + 1;
         const shownIds = movies.map(m => m.tmdb_id).join(",");
-        const savedTags = localStorage.getItem("vb_guest_tags");
+        // Same key the tags page writes; the server's own tag_preferences win anyway.
+        const savedTags = localStorage.getItem("vb_guest_tags:v1");
         const avoided = savedTags ? JSON.parse(savedTags).avoided || [] : [];
 
         try {
@@ -231,15 +255,18 @@ export default function OnboardingCarouselPage() {
         (movie: OnboardingMovie, signal: Signal) => {
             // Save rating to DB - don't add to carousel pool or advance the deck.
             const newRatings = { ...ratings, [movie.tmdb_id]: signal };
-            const newCount = Object.keys(newRatings).length;
+            // On top of ratedCount (seeded from /status), like handleRate: counting this
+            // session's map alone reset a returning guest's 8 ratings to 1.
+            const newCount = movie.tmdb_id in ratings ? ratedCount : ratedCount + 1;
             setRatings(newRatings);
             setRatedCount(newCount);
             saveRating(movie.tmdb_id, signal);
             if (newCount === 10) setShowPeek(true);
+            if (newCount >= 15) setCompleted(true); // the server flips it at 15 and never back
             if (newCount >= 15 && !showRegistration) setShowRegistration(true);
             closeSearch();
         },
-        [ratings, currentIndex, showRegistration, saveRating, closeSearch]
+        [ratings, ratedCount, showRegistration, saveRating, closeSearch]
     );
 
     // Debounced search fetch
@@ -316,6 +343,13 @@ export default function OnboardingCarouselPage() {
 
     const currentMovie = currentIndex < movies.length ? movies[currentIndex] : null;
     const progress = movies.length > 0 ? Math.min((ratedCount / 15) * 100, 100) : 0;
+    // A signed-in user below 15 is here because /feed sends them back (app-shell's
+    // onboarding jail, same condition). They need the x/15 counter, and "back to
+    // feed" would only loop: a guest who signed up with 8 ratings got neither.
+    const jailed =
+        Boolean(isSignedIn) && !completed && ratedCount < 15 &&
+        typeof window !== "undefined" && localStorage.getItem("vb_skip_onboarding") !== "true";
+    const coldStart = !isSignedIn || jailed;
 
     // "Signal so far" — top genres across rated films, revealed progressively
     // at 3/5/7/10/13 ratings (handoff aside).
@@ -338,7 +372,7 @@ export default function OnboardingCarouselPage() {
             <div className="flex min-h-screen items-center justify-center bg-bg">
                 <div className="space-y-4 text-center">
                     <div className="mx-auto size-8 animate-spin border-2 border-primary border-t-transparent" />
-                    <p className="font-mono text-xs uppercase tracking-widest text-fg-3">Loading films…</p>
+                    <p className="font-mono text-xs uppercase tracking-widest text-fg-3">{t("gonb.loading_films")}</p>
                 </div>
             </div>
         );
@@ -409,12 +443,20 @@ export default function OnboardingCarouselPage() {
                                 >
                                     {t("gonb.import_lb")}
                                 </Link>
-                                <button
-                                    onClick={() => router.push("/?onboarding_complete=true")}
-                                    className="border border-border-2 px-3 py-1.5 font-mono text-[10px] uppercase tracking-wider text-fg-2 transition-colors hover:border-primary hover:text-primary"
-                                >
-                                    {t("gonb.back_to_feed")}
-                                </button>
+                                {jailed ? (
+                                    <span className="font-mono text-[10px] uppercase text-fg-3">
+                                        {t("gonb.rated")} <span className="text-primary">{ratedCount}</span> / 15
+                                    </span>
+                                ) : (
+                                    <button
+                                        // Straight to /feed: the landing's bounce to /feed drops the
+                                        // query, and with it the feed refresh this flag asks for.
+                                        onClick={() => router.push("/feed?onboarding_complete=true")}
+                                        className="border border-border-2 px-3 py-1.5 font-mono text-[10px] uppercase tracking-wider text-fg-2 transition-colors hover:border-primary hover:text-primary"
+                                    >
+                                        {t("gonb.back_to_feed")}
+                                    </button>
+                                )}
                             </>
                         ) : (
                             <>
@@ -455,7 +497,7 @@ export default function OnboardingCarouselPage() {
                     {/* Mobile taste strip — the aside collapses into this at <lg:
                         unlock bar (guests) + the strongest signal chips so far. */}
                     <div className="mb-4 space-y-2.5 lg:hidden">
-                        {!isSignedIn && (
+                        {coldStart && (
                             <div>
                                 <div className="mb-1 flex items-baseline justify-between font-display text-[9px] uppercase tracking-[0.15em] text-fg-3">
                                     <span>{t("gonb.start")}</span>
@@ -712,7 +754,7 @@ export default function OnboardingCarouselPage() {
                             >
                                 <button
                                     onClick={() => setShowRegistration(false)}
-                                    aria-label="Dismiss"
+                                    aria-label={t("gonb.dismiss_aria")}
                                     className="absolute right-3 top-3 p-1 text-fg-3 transition-colors hover:text-fg"
                                 >
                                     <X className="size-4" />
@@ -816,7 +858,7 @@ export default function OnboardingCarouselPage() {
                     </div>
 
                     {/* unlock progress — cold-start only (hidden for signed-in "rate more") */}
-                    {!isSignedIn && (
+                    {coldStart && (
                         <div className="border border-border-2 bg-bg-2 p-3">
                             <div className="mb-1.5 flex items-baseline justify-between font-display text-[9px] uppercase tracking-[0.15em] text-fg-3">
                                 <span>{t("gonb.start")}</span>
@@ -864,6 +906,7 @@ export default function OnboardingCarouselPage() {
                                 <input
                                     value={searchQuery}
                                     onChange={(e) => setSearchQuery(e.target.value)}
+                                    aria-label={t("gonb.search_ph")}
                                     placeholder={t("gonb.search_ph")}
                                     className="flex-1 bg-transparent font-mono text-sm text-fg outline-none placeholder:text-fg-3"
                                 />
@@ -903,15 +946,17 @@ export default function OnboardingCarouselPage() {
                                         </div>
                                         <div className="flex flex-shrink-0 gap-1 self-center">
                                             {([
-                                                { signal: "negative" as Signal, label: "✕", cls: "hover:border-danger hover:text-danger" },
-                                                { signal: "neutral" as Signal, label: "~", cls: "hover:border-fg-3 hover:text-fg-2" },
-                                                { signal: "positive" as Signal, label: "★", cls: "hover:border-[#5cdb95] hover:text-[#5cdb95]" },
-                                                { signal: "favorite" as Signal, label: "♥", cls: "hover:border-primary hover:text-primary" },
-                                            ]).map(({ signal, label, cls }) => {
+                                                { signal: "negative" as Signal, label: "✕", name: "gonb.not_for_me", cls: "hover:border-danger hover:text-danger" },
+                                                { signal: "neutral" as Signal, label: "~", name: "gonb.ok", cls: "hover:border-fg-3 hover:text-fg-2" },
+                                                { signal: "positive" as Signal, label: "★", name: "gonb.liked", cls: "hover:border-[#5cdb95] hover:text-[#5cdb95]" },
+                                                { signal: "favorite" as Signal, label: "♥", name: "gonb.loved", cls: "hover:border-primary hover:text-primary" },
+                                            ]).map(({ signal, label, name, cls }) => {
                                                 const active = ratings[movie.tmdb_id] === signal;
                                                 return (
                                                     <button
                                                         key={signal}
+                                                        aria-label={t(name)}
+                                                        aria-pressed={active}
                                                         onClick={() => handleSearchRate(movie, signal)}
                                                         className={cn(
                                                             "flex size-7 items-center justify-center border font-mono text-xs transition-colors",

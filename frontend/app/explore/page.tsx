@@ -77,10 +77,14 @@ export default function ExplorePage() {
                         <span className="mr-1 hidden font-mono text-[9px] uppercase tracking-[0.18em] text-fg-3 sm:inline">
                             {t("explore.guest_session")}
                         </span>
-                        <LanguageToggle />
+                        {/* Toggle and sign-in hidden on phones, as on /try: the header
+                            measured 408px at 375 in Spanish. */}
+                        <div className="hidden sm:block">
+                            <LanguageToggle />
+                        </div>
                         <Link
                             href="/login"
-                            className="border border-border-2 px-3 py-1.5 font-mono text-xs uppercase text-fg-2 transition-colors hover:border-fg-3 hover:text-fg"
+                            className="hidden border border-border-2 px-3 py-1.5 font-mono text-xs uppercase text-fg-2 transition-colors hover:border-fg-3 hover:text-fg sm:inline-block"
                         >
                             {t("explore.signin")}
                         </Link>
@@ -125,7 +129,7 @@ export default function ExplorePage() {
                     <div className="flex items-center justify-center py-20">
                         <div className="space-y-4 text-center">
                             <div className="mx-auto size-8 animate-spin border-2 border-primary border-t-transparent" />
-                            <p className="font-mono text-xs uppercase tracking-widest text-fg-3">initializing_session…</p>
+                            <p className="font-mono text-xs uppercase tracking-widest text-fg-3">{t("explore.initializing")}</p>
                         </div>
                     </div>
                 ) : userId ? (

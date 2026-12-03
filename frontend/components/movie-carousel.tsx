@@ -69,8 +69,10 @@ export function MovieCarousel({ title, items, userId, sectionId, type, titlePref
         setLocalTitle(title);
     }, [items, title]);
 
-    // Cleanup on unmount
+    // Cleanup on unmount. Set back on mount: React's dev double-mount runs the
+    // cleanup once, and a ref left false skipped every state update after it.
     useEffect(() => {
+        isMounted.current = true;
         return () => {
             isMounted.current = false;
         };

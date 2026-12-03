@@ -28,7 +28,8 @@ export default function RegisterPage() {
                     // Keep the "Sign in" link on OUR /login page.
                     signInUrl="/login"
                     appearance={clerkAcidAppearance}
-                    fallbackRedirectUrl="/"
+                    // Back through /login, which claims the guest session.
+                    fallbackRedirectUrl="/login?migrate=true"
                     forceRedirectUrl="/login?migrate=true"
                 />
 

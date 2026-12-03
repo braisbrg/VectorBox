@@ -93,7 +93,7 @@
         "rate_start": "RATE FILMS TO GET STARTED",
         "no_account_needed": "No account needed to start rating",
         "guest_unlock": "try guest mode · 15 ratings to unlock →",
-        "migrating": "Migrating your ratings…",
+        "migrating": "Getting your profile ready…",
         "already": "already have an account · sign in",
         "try_guest": "try guest mode →",
         "signin_sub": "welcome back. ⌘K is one shortcut away."
@@ -146,7 +146,16 @@
         "why_link": "i why this →",
         "full_page": "⊞ full page →",
         "not_tonight": "× not tonight",
-        "not_tonight_tip": "Show the next pick — doesn't reject the film"
+        "not_tonight_tip": "Show the next pick — doesn't reject the film",
+        "reason_seed": "Because you watched {x}",
+        "reason_director": "From the director {x}",
+        "reason_actor": "Featuring {x}",
+        "reason_cluster": "From your cluster · {x}",
+        "generated": "generated {ago}",
+        "ago_now": "just now",
+        "ago_m": "{n}m ago",
+        "ago_h": "{n}h ago",
+        "ago_d": "{n}d ago"
     },
     "inline": {
         "why": "why this film →",
@@ -308,7 +317,8 @@
         "director": "director",
         "relaxed_era": "nothing more from that era · these answer the subject",
         "relaxed_countries": "nothing more from that country · these answer the subject",
-        "navigate": "navigate"
+        "navigate": "navigate",
+        "powered": "an LLM reads the sentence · embeddings rank the films"
     },
     "dossier": {
         "synopsis": "synopsis",
@@ -375,6 +385,7 @@
         "blend_meta2": "films · weight equal",
         "add_films": "add films",
         "search_ph": "search films…",
+        "search": "search",
         "empty": "search for films to use as anchors.",
         "recs": "recommendations · live",
         "from_anchors": "from",
@@ -458,6 +469,7 @@
         "tier_account": "● account",
         "tier_guest": "◌ guest",
         "signin": "SIGN IN",
+        "signin_short": "SIGN IN",
         "auth_note": "google · email · letterboxd ZIP after sign-up",
         "privacy": "privacy",
         "terms": "terms",
@@ -490,7 +502,8 @@
         "chip_loneliness": "the loneliness of living in a huge city",
         "clear": "clear",
         "go": "search",
-        "results_own": "your search"
+        "results_own": "your search",
+        "st_down": "The demo is not answering right now. Try again in a few minutes."
     },
     "explore": {
         "guest_session": "◌ guest session",
@@ -500,7 +513,16 @@
         "save_note": "sign up to save your profile and unlock personalized recommendations and new sections.",
         "rate_more": "rate more films",
         "save_profile": "save profile",
-        "init_failed": "could not initialize session."
+        "init_failed": "could not initialize session.",
+        "initializing": "starting your session…"
+    },
+    "try": {
+        "guest_mode": "◌ guest mode · rate-limited",
+        "mb_title": "magic box",
+        "mb_sub": "describe it in your own words · no account needed",
+        "grp_title": "group rec",
+        "grp_body": "paste 2–6 letterboxd handles and find the film your whole table will sit through — the peer-agreement matrix shows who's already seen what.",
+        "grp_note": "this one needs an account: you must be a member of the group you query, so strangers can't probe other people's watchlists."
     },
     "gonb": {
         "not_for_me": "not for me",
@@ -521,6 +543,7 @@
         "undo": "← undo",
         "search": "search",
         "loading_more": "[ LOADING MORE FILMS… ]",
+        "loading_films": "loading films…",
         "kbd_space_skip": "space · skip",
         "kbd_undo": "← · undo",
         "kbd_search": "/ · search",
@@ -530,6 +553,7 @@
         "peek_title": "nice taste — keep going",
         "peek_note": "rate 5 more films to unlock your full profile.",
         "dismiss": "[ dismiss ]",
+        "dismiss_aria": "dismiss",
         "fork_eyebrow": "⌬ trident calibrated",
         "fork_title": "your taste profile is ready",
         "films_rated_choose": "films rated — choose how to continue:",
@@ -558,14 +582,14 @@
         "tag_avoid": "Avoid",
         "tag_neutral": "Neutral",
         "continue": "CONTINUE →",
-        "back_login": "← back to login",
+        "back_start": "← back to the start",
         "primer": "know a film you love? search by title → quick-rate",
         "sel_eyebrow": "◌ guest session",
         "sel_title": "how do you want to start?",
         "sel_feed": "explore the feed",
         "sel_feed_sub": "see recommendations right away — a quick test drive, no rating needed",
         "sel_rate": "rate some films",
-        "sel_rate_sub": "calibrate your taste — pick what to avoid, then rate to place your centroid",
+        "sel_rate_sub": "rate 15 films you have seen — after skipping what you never want to see",
         "back_to_feed": "← back to feed",
         "import_lb": "import letterboxd",
         "liked": "liked",

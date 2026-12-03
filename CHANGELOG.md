@@ -31,6 +31,24 @@ not just what changed. Where a number appears, it was taken from the running sys
 - **Signing in keeps what you did as a guest.** A film both the guest session and the account
   had kept only the account's version, so a rating or a "not interested" given as a guest was
   lost if the account had the film on its watchlist. The two are now merged.
+- **Every way of signing in brings the guest's ratings along.** Only signing up (and the
+  carousel's own button) claimed the guest session; signing in from the landing, the guest
+  feed or the demo pages left the ratings behind. After signing in, the first feed no longer
+  shows the account's old cached sections, and the clusters are rebuilt with the new ratings.
+- **A guest is kept for 30 days from the last visit**, not from the first: a guest still
+  rating films on day 31 silently started over with nothing.
+- **Undo in the rating carousel removes the rating.** It only stepped back on screen, so a film
+  rated by mistake and then skipped stayed rated (and liked).
+- **The carousel counter is right** after rating from the search, and an account with fewer
+  than 15 ratings sees how many it has left instead of a "back to feed" that led back to the
+  carousel.
+- **The carousel search finds films typed without accents or by their Spanish title**
+  ("Amelie", "El viaje de Chihiro").
+- **The landing shows its content without waiting for the sign-in library**, says when the demo
+  is down instead of "too many queries", and says when your own search fails.
+- **Guest pages are translated and fit a phone**: the demo pages, the guest feed's header and
+  hero (whose account-only actions now lead to creating one), the tags page and the sign-in
+  link no longer overflow or wrap at 375 px.
 - **A metadata refresh on a day OMDb fails** no longer writes a degraded quality score; the
   score is computed from the stored values in every path.
 - **The shorts setting now reaches every row.** «Picked For You», «From Your Favorite Directors»

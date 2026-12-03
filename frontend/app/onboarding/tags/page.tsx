@@ -80,13 +80,15 @@ export default function OnboardingTagsPage() {
                     <TagSelector value={states} onChange={handleChange} />
                 </div>
 
-                <div className="flex items-center justify-between">
+                {/* Stacked on phones: side by side, skip / count / continue wrapped into
+                    two and three lines each at 375. */}
+                <div className="flex flex-col-reverse gap-4 sm:flex-row sm:items-center sm:justify-between">
                     <button onClick={handleContinue} className="font-mono text-xs uppercase tracking-wider text-fg-3 transition-colors hover:text-fg-2">
                         {t("wiz.skip_all")}
                     </button>
-                    <div className="flex items-center gap-4">
+                    <div className="flex items-center justify-between gap-4">
                         {selectedCount > 0 && (
-                            <span className="font-mono text-[10px] text-fg-3">{selectedCount} {t("wiz.filters_active")}</span>
+                            <span className="font-mono text-[10px] text-fg-3">{t("wiz.filters_active")}: {selectedCount}</span>
                         )}
                         <button onClick={handleContinue} className="border border-primary bg-primary px-6 py-2.5 font-display text-xs font-bold uppercase tracking-wider text-primary-ink transition-colors hover:bg-transparent hover:text-primary">
                             {t("gonb.continue")}
@@ -95,8 +97,8 @@ export default function OnboardingTagsPage() {
                 </div>
 
                 <div className="text-center">
-                    <button onClick={() => push("/login")} className="font-mono text-[10px] uppercase tracking-wider text-fg-3 transition-colors hover:text-fg-2">
-                        {t("gonb.back_login")}
+                    <button onClick={() => push("/")} className="font-mono text-[10px] uppercase tracking-wider text-fg-3 transition-colors hover:text-fg-2">
+                        {t("gonb.back_start")}
                     </button>
                 </div>
             </m.div>

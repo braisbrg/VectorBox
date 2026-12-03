@@ -28,7 +28,8 @@
 // a seed list, and MoreLikeThis already is that. It carries the typed text now
 // instead of dropping it.
 //
-// Logged-in visitors never see this; page.tsx redirects them to /feed.
+// Logged-in visitors never see this: middleware.ts redirects them to /feed, and
+// the effect below covers a session that only appears client-side.
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
@@ -120,7 +121,10 @@ export function Landing() {
         if (el) el.scrollBy({ left: (dir * el.clientWidth) / 2, behavior: "smooth" });
     };
 
-    if (!isLoaded || isSignedIn) {
+    // Only a session that appears client-side gets the spinner: middleware already
+    // sends known sessions to /feed, so waiting for Clerk to load before painting
+    // anything left every visitor on a spinner (and the server HTML empty).
+    if (isLoaded && isSignedIn) {
         return (
             <main className="flex min-h-dvh items-center justify-center bg-bg">
                 <Loader2 className="size-8 animate-spin text-primary" />
@@ -135,6 +139,10 @@ export function Landing() {
     // 429 is the interesting failure: /try allows 5 a minute per IP, and saying
     // so beats a generic error the visitor cannot act on.
     const rateLimited = (search.error as { response?: { status?: number } } | null)?.response?.status === 429;
+    // Any other failure (a cold showcase's 503, a 5xx from /try, no network) is not
+    // "too many queries", and a failed search must say so instead of leaving the
+    // showcase on screen as if it were the answer.
+    const failed = search.isError || (!own && isError);
 
     return (
         <main className="relative flex min-h-dvh flex-col bg-bg text-fg">
@@ -148,9 +156,11 @@ export function Landing() {
                     <LanguageToggle />
                     <Link
                         href="/login"
-                        className="border border-border-2 px-3 py-1.5 text-fg transition-colors hover:border-primary hover:text-primary"
+                        className="whitespace-nowrap border border-border-2 px-3 py-1.5 text-fg transition-colors hover:border-primary hover:text-primary"
                     >
-                        {t("land.signin")}
+                        {/* "INICIAR SESIÓN" broke onto two lines at 375 */}
+                        <span className="sm:hidden">{t("land.signin_short")}</span>
+                        <span className="hidden sm:inline">{t("land.signin")}</span>
                     </Link>
                 </nav>
             </header>
@@ -303,9 +313,9 @@ export function Landing() {
                         </>
                     )}
 
-                    {!busy && (rateLimited || (!own && isError)) && (
+                    {!busy && failed && (
                         <p className="mx-auto max-w-[46ch] py-6 text-center font-mono text-[12.5px] leading-relaxed text-fg-2">
-                            {t("land.st_err")}
+                            {rateLimited ? t("land.st_err") : t("land.st_down")}
                         </p>
                     )}
 
@@ -326,7 +336,7 @@ export function Landing() {
                         </p>
                     )}
 
-                    {!busy && !rateLimited && !own?.lowConf && !isError && films.length === 0 && (
+                    {!busy && !failed && !own?.lowConf && films.length === 0 && (
                         <p className="mx-auto max-w-[46ch] py-6 text-center font-mono text-[12.5px] leading-relaxed text-fg-2">
                             {t("land.st_empty")}
                         </p>

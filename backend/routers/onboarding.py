@@ -7,6 +7,7 @@ Public endpoints:
 
 Auth-required endpoints (Clerk JWT OR vb_anon_session cookie):
     POST /rate          — Save a single carousel rating to DB
+    DELETE /rate/{id}   — Undo a carousel rating
     POST /tags          — Save tag preferences (Settings UI)
     GET  /status        — Onboarding completion status
 """
@@ -18,7 +19,7 @@ from typing import Dict, List, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field, conlist, constr
-from sqlalchemy import select, func, desc, literal_column, or_
+from sqlalchemy import select, func, desc, delete, literal_column, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.dialects.postgresql import ARRAY, array, insert as pg_insert
 from sqlalchemy import String, cast
@@ -38,6 +39,7 @@ from limiter import limiter
 from models.database import User, Movie, UserRating
 from models.schemas import TokenResponse
 from services import metrics
+from routers.search import _match_expression, _normalize_needle
 from services.recommendation_engine import movie_quality_gate
 from services.profile_cache import set_profile_dirty
 from services.qdrant_service import QdrantService
@@ -393,13 +395,21 @@ async def search_onboarding_movies(
     """
     Public DB-only title search backing the onboarding search modal.
     Returns up to 8 quality-gated films matching the query.
+
+    Folded like the autocomplete (no accents, no punctuation) and over the three
+    titles: a plain ILIKE on `title` answered "amelie" with nothing (the film is
+    "Amélie") and never knew a film by its Spanish name (2026-11-22).
     """
-    if len(q.strip()) < 2:
+    needle = _normalize_needle(q)
+    if len(needle) < 2:
         return []
 
     result = await db.execute(
         select(Movie)
-        .where(Movie.title.ilike(f"%{q.strip()}%"))
+        .where(or_(*(
+            _match_expression(col).contains(needle)
+            for col in (Movie.title, Movie.title_es, Movie.original_title)
+        )))
         .where(Movie.poster_path.isnot(None))
         .where(Movie.vectorbox_score.isnot(None))
         .order_by(desc(Movie.vote_count))
@@ -436,9 +446,13 @@ async def init_session(
         return {"user_id": current_user.user_id, "is_anonymous": False, "ratings_count": 0}
 
     if anon_user is not None:
-        # Existing anonymous session — refresh last_active_at
+        # Existing anonymous session — refresh last_active_at, and re-sign the
+        # cookie: its 30 days ran from the FIRST visit, so a guest still rating
+        # on day 31 silently became a new, empty guest (and a claim then found
+        # nothing to move). Now they run from the last visit (2026-11-22).
         anon_user.last_active_at = datetime.now(timezone.utc)
         await db.commit()
+        _set_anon_cookie(response, anon_user.id)
         return {"user_id": anon_user.id, "is_anonymous": True, "ratings_count": anon_user.onboarding_ratings_count}
 
     # Create new anonymous user
@@ -458,24 +472,27 @@ async def init_session(
     # montajes de página. Un invitado NUEVO sí es la conversión.
     await metrics.bump(redis, "landing.cta.profile")
 
-    # Set httponly cookie. SameSite=Strict — this cookie is only ever read
-    # by same-site XHRs from the onboarding flow; there's no legitimate
-    # cross-site navigation that needs to attach it, so Strict eliminates
-    # the cross-origin POST CSRF surface that Lax leaves open on top-level
-    # navigation.
-    cookie_value = sign_anon_session(user.id)
+    _set_anon_cookie(response, user.id)
+
+    logger.info(f"[init-session] Created anonymous user id={user.id} username={user.username}")
+    return {"user_id": user.id, "is_anonymous": True, "ratings_count": 0}
+
+
+def _set_anon_cookie(response: Response, user_id: int) -> None:
+    """Sign and set the guest cookie. SameSite=Strict — this cookie is only ever
+    read by same-site XHRs from the onboarding flow; there's no legitimate
+    cross-site navigation that needs to attach it, so Strict eliminates the
+    cross-origin POST CSRF surface that Lax leaves open on top-level navigation.
+    `auth._clear_anon_cookie` must keep the same attributes to overwrite it."""
     response.set_cookie(
         key=ANON_COOKIE_NAME,
-        value=cookie_value,
+        value=sign_anon_session(user_id),
         httponly=True,
         samesite="strict",
         secure=IS_PRODUCTION,
         max_age=ANON_SESSION_MAX_AGE,
         path="/",
     )
-
-    logger.info(f"[init-session] Created anonymous user id={user.id} username={user.username}")
-    return {"user_id": user.id, "is_anonymous": True, "ratings_count": 0}
 
 
 # ---------------------------------------------------------------------------
@@ -572,28 +589,6 @@ async def rate_movie(
     # rating. mark_watched and reject_movie already do this; rate was the only
     # mutation path missing it — which is why guests who rated films via the
     # carousel and returned to /explore kept seeing the pre-rating sections.
-    async def _invalidate_after_rate(uid: int):
-        import os
-        import redis.asyncio as aioredis
-        from config import FEED_CACHE_VERSION
-        from services.cache_service import scan_and_delete
-        try:
-            r = aioredis.from_url(
-                os.environ.get("REDIS_URL", "redis://redis:6379"),
-                decode_responses=True,
-            )
-            try:
-                for pattern in (
-                    f"section:{FEED_CACHE_VERSION}:{uid}:*",
-                    f"signal_cache:{uid}:*",
-                ):
-                    await scan_and_delete(r, pattern)
-                await r.delete(f"cluster_rotation:{FEED_CACHE_VERSION}:{uid}")
-            finally:
-                await r.close()
-        except Exception as e:
-            logger.warning(f"[rate] Cache invalidation failed for user {uid}: {e}")
-
     background_tasks.add_task(_invalidate_after_rate, user_id)
 
     # Trigger clustering when enough ratings accumulate
@@ -621,6 +616,74 @@ async def rate_movie(
         "signal": body.signal,
         "ratings_count": final_count,
     }
+
+
+async def _invalidate_after_rate(uid: int) -> None:
+    """Sweep the user's feed + signal caches after a carousel rate or undo.
+    Background task: owns its Redis client and never re-raises."""
+    import os
+    import redis.asyncio as aioredis
+    from config import FEED_CACHE_VERSION
+    from services.cache_service import scan_and_delete
+    try:
+        r = aioredis.from_url(
+            os.environ.get("REDIS_URL", "redis://redis:6379"),
+            decode_responses=True,
+        )
+        try:
+            for pattern in (
+                f"section:{FEED_CACHE_VERSION}:{uid}:*",
+                f"signal_cache:{uid}:*",
+            ):
+                await scan_and_delete(r, pattern)
+            await r.delete(f"cluster_rotation:{FEED_CACHE_VERSION}:{uid}")
+        finally:
+            await r.close()
+    except Exception as e:
+        logger.warning(f"[rate] Cache invalidation failed for user {uid}: {e}")
+
+
+async def remove_carousel_rating(db: AsyncSession, user_id: int, tmdb_id: int) -> int:
+    """Undo one carousel rating. Returns the user's row count afterwards.
+
+    Only a row the carousel wrote goes (`watch_count = 0`): an undo never removes a
+    film that came from Letterboxd. The counter follows the rows, but a finished
+    onboarding is never reopened. Until 2026-11-21 undo only moved the card back on
+    screen: the server kept the row, so a guest who tapped "loved it" by mistake,
+    undid and then chose "haven't seen" kept a watched 5★ like on a film never seen.
+    """
+    movie_id = select(Movie.id).where(Movie.tmdb_id == tmdb_id).scalar_subquery()
+    await db.execute(
+        delete(UserRating).where(
+            UserRating.user_id == user_id,
+            UserRating.movie_id == movie_id,
+            UserRating.watch_count == 0,
+        )
+    )
+    count = await db.scalar(
+        select(func.count(UserRating.id)).where(UserRating.user_id == user_id)
+    ) or 0
+    user = await db.get(User, user_id)
+    if user is not None:
+        user.onboarding_ratings_count = count
+    return count
+
+
+@router.delete("/rate/{tmdb_id}")
+@limiter.limit("60/minute")
+async def unrate_movie(
+    request: Request,
+    tmdb_id: int,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+    current_user: TokenResponse = Depends(get_current_or_anonymous_user),
+):
+    """Undo a carousel rating (the carousel's ← / undo). Idempotent."""
+    count = await remove_carousel_rating(db, current_user.user_id, tmdb_id)
+    await db.commit()
+    background_tasks.add_task(_invalidate_after_rate, current_user.user_id)
+    await set_profile_dirty(current_user.user_id, REDIS_URL)
+    return {"status": "ok", "tmdb_id": tmdb_id, "ratings_count": count}
 
 
 # ---------------------------------------------------------------------------

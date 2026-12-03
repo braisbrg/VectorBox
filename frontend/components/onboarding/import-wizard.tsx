@@ -370,7 +370,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                     </div>
                     <div className="flex items-center justify-between">
                         <span className="font-mono text-[10px] text-fg-3">
-                            {activeTagCount > 0 ? `${activeTagCount} ${t("wiz.filters_active")}` : t("wiz.skip_all")}
+                            {activeTagCount > 0 ? `${t("wiz.filters_active")}: ${activeTagCount}` : t("wiz.skip_all")}
                         </span>
                         <button
                             onClick={() => setStep(taskId ? "enrich" : "ready")}
