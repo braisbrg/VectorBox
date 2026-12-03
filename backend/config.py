@@ -26,9 +26,29 @@ CLERK_JWKS_URL = os.getenv("CLERK_JWKS_URL", "")
 # token's `iss` during JWT verification — defense-in-depth so a validly-signed
 # token from a *different* Clerk instance can't be replayed against this API.
 # `aud` is intentionally left unverified: Clerk session tokens don't carry it.
-CLERK_ISSUER = os.getenv(
-    "CLERK_ISSUER",
-    CLERK_JWKS_URL.replace("/.well-known/jwks.json", "").rstrip("/") if CLERK_JWKS_URL else "",
+CLERK_ISSUER = (
+    os.getenv("CLERK_ISSUER", "").strip()
+    or (CLERK_JWKS_URL.replace("/.well-known/jwks.json", "").rstrip("/") if CLERK_JWKS_URL else "")
+)
+
+
+def validate_jwt_algorithms(raw_algs: list[str]) -> list[str]:
+    """Validate asymmetric JWT verification algorithms (prevents alg=none / HS* confusion)."""
+    algs = [a.strip() for a in raw_algs if a and a.strip()]
+    if not algs:
+        raise ValueError("CLERK_JWT_ALGORITHMS must not be empty")
+    for alg in algs:
+        upper = alg.upper()
+        if upper == "NONE" or upper.startswith("HS"):
+            raise ValueError(
+                f"Unsafe JWT verification algorithm '{alg}': asymmetric JWKS verification "
+                "must never allow 'none' or symmetric HS* algorithms."
+            )
+    return algs
+
+
+CLERK_JWT_ALGORITHMS: list[str] = validate_jwt_algorithms(
+    os.getenv("CLERK_JWT_ALGORITHMS", "RS256").split(",")
 )
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
@@ -36,7 +56,16 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 
 # Anonymous session signing key (httponly cookie for guest users)
 _ANON_SESSION_DEFAULT = "vectorbox-anon-dev-secret"
-ANON_SESSION_SECRET = os.getenv("ANON_SESSION_SECRET", os.getenv("SECRET_KEY", _ANON_SESSION_DEFAULT))
+ANON_SESSION_SECRET = (
+    os.getenv("ANON_SESSION_SECRET", "").strip()
+    or os.getenv("SECRET_KEY", "").strip()
+    or _ANON_SESSION_DEFAULT
+)
+# Comma-separated retired signing keys accepted during zero-downtime key rotation
+# (primary ANON_SESSION_SECRET always signs new cookies).
+ANON_SESSION_SECRET_FALLBACKS: list[str] = [
+    s.strip() for s in os.getenv("ANON_SESSION_SECRET_FALLBACKS", "").split(",") if s.strip()
+]
 # 30 days. The previous 90-day window was long enough that a stolen cookie
 # survived three quarters of password-rotation hygiene, and an inactive guest
 # could rack up taste data on a shared device with no expiry pressure.

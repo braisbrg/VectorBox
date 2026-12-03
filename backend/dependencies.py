@@ -84,12 +84,18 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional
 import asyncio
+import hashlib
 import time
 import logging
 import jwt
 import httpx
 
-from config import get_db, CLERK_JWKS_URL, CLERK_ISSUER
+from config import (
+    get_db,
+    CLERK_JWKS_URL,
+    CLERK_ISSUER,
+    CLERK_JWT_ALGORITHMS,
+)
 from models.database import User, UserRating
 from models.schemas import TokenResponse
 
@@ -153,19 +159,27 @@ async def _get_clerk_jwks(force: bool = False) -> dict:
         return _jwks_cache
 
 
+def _jwk_to_public_key(key: dict):
+    """Resolve an asymmetric JWK into a verification key, refusing symmetric `oct` keys."""
+    if str(key.get("kty", "")).lower() == "oct":
+        logger.warning("Refusing symmetric JWK (kty=oct) in Clerk JWKS lookup")
+        return None
+    return jwt.PyJWK(key).key
+
+
 async def _resolve_clerk_public_key(token: str):
     kid = jwt.get_unverified_header(token).get("kid")
     if not kid:
         return None
     for key in (await _get_clerk_jwks()).get("keys", []):
         if key.get("kid") == kid:
-            return jwt.algorithms.RSAAlgorithm.from_jwk(key)
+            return _jwk_to_public_key(key)
     # Unknown kid: refresh ONCE (rate-limited) to handle Clerk key rotation
     # without a container restart. Bogus-kid floods can't escalate past the
     # _JWKS_MIN_REFRESH cooldown, so the loop is never spammed with fetches.
     for key in (await _get_clerk_jwks(force=True)).get("keys", []):
         if key.get("kid") == kid:
-            return jwt.algorithms.RSAAlgorithm.from_jwk(key)
+            return _jwk_to_public_key(key)
     return None
 
 
@@ -371,7 +385,7 @@ async def get_current_user(
         # a *different* Clerk instance can't be replayed here. `aud` stays
         # unverified — Clerk session tokens don't carry an audience claim.
         decode_kwargs = dict(
-            algorithms=["RS256"],
+            algorithms=CLERK_JWT_ALGORITHMS,
             options={"verify_aud": False},
             leeway=timedelta(seconds=60),
         )
@@ -487,9 +501,29 @@ async def get_optional_current_user(
 # Anonymous Session Cookie — vb_anon_session
 # ---------------------------------------------------------------------------
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
-from config import ANON_SESSION_SECRET, ANON_SESSION_MAX_AGE
+from config import ANON_SESSION_SECRET, ANON_SESSION_SECRET_FALLBACKS, ANON_SESSION_MAX_AGE
 
-_anon_signer = URLSafeTimedSerializer(ANON_SESSION_SECRET, salt="vb_anon_session")
+
+def build_anon_serializer(
+    primary_secret: str,
+    fallback_secrets: list[str] | None = None,
+) -> URLSafeTimedSerializer:
+    """Build a rotatable cookie serializer signing new tokens with HMAC-SHA256.
+
+    In itsdangerous, the last key in the list signs outgoing cookies while all
+    keys (and SHA-1 fallback_signers for active legacy cookies) are accepted on
+    verification, enabling zero-downtime key and digest rotation.
+    """
+    keys = [*(fallback_secrets or []), primary_secret]
+    return URLSafeTimedSerializer(
+        keys,
+        salt="vb_anon_session",
+        signer_kwargs={"digest_method": hashlib.sha256},
+        fallback_signers=[{"digest_method": hashlib.sha1}],
+    )
+
+
+_anon_signer = build_anon_serializer(ANON_SESSION_SECRET, ANON_SESSION_SECRET_FALLBACKS)
 
 ANON_COOKIE_NAME = "vb_anon_session"
 
