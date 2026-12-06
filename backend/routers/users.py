@@ -10,11 +10,12 @@ from sqlalchemy import select, desc, func, delete, or_
 from sqlalchemy.exc import IntegrityError
 import logging
 
-from config import get_db, REDIS_URL
+from config import get_db
 from dependencies import get_current_user, get_http_client, verify_user_ownership
 from limiter import limiter
 from models.database import User, UserRating, Movie, UserCluster
 from models.schemas import UserResponse, TokenResponse, LinkLetterboxdRequest, UserPreferencesRequest
+from services.user_library import get_movie_by_tmdb_or_404, get_user_or_404
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -222,20 +223,12 @@ async def get_my_profile(
         )
     ).scalars().all()
 
-    # LLM profile summary — cached only, never generated inline.
-    signature = None
-    try:
-        from services.profile_cache import get_cached_profile_summary
-        signature = await get_cached_profile_summary(user_id, REDIS_URL)
-    except Exception as e:
-        logger.warning(f"Profile summary fetch failed for user {user_id}: {e}")
-
     return {
         "username": user.username,
         "letterboxd_username": user.letterboxd_username,
         "member_since": user.created_at.strftime("%b %Y").lower() if user.created_at else None,
         "tier": tier,
-        "signature": signature,
+        "signature": None,
         "stats": {
             "films": films,
             "clusters": len(clusters),
@@ -272,25 +265,7 @@ async def get_my_profile(
     }
 
 
-# Runtime bands — the shape of a filmography, not arbitrary: sub-90 is the short
-# feature, 90–120 the default, 150+ the commitment.
 RUNTIME_BANDS = ((90, "<90"), (120, "90–120"), (150, "120–150"), (10_000, "150+"))
-
-# NOTA (2026-08-10): aquí vivía BURST_DAY_FILMS, un filtro que descartaba los días
-# con más de 10 películas porque Letterboxd metía TRES fechas distintas en la misma
-# columna y un backfill sellaba cientos de filas con un solo día (medido: 121
-# películas el 2023-01-22 para un usuario, el 38% de su biblioteca; inventaba un
-# hábito de ver cine los miércoles que desapareció al filtrarlo).
-#
-# Ya no hace falta: las tres fuentes de fecha falsa están cortadas en origen
-# (data_processor ya no escribe las de ratings.csv/watched.csv, movies.py ya no
-# sella datetime.now()), así que `watched_date` significa una sola cosa —
-# entrada de diario real— y NULL significa "no se sabe". Una heurística que
-# adivina lo que el dato ya dice sólo puede equivocarse: descartaba maratones
-# reales de 11 películas.
-#
-# Las filas importadas ANTES de este cambio siguen sucias hasta que su ZIP se
-# vuelva a subir; el upsert las limpia solo, porque ahora escribe NULL encima.
 
 
 def stats_buckets(rows: list) -> dict:
@@ -496,25 +471,32 @@ async def get_my_stats(
     return stats_buckets(rows)
 
 
+async def _serialize_user(db: AsyncSession, user: User) -> dict:
+    """Build the canonical UserResponse payload with rating-backed `has_data`."""
+    rating_count = await db.scalar(select(func.count(UserRating.id)).where(UserRating.user_id == user.id))
+    return {
+        "id": user.id,
+        "username": user.username,
+        "country_code": user.country_code,
+        "created_at": user.created_at,
+        "has_data": (rating_count or 0) > 0,
+        "letterboxd_username": user.letterboxd_username,
+        "include_shorts": user.include_shorts,
+    }
+
+
 @router.delete("/me/ratings/{tmdb_id}")
 @limiter.limit("30/minute")
 async def delete_my_rating(
-    # slowapi needs the starlette Request named `request` (F0 lesson).
     request: Request,
     tmdb_id: int,
     current_user: TokenResponse = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Un-rate a film — removes the signed-in user's rating for it (profile
-    'recently rated' → ✕). Idempotent: a no-op if there was no rating."""
-    movie = (await db.execute(select(Movie).where(Movie.tmdb_id == tmdb_id))).scalar_one_or_none()
-    if not movie:
-        raise HTTPException(status_code=404, detail="Movie not found")
+    """Un-rate a film — removes the signed-in user's rating for it (idempotent)."""
+    movie = await get_movie_by_tmdb_or_404(db, tmdb_id)
     await db.execute(
-        delete(UserRating).where(
-            UserRating.user_id == current_user.user_id,
-            UserRating.movie_id == movie.id,
-        )
+        delete(UserRating).where(UserRating.user_id == current_user.user_id, UserRating.movie_id == movie.id)
     )
     await db.commit()
     return {"status": "ok", "tmdb_id": tmdb_id}
@@ -525,39 +507,9 @@ async def list_users(
     db: AsyncSession = Depends(get_db),
     current_user: TokenResponse = Depends(get_current_user),
 ):
-    """
-    Return ONLY the calling user's profile.
-
-    Historically this endpoint listed every user on the platform with their
-    has_data flag. Under Clerk auth there is no legitimate reason for the
-    frontend to know about other users — the legacy "select session user"
-    flow died with the multi-user-on-one-machine cookie model. The remaining
-    frontend code path (upload-zone activeUserProfile lookup) only ever
-    looks up its own ID, so we return a single-element list for shape
-    compatibility.
-    """
-    from sqlalchemy import func
-    from models.database import UserRating
-
-    user_result = await db.execute(
-        select(User).where(User.id == current_user.user_id)
-    )
-    user = user_result.scalar_one_or_none()
-    if not user:
-        return []
-
-    rating_count = await db.scalar(
-        select(func.count(UserRating.id)).where(UserRating.user_id == user.id)
-    )
-    return [{
-        "id": user.id,
-        "username": user.username,
-        "country_code": user.country_code,
-        "created_at": user.created_at,
-        "has_data": (rating_count or 0) > 0,
-        "letterboxd_username": user.letterboxd_username,
-        "include_shorts": user.include_shorts,
-    }]
+    """Return ONLY the calling user's profile (single-element list for shape compatibility)."""
+    user = (await db.execute(select(User).where(User.id == current_user.user_id))).scalar_one_or_none()
+    return [await _serialize_user(db, user)] if user else []
 
 
 @router.patch("/me/preferences", response_model=UserResponse)
@@ -568,35 +520,14 @@ async def update_preferences(
     current_user: TokenResponse = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Ajustes de descubrimiento del propio usuario. `user_id` sale del token,
-    nunca del cuerpo.
-
-    Cambiar la preferencia invalida el feed cacheado: las filas se guardan por
-    usuario (`section:{v}:{user_id}:*`) con TTL de 1-24 h, así que sin esto el
-    toggle no se notaría hasta que expirase la fila más lenta.
-    """
-    user = await db.scalar(select(User).where(User.id == current_user.user_id))
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-
+    """Update user discovery settings and invalidate cached feed sections on change."""
+    user = await get_user_or_404(db, current_user.user_id)
     if body.include_shorts is not None and body.include_shorts != user.include_shorts:
         user.include_shorts = body.include_shorts
         await db.commit()
         from services.cache_service import invalidate_user_cache
         await invalidate_user_cache(user.id)
-
-    rating_count = await db.scalar(
-        select(func.count(UserRating.id)).where(UserRating.user_id == user.id)
-    )
-    return {
-        "id": user.id,
-        "username": user.username,
-        "country_code": user.country_code,
-        "created_at": user.created_at,
-        "has_data": (rating_count or 0) > 0,
-        "letterboxd_username": user.letterboxd_username,
-        "include_shorts": user.include_shorts,
-    }
+    return await _serialize_user(db, user)
 
 
 @router.patch("/{user_id}/link-letterboxd")
@@ -608,36 +539,17 @@ async def link_letterboxd(
     current_user: TokenResponse = Depends(verify_user_ownership),
     db: AsyncSession = Depends(get_db),
 ):
-    """
-    Link a Letterboxd profile to a VectorBox user.
-    L-3: Username moved from query param to request body for privacy.
-    """
+    """Link a Letterboxd profile to a VectorBox user (validated via curl_cffi)."""
     letterboxd_username = (body.letterboxd_username or "").strip().lower()
-
-    # Strict format validation BEFORE we even touch the network. Letterboxd
-    # usernames are [a-z0-9_]{2,15}; anything else is either invalid or a
-    # path-injection attempt (e.g. `foo/admin`, `..`, `bar?x=1`).
     if not LETTERBOXD_USERNAME_RE.match(letterboxd_username):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid Letterboxd username — must be 2–15 lowercase letters, digits, or underscores.",
         )
 
-    # Find user
-    result = await db.execute(select(User).where(User.id == user_id))
-    user = result.scalar_one_or_none()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+    user = await get_user_or_404(db, user_id)
 
-    # Liveness check vía curl_cffi, no httpx: Letterboxd está detrás de Cloudflare
-    # y responde **403 a httpx para CUALQUIER perfil**, exista o no (medido
-    # 2026-08-11: 403 tanto para `braisbg` como para un handle inventado). El
-    # check anterior leía "no es 200" como "no existe", así que devolvía 400 a
-    # todo el mundo — re-vincular llevaba roto desde siempre y no se notó porque
-    # ningún botón llegaba a este endpoint.
-    #
-    # `_fetch_with_curl_cffi` sí distingue: 141 KB para el perfil real, None para
-    # el inventado. Es el mismo cliente con el que ya se scrapea la watchlist.
+    # Check profile liveness via curl_cffi (Cloudflare returns 403 to plain httpx for all profiles).
     try:
         from services.scraper_service import ScraperService
         html = await ScraperService()._fetch_with_curl_cffi(
@@ -645,11 +557,6 @@ async def link_letterboxd(
             referer="https://letterboxd.com/",
         )
         if not html:
-            # None cubre "no existe" y "no se pudo llegar", y no se pueden separar.
-            # Se rechaza igual: vincular un handle con una errata deja al usuario
-            # con una cuenta que sincroniza cero y sin ninguna pista de por qué,
-            # que es peor que un error claro y reintentable. El mensaje no afirma
-            # más de lo que sabemos.
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=(f"Could not reach the Letterboxd profile '{letterboxd_username}'. "
@@ -658,13 +565,10 @@ async def link_letterboxd(
     except HTTPException:
         raise
     except Exception as e:
-        # Fallo del propio scraper (import, binario, etc.) — no es evidencia de
-        # nada sobre el perfil. La regex de formato es la puerta de seguridad.
         logger.warning(f"Could not validate Letterboxd profile: {e}")
 
     user.letterboxd_username = letterboxd_username
     await db.commit()
-
     logger.info(f"User {user.username} linked Letterboxd profile: {letterboxd_username}")
 
     return {
@@ -672,63 +576,4 @@ async def link_letterboxd(
         "user_id": user.id,
         "username": user.username,
         "letterboxd_username": letterboxd_username,
-    }
-
-
-@router.get("/{username}/activity")
-async def get_user_activity(
-    username: str,
-    db: AsyncSession = Depends(get_db),
-    current_user: TokenResponse = Depends(get_current_user)
-):
-    """
-    Get user's last watched and last rated movies.
-    H-1: Only the profile owner can access their activity.
-    """
-    from models.database import UserRating, Movie
-    
-    # H-1: Ownership check — users can only view their own activity
-    if username != current_user.username:
-        raise HTTPException(status_code=403, detail="Access denied: cannot view another user's activity")
-    
-    # Get User ID
-    stmt = select(User).where(User.username == username)
-    result = await db.execute(stmt)
-    user = result.scalar_one_or_none()
-    
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-        
-    # Last Watched
-    watched_stmt = select(Movie).join(UserRating).where(
-        UserRating.user_id == user.id,
-        UserRating.is_watched.is_(True)
-    # Sin `nulls_last` esto devuelve una peli SIN fecha como "la ultima que viste":
-    # 1.735 de 4.119 filas no la tienen (medido 2026-08-18).
-    ).order_by(UserRating.watched_date.desc().nulls_last()).limit(1)
-    
-    watched_result = await db.execute(watched_stmt)
-    last_watched = watched_result.scalar_one_or_none()
-    
-    # Last Rated (Explicit rating > 0)
-    rated_stmt = select(Movie).join(UserRating).where(
-        UserRating.user_id == user.id,
-        UserRating.rating.isnot(None),
-        UserRating.rating > 0
-    ).order_by(UserRating.watched_date.desc().nulls_last()).limit(1)
-    
-    rated_result = await db.execute(rated_stmt)
-    last_rated = rated_result.scalar_one_or_none()
-    
-    return {
-        "last_watched": {
-            "title": last_watched.title,
-            "year": last_watched.year,
-            "poster_path": last_watched.poster_path
-        } if last_watched else None,
-        "last_rated": {
-            "title": last_rated.title,
-            "year": last_rated.year,
-            "poster_path": last_rated.poster_path
-        } if last_rated else None
     }

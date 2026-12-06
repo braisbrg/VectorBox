@@ -99,30 +99,14 @@ class RSSService:
         embedding_service: EmbeddingService = None,
         omdb: OMDbClient = None,
     ):
+        from services.upload_pipeline import create_async_llm_client
+
         self.db = db
-        self.tmdb = tmdb  # callers must pass — no fallback
-        self.omdb = omdb  # callers must pass — no fallback
+        self.tmdb = tmdb
+        self.omdb = omdb
         self.qdrant = qdrant
         self.embedding_service = embedding_service
-        import os
-        self.groq_client = None
-        try:
-            from openai import AsyncOpenAI
-            if os.getenv("GROQ_API_KEY"):
-                self.groq_client = AsyncOpenAI(
-                    api_key=os.getenv("GROQ_API_KEY"),
-                    base_url="https://api.groq.com/openai/v1",
-                    max_retries=0,
-                    timeout=30.0,  # REL-4: bound LLM calls (SDK default is 600s)
-                )
-            elif os.getenv("GEMINI_API_KEY"):
-                self.groq_client = AsyncOpenAI(
-                    api_key=os.getenv("GEMINI_API_KEY"),
-                    base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-                    timeout=30.0,  # REL-4: bound LLM calls (SDK default is 600s)
-                )
-        except ImportError:
-            logger.warning("openai package not found, LLM features disabled for RSS")
+        self.groq_client = create_async_llm_client()
         self.movie_service = MovieService(db, tmdb=self.tmdb, groq_client=self.groq_client)
 
     async def fetch_user_rss(self, username: str) -> List[Dict]:
@@ -244,21 +228,25 @@ class RSSService:
                     return
             await self.movie_service.enrich_movie(m)
 
-        # N+1 FIX: Pre-fetch all existing UserRatings for this user in one query.
-        # The loop below previously fired one SELECT per item; now it's a single batch.
-        # We collect all internal movie IDs we already know about from our batch lookups.
-        _known_movie_ids: set[int] = set()
-        for m in movies_by_tmdb.values():
-            _known_movie_ids.add(m.id)
-        for m in movies_by_uri.values():
-            _known_movie_ids.add(m.id)
+        async def _attach_uri_and_enrich(m: Movie, uri: str) -> None:
+            if not m.letterboxd_uri:
+                m.letterboxd_uri = uri
+                try:
+                    await self.db.commit()
+                except Exception as e:
+                    await self.db.rollback()
+                    logger.error(f"DB commit failed updating letterboxd_uri: {e}")
+                    raise
+            await _maybe_enrich(m)
+
+        known_movie_ids = {m.id for m in (*movies_by_tmdb.values(), *movies_by_uri.values())}
 
         existing_ratings_by_movie_id: Dict[int, "UserRating"] = {}
-        if _known_movie_ids:
+        if known_movie_ids:
             _er_result = await self.db.execute(
                 select(UserRating).where(
                     UserRating.user_id == user_id,
-                    UserRating.movie_id.in_(list(_known_movie_ids))
+                    UserRating.movie_id.in_(list(known_movie_ids))
                 )
             )
             existing_ratings_by_movie_id = {ur.movie_id: ur for ur in _er_result.scalars().all()}
@@ -268,32 +256,20 @@ class RSSService:
             try:
                 movie = None
 
-                # 1. Try matching by TMDB ID (Most accurate)
+                # 1. Try matching by TMDB ID (most accurate)
                 if item.get('tmdb_id'):
                     movie = movies_by_tmdb.get(item['tmdb_id'])
-
                     if movie:
-                        # Update URI if missing
-                        if not movie.letterboxd_uri:
-                            movie.letterboxd_uri = item['uri']
-                            try:
-                                await self.db.commit()
-                            except Exception as e:
-                                await self.db.rollback()
-                                logger.error(f"DB commit failed updating letterboxd_uri: {e}")
-                                raise
-                    if movie:
-                        await _maybe_enrich(movie)
+                        await _attach_uri_and_enrich(movie, item['uri'])
 
                 # 2. Fallback: Try matching by Letterboxd URI
                 if not movie:
                     movie = movies_by_uri.get(item['uri'])
-
                     if movie:
-                         logger.info(f"Found movie by URI: {movie.title}")
-                         await _maybe_enrich(movie)
+                        logger.info(f"Found movie by URI: {movie.title}")
+                        await _maybe_enrich(movie)
 
-                # 3. Fallback: Try Title + Year (Only if no TMDB ID was provided)
+                # 3. Fallback: Try Title + Year (only if no TMDB ID was provided)
                 if not movie and item['year'] and not item.get('tmdb_id'):
                     stmt = select(Movie).where(
                         Movie.title == item['title'],
@@ -303,16 +279,7 @@ class RSSService:
                     movie = result.scalar_one_or_none()
                     if movie:
                         logger.info(f"Found movie by Title+Year: {movie.title}")
-                        # Update URI if missing
-                        if not movie.letterboxd_uri:
-                            movie.letterboxd_uri = item['uri']
-                            try:
-                                await self.db.commit()
-                            except Exception as e:
-                                await self.db.rollback()
-                                logger.error(f"DB commit failed updating letterboxd_uri: {e}")
-                                raise
-                        await _maybe_enrich(movie)
+                        await _attach_uri_and_enrich(movie, item['uri'])
                 
                 # 4. If movie doesn't exist, fetch from TMDB and create it
                 if not movie:
@@ -433,153 +400,102 @@ class RSSService:
                 
         return stats
 
-    async def get_group_recommendations_hybrid(self, usernames: List[str], sources: Optional[Dict[str, str]] = None, focus: Optional[str] = None, limit: int = 50, session_filters: Optional[Dict] = None) -> List[Dict]:
-        """
-        Group Vibe 2.0: Hybrid Watchlist Priority + Discovery
-        1. Collect Taste Vectors & Watchlists for all users (DB & Guest).
-        2. Generate Candidates:
-           - Priority: Movies in DB users' watchlists.
-           - Fallback: If pool is small, add "Discovery" movies (via Centroid Search).
-        3. Score Candidates:
-           - Cosine Similarity to EACH user's vector (not just average).
-           - Bonus for being on a watchlist.
-           - Penalty for being very dissimilar to ANY single user (avoid polarizing movies).
-        4. Sort & Return.
-        """
-        # 1. Collect Data
-        user_data = [] # List of {'username': str, 'vector': np.array}
-        # Per member, the films they love — the seeds the fusion path seeds itself
-        # with. The centroid path below only ever needed their average.
+    async def _collect_member_profile(
+        self, username: str, sources: Optional[Dict[str, str]]
+    ) -> Optional[Dict]:
+        """Load one member's taste vector, loved seeds, watchlist IDs, and excluded IDs."""
+        from services.user_library import get_watched_tmdb_ids, get_watchlist_tmdb_ids
+
+        user = None
+        if (sources or {}).get(username) != "letterboxd":
+            user = (await self.db.execute(select(User).where(User.username == username))).scalar_one_or_none()
+
+        if user:
+            loved_ids = list((await self.db.execute(
+                select(Movie.tmdb_id).join(UserRating)
+                .where(UserRating.user_id == user.id, UserRating.rating >= 4.0)
+                .order_by(UserRating.watched_date.desc().nulls_last())
+                .limit(300)
+            )).scalars().all())
+            vectors = await self._fetch_vectors(loved_ids[:50])
+            user_vector = np.mean(vectors, axis=0) if vectors else None
+            watchlist_ids = await get_watchlist_tmdb_ids(self.db, user.id)
+            watched_ids = await get_watched_tmdb_ids(self.db, user.id)
+            return {
+                "username": username,
+                "user_id": user.id,
+                "loved": loved_ids,
+                "vector": user_vector,
+                "watchlist": watchlist_ids,
+                "excluded": watched_ids,
+            }
+
+        try:
+            items = await self.fetch_user_rss(username)
+            if not items:
+                return None
+            target_items = items[:50]
+            rated = [i for i in target_items if i.get("rating") is not None]
+            if len(rated) >= 10:
+                liked = [i for i in rated if i["rating"] >= 3.5]
+                if len(liked) >= 5:
+                    target_items = liked
+            tmdb_ids = [i["tmdb_id"] for i in target_items if i.get("tmdb_id")]
+            vectors = await self._fetch_vectors(tmdb_ids) if tmdb_ids else []
+            user_vector = np.mean(vectors, axis=0) if vectors else None
+
+            likes_vector = await self._maybe_fetch_likes_centroid(username)
+            if likes_vector is not None:
+                if user_vector is not None and len(likes_vector) == len(user_vector):
+                    blended = 0.6 * user_vector + 0.4 * likes_vector
+                    norm = float(np.linalg.norm(blended))
+                    if norm > 0:
+                        user_vector = blended / norm
+                elif user_vector is None:
+                    user_vector = likes_vector
+
+            return {
+                "username": username,
+                "user_id": None,
+                "loved": tmdb_ids,
+                "vector": user_vector,
+                "watchlist": set(),
+                "excluded": {i["tmdb_id"] for i in items if i.get("tmdb_id")},
+            }
+        except Exception as e:
+            logger.error(f"Error processing guest user {username}: {e}")
+            return None
+
+    async def get_group_recommendations_hybrid(
+        self,
+        usernames: List[str],
+        sources: Optional[Dict[str, str]] = None,
+        focus: Optional[str] = None,
+        limit: int = 50,
+        session_filters: Optional[Dict] = None,
+    ) -> List[Dict]:
+        """Group Vibe: fuse per-member ranked lists when neighbor table exists, else centroid fallback."""
+        user_data: List[Dict] = []
         member_seeds: List[Dict] = []
-        watchlist_candidates = set()
-        watchlist_counts: Dict[int, int] = {}  # tmdb_id -> how many members saved it
-        excluded_ids = set()
+        watchlist_candidates: set = set()
+        watchlist_counts: Dict[int, int] = {}
+        excluded_ids: set = set()
 
         for username in usernames:
-            # Find user in DB — unless B-34 forces the Letterboxd/RSS path for
-            # this handle (then the DB account with the same name is ignored).
-            user = None
-            if (sources or {}).get(username) != "letterboxd":
-                stmt = select(User).where(User.username == username)
-                result = await self.db.execute(stmt)
-                user = result.scalar_one_or_none()
-
-            user_vector = None
-            
-            if user:
-                # --- DB USER ---
-                # A. Get Taste Vector (Avg of recent 4+ star movies)
-                # 300, not 50: the fusion path wants every film you love as a seed
-                # (more seeds is strictly better there), while the centroid below
-                # keeps using the most recent 50 exactly as before.
-                stmt = select(Movie.tmdb_id).join(UserRating).where(
-                    UserRating.user_id == user.id,
-                    UserRating.rating >= 4.0
-                # 42% de las filas no tienen fecha: sin `nulls_last` las semillas
-                # "mas recientes" serian justo las que no se sabe cuando se vieron.
-                ).order_by(UserRating.watched_date.desc().nulls_last()).limit(300)
-
-                result = await self.db.execute(stmt)
-                loved_ids = list(result.scalars().all())
-                tmdb_ids = loved_ids[:50]
-                member_seeds.append({"username": username, "loved": loved_ids, "user_id": user.id})
-
-                if tmdb_ids:
-                    vectors = await self._fetch_vectors(tmdb_ids)
-                    if vectors:
-                        user_vector = np.mean(vectors, axis=0)
-                
-                # B. Get Watchlist (Candidates)
-                stmt = select(Movie.tmdb_id).join(UserRating).where(
-                    UserRating.user_id == user.id,
-                    UserRating.is_watchlist.is_(True)
-                )
-                result = await self.db.execute(stmt)
-                watchlist_ids = result.scalars().all()
-                watchlist_candidates.update(watchlist_ids)
-                for wid in watchlist_ids:
-                    watchlist_counts[wid] = watchlist_counts.get(wid, 0) + 1
-                
-                # C. Get Watched (Exclusions)
-                stmt = select(Movie.tmdb_id).join(UserRating).where(
-                    UserRating.user_id == user.id,
-                    UserRating.is_watched.is_(True)
-                )
-                result = await self.db.execute(stmt)
-                watched_ids = result.scalars().all()
-                excluded_ids.update(watched_ids)
-                
-            else:
-                # --- GUEST USER (RSS) ---
-                try:
-                    items = await self.fetch_user_rss(username)
-                    if not items:
-                        continue
-                        
-                    # A. Get Taste Vector (Avg of top 50 recent items)
-                    # RSS items are already sorted by date usually
-                    target_items = items[:50]
-                    # When the guest RATES on Letterboxd, mirror the DB-user
-                    # construction (>=4.0 films only) instead of rating-blind
-                    # "everything watched" — verified 2026-07-05 that rating-blind
-                    # centroids still work (likes blend carries preference), but
-                    # rating signal is strictly better when present.
-                    rated = [i for i in target_items if i.get('rating') is not None]
-                    if len(rated) >= 10:
-                        liked = [i for i in rated if i['rating'] >= 3.5]
-                        if len(liked) >= 5:
-                            target_items = liked
-                            logger.info(f"Guest {username}: rating-filtered centroid ({len(liked)} liked of {len(rated)} rated)")
-                    tmdb_ids = [i['tmdb_id'] for i in target_items if i.get('tmdb_id')]
-                    member_seeds.append({"username": username, "loved": tmdb_ids, "user_id": None})
-
-                    if tmdb_ids:
-                        vectors = await self._fetch_vectors(tmdb_ids)
-                        if vectors:
-                            user_vector = np.mean(vectors, axis=0)
-                            titles = [i['title'] for i in target_items if i.get('tmdb_id')]
-                            logger.info(f"Guest {username} Vector built from {len(titles)} movies: {', '.join(titles[:5])}...")
-                        else:
-                            logger.warning(f"Guest {username}: No vectors found for top 15 items.")
-
-                    # B-38: enrich (or substitute) the RSS centroid with a
-                    # likes-based centroid scraped from /{user}/likes/films/.
-                    # Likes carry all-time preference signal; the 0.6/0.4 blend
-                    # favors recency but lets all-time taste differentiate
-                    # this guest from "someone who watched some films lately".
-                    likes_vector = await self._maybe_fetch_likes_centroid(username)
-                    if likes_vector is not None:
-                        if user_vector is not None and len(likes_vector) == len(user_vector):
-                            blended = 0.6 * user_vector + 0.4 * likes_vector
-                            n = float(np.linalg.norm(blended))
-                            if n > 0:
-                                user_vector = blended / n
-                                logger.info(f"[GroupSync B-38] {username} centroid blended 0.6 RSS / 0.4 likes")
-                        elif user_vector is None:
-                            user_vector = likes_vector
-                            logger.info(f"[GroupSync B-38] {username} centroid from likes only (no RSS signal)")
-
-                    # B. Get Watched (Exclusions)
-                    # Note: We cannot get watchlist for guests via RSS easily
-                    for item in items:
-                        if item.get('tmdb_id'):
-                            excluded_ids.add(item['tmdb_id'])
-                            
-                except Exception as e:
-                    logger.error(f"Error processing guest user {username}: {e}")
-                    continue
-            
-            if user_vector is not None:
-                user_data.append({'username': username, 'vector': user_vector})
+            profile = await self._collect_member_profile(username, sources)
+            if not profile:
+                continue
+            member_seeds.append({"username": username, "loved": profile["loved"], "user_id": profile["user_id"]})
+            watchlist_candidates.update(profile["watchlist"])
+            for wid in profile["watchlist"]:
+                watchlist_counts[wid] = watchlist_counts.get(wid, 0) + 1
+            excluded_ids.update(profile["excluded"])
+            if profile["vector"] is not None:
+                user_data.append({"username": username, "vector": profile["vector"]})
 
         if not user_data:
             return []
 
-        # 1b. FUSION PATH (2026-08-03). Fuse one ranked list per member instead of
-        # scoring against the average of their vectors — see services/group_fusion.py
-        # for the measurement. Falls back to the centroid path below whenever the
-        # precomputed neighbour table is missing (scripts/build_neighbor_table.py),
-        # so a cold Redis degrades instead of failing.
         fused = await self._fused_group_recommendations(
             member_seeds, excluded_ids, watchlist_counts, user_data,
             limit=limit, session_filters=session_filters,
@@ -587,163 +503,64 @@ class RSSService:
         if fused is not None:
             return fused
 
-        # Extract vectors for centroid calc
-        user_vectors = [u['vector'] for u in user_data]
-
-        # 2. Candidate Generation
-        # Remove watched movies from candidates
         final_candidates = list(watchlist_candidates - excluded_ids)
-        
-        # Discovery — ALWAYS runs (2026-07-05): it used to fire only when the
-        # watchlist pool was <50 candidates, which made group recs literally
-        # "the registered member's watchlist" for anyone with a full watchlist.
-        # The whole catalogue competes now; the watchlist keeps a small bonus.
-        # Discovery Mode: Union of Individual Searches — instead of searching
-        # for the "Average User" (which might be nobody), search for movies
-        # similar to EACH user and combine them so every candidate is strongly
-        # liked by at least one person.
-        discovery_candidates = set()
-
-        # We need to fetch enough items to survive filtering
-        per_user_limit = max(50, int(400 / len(user_vectors)))
-
-        logger.info(f"Discovery Mode: Union of Individual Searches (Limit {per_user_limit}/user) on top of {len(final_candidates)} watchlist candidates.")
-
-        for i, u_vec in enumerate(user_vectors):
+        seen_cands = set(final_candidates)
+        per_user_limit = max(50, int(400 / len(user_data)))
+        for i, u in enumerate(user_data):
             try:
-                # Search for this specific user
-                user_results = await self.qdrant.search_similar(
-                    query_vector=u_vec.tolist(),
+                hits = await self.qdrant.search_similar(
+                    query_vector=u["vector"].tolist(),
                     limit=per_user_limit,
                     score_threshold=0.0,
-                    filters={"exclude_tmdb_ids": list(excluded_ids)}
+                    filters={"exclude_tmdb_ids": list(excluded_ids)},
                 )
-                
-                count = 0
-                for res in user_results:
-                    if res['movie_id'] not in final_candidates and res['movie_id'] not in excluded_ids:
-                        discovery_candidates.add(res['movie_id'])
-                        count += 1
-                        
-                logger.info(f"User {i+1} Discovery: Found {count} unique candidates.")
-                
+                for res in hits:
+                    mid = res["movie_id"]
+                    if mid not in seen_cands and mid not in excluded_ids:
+                        seen_cands.add(mid)
+                        final_candidates.append(mid)
             except Exception as e:
                 logger.error(f"Error in discovery search for user {i}: {e}")
 
-        # Add unique discovery items to final candidates
-        initial_count = len(final_candidates)
-        for mid in discovery_candidates:
-            if mid not in final_candidates:
-                final_candidates.append(mid)
-        
-        logger.info(f"Discovery complete. Added {len(final_candidates) - initial_count} items. Total candidates: {len(final_candidates)}")
-        
-        # 3. Scoring
+        candidate_vectors_map = await self.qdrant.get_vectors_batch(final_candidates)
         scored_results = []
-        
-        # Fetch vectors for all candidates
-        candidate_vectors_map = {}
-        # Batch fetch might be needed if list is huge, but for 50 it's fine
-        # We need a way to get vectors for arbitrary IDs efficiently. 
-        # qdrant.retrieve is good.
-        
-        try:
-            points = await self.qdrant.client.retrieve(
-                collection_name=self.qdrant.COLLECTION_NAME,
-                ids=final_candidates,
-                with_payload=False,
-                with_vectors=True
-            )
-            for p in points:
-                dense = self.qdrant._dense_of(p.vector)
-                if dense is not None:
-                    candidate_vectors_map[p.id] = np.array(dense)
-        except Exception as e:
-            logger.error(f"Error fetching candidate vectors: {e}")
-            return []
-
         for tmdb_id in final_candidates:
-            vec = candidate_vectors_map.get(tmdb_id)
-            if vec is None:
+            raw_vec = candidate_vectors_map.get(tmdb_id)
+            if raw_vec is None:
                 continue
-                
-            # Calculate similarity to EACH user
+            vec = np.asarray(raw_vec, dtype=np.float32)
+            vnorm = float(np.linalg.norm(vec))
+            if vnorm == 0:
+                continue
+
             similarities = []
             contributors = []
-            
-            for u_data in user_data:
-                u_vec = u_data['vector']
-                username = u_data['username']
-                
-                # Cosine Similarity
-                sim = np.dot(vec, u_vec) / (np.linalg.norm(vec) * np.linalg.norm(u_vec))
+            for u in user_data:
+                u_vec = u["vector"]
+                sim = float(np.dot(vec, u_vec) / (vnorm * (np.linalg.norm(u_vec) or 1.0)))
                 similarities.append(sim)
-                
-                # Store individual contribution (clamped to 0-1 for UI)
-                contributors.append({
-                    "username": username,
-                    "score": float(max(0, sim)) # Ensure non-negative for UI bars
-                })
-            
-            # Scoring Logic
-            avg_sim = np.mean(similarities)
-            min_sim = np.min(similarities)
+                contributors.append({"username": u["username"], "score": max(0.0, sim)})
 
-            # FOCUS ("tonight favours X", 2026-07-05): base the score on the
-            # focused member's similarity instead of the group max, and shrink
-            # the watchlist bonus — DB members' watchlists otherwise dominate
-            # the top (guests' watchlists aren't reachable, so the pool skews
-            # toward the registered user's saved films).
-            focus_sim = None
-            if focus:
-                focus_sim = next((c["score"] for c in contributors if c["username"] == focus), None)
-
-            # WL bonus is a NUDGE, not a lock: 0.15 spanned the whole observed
-            # score band (~0.65-0.85) and pinned watchlist films to the top.
-            # BALANCED = AVG similarity — MUTUAL fit (2026-07-05): max-based
-            # scoring let a film one member loves (84/68) outrank a film both
-            # like (81/81), which read as "the recs are all mine". The
-            # hate-penalty below still vetoes polarizing films.
-            if focus_sim is not None:
-                final_score = focus_sim
-                wl_bonus = 0.03
-            else:
-                final_score = avg_sim
-                wl_bonus = 0.06
-
-            # Penalty: If ANY user hates it (similarity < 0.65), penalize heavily
-            # This ensures "Group Cohesion" - no movie that one person hates
+            avg_sim = float(np.mean(similarities))
+            min_sim = float(np.min(similarities))
+            focus_sim = next((c["score"] for c in contributors if c["username"] == focus), None) if focus else None
+            final_score = focus_sim if focus_sim is not None else avg_sim
+            wl_bonus = 0.03 if focus_sim is not None else 0.06
             if min_sim < 0.65:
-                final_score *= 0.5 # 50% penalty
-
-            # Bonus: Watchlist — only when 2+ MEMBERS saved it (2026-07-05):
-            # a single-member bonus hard-favours whoever's watchlist is
-            # reachable (usually just the requester — guest watchlists aren't).
+                final_score *= 0.5
             if watchlist_counts.get(tmdb_id, 0) >= 2:
                 final_score += wl_bonus
-                
+
             scored_results.append({
                 "tmdb_id": tmdb_id,
                 "score": final_score,
                 "avg_sim": avg_sim,
                 "min_sim": min_sim,
                 "is_watchlist": tmdb_id in watchlist_candidates,
-                "contributors": contributors
+                "contributors": contributors,
             })
-            
-        # 4. Sort & Return
-        scored_results.sort(key=lambda x: x['score'], reverse=True)
-        
-        # Log top 5 for debug
-        for i, res in enumerate(scored_results[:5]):
-            logger.info(f"Top {i+1}: ID={res['tmdb_id']}, Score={res['score']:.3f} (Avg={res['avg_sim']:.3f}, Min={res['min_sim']:.3f}, WL={res['is_watchlist']})")
-            
-        # Return the top `limit` (headroom for the downstream filtering of
-        # invalid/missing movies, and for the session filters of the endpoint).
-        logger.info(
-            "[group] %d candidatos puntuados, se devuelven %d",
-            len(scored_results), min(limit, len(scored_results)),
-        )
+
+        scored_results.sort(key=lambda x: x["score"], reverse=True)
         return scored_results[:limit]
 
     # How many directors/keywords per member reach the candidate query. See the
@@ -766,7 +583,7 @@ class RSSService:
         import json as _json
         import os as _os
 
-        import redis.asyncio as aioredis
+        from services.cache_service import get_shared_redis
         from services import group_fusion
 
         NEIGHBOUR_KEY = "knn:v1:{}"      # written by scripts/build_neighbor_table.py
@@ -776,18 +593,15 @@ class RSSService:
         if len(seeds) < 2:
             return None
 
-        redis = aioredis.from_url(_os.getenv("REDIS_URL", "redis://redis:6379"), decode_responses=True)
-        try:
-            if not await redis.get(META_KEY):
-                logger.warning(
-                    "[group-fusion] neighbour table missing — falling back to the centroid path. "
-                    "Run scripts/build_neighbor_table.py"
-                )
-                return None
-            wanted = sorted({t for m in seeds for t in m["loved"]})
-            raw = await redis.mget([NEIGHBOUR_KEY.format(t) for t in wanted])
-        finally:
-            await redis.close()
+        redis = get_shared_redis(_os.getenv("REDIS_URL", "redis://redis:6379"))
+        if not await redis.get(META_KEY):
+            logger.warning(
+                "[group-fusion] neighbour table missing — falling back to the centroid path. "
+                "Run scripts/build_neighbor_table.py"
+            )
+            return None
+        wanted = sorted({t for m in seeds for t in m["loved"]})
+        raw = await redis.mget([NEIGHBOUR_KEY.format(t) for t in wanted])
         neighbours = {t: _json.loads(v) for t, v in zip(wanted, raw) if v}
         if not neighbours:
             logger.warning("[group-fusion] no neighbours resolved for %d seeds — falling back", len(wanted))
@@ -866,15 +680,7 @@ class RSSService:
         runtime = {r[0]: (r[2] or 0.0) for r in meta}
         directors_of = {r[0]: (r[3] or []) for r in meta}
 
-        # Filtros de sesión EN ORIGEN, igual que las filas anchas del feed
-        # (`feed_service._apply_filters`: "the 3 wide rows filter AT SOURCE").
-        # Aquí no hay consulta a Qdrant a la que colgar un filtro de payload —los
-        # candidatos salen de la tabla de vecinos precalculada— así que el origen es
-        # este pool, y `exclude` es la puerta que ya existía para entrar.
-        #
-        # La diferencia importa: post-filtrando, la fusión gastaba sus 50 puestos en
-        # películas que luego se caían y "2010+ y Q>=80 y menos de 90 min" sobrevivía
-        # 0 de 50. Excluyendo antes, esos 50 puestos son 50 películas elegibles.
+        # Apply session filters at source before fusion so top slots stay eligible.
         no_elegibles: set = set()
         sf = session_filters or {}
         if sf:
@@ -951,22 +757,9 @@ class RSSService:
         return results
 
     async def _fetch_vectors(self, tmdb_ids: List[int]) -> List[np.ndarray]:
-        """Helper to fetch vectors from Qdrant"""
-        vectors = []
-        try:
-            points = await self.qdrant.client.retrieve(
-                collection_name=self.qdrant.COLLECTION_NAME,
-                ids=tmdb_ids,
-                with_payload=False,
-                with_vectors=True
-            )
-            for p in points:
-                dense = self.qdrant._dense_of(p.vector)
-                if dense is not None:
-                    vectors.append(np.array(dense))
-        except Exception as e:
-            logger.error(f"Error fetching vectors: {e}")
-        return vectors
+        """Fetch Qdrant dense vectors as numpy arrays (wraps batch retriever)."""
+        vec_map = await self.qdrant.get_vectors_batch(tmdb_ids)
+        return [np.array(v) for v in vec_map.values()]
 
     async def _maybe_fetch_likes_centroid(self, username: str) -> Optional[np.ndarray]:
         """B-38: build a centroid from `/{user}/likes/films/` for the
@@ -984,11 +777,10 @@ class RSSService:
         """
         import json as _json
         import os
-        import redis.asyncio as aioredis
+        from services.cache_service import get_shared_redis
         from services.scraper_service import ScraperService
 
-        redis_url = os.getenv("REDIS_URL", "redis://redis:6379")
-        r = aioredis.from_url(redis_url, decode_responses=True)
+        r = get_shared_redis(os.getenv("REDIS_URL", "redis://redis:6379"))
         cache_key = f"groupsync:likes_vector:{username}"
         lock_key = f"groupsync:likes_scraped:{username}"
         ttl_s = 6 * 60 * 60
@@ -1062,8 +854,3 @@ class RSSService:
         except Exception as e:
             logger.warning(f"[GroupSync B-38] likes enrichment failed for {username}: {e}")
             return None
-        finally:
-            try:
-                await r.close()
-            except Exception:
-                pass

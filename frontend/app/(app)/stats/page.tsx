@@ -268,29 +268,18 @@ export default function StatsPage() {
                     )}
                 </Panel>
 
-                <Panel label={t("stats.decades")}>
-                    <Bars rows={data.decades.map((d) => ({ name: `${d.decade}s`, films: d.films }))} />
-                </Panel>
-
-                <Panel label={t("stats.genres")}>
-                    <Bars rows={data.genres} />
-                </Panel>
-
-                <Panel label={t("stats.directors")}>
-                    <Bars rows={data.directors} />
-                </Panel>
-
-                <Panel label={t("stats.actors")} note={t("stats.leads_only")}>
-                    <Bars rows={data.actors} />
-                </Panel>
-
-                <Panel label={t("stats.languages")}>
-                    <Bars rows={data.languages} />
-                </Panel>
-
-                <Panel label={t("stats.countries")}>
-                    <Bars rows={data.countries} />
-                </Panel>
+                {[
+                    { key: "decades", rows: data.decades.map((d) => ({ name: `${d.decade}s`, films: d.films })) },
+                    { key: "genres", rows: data.genres },
+                    { key: "directors", rows: data.directors },
+                    { key: "actors", rows: data.actors, note: t("stats.leads_only") },
+                    { key: "languages", rows: data.languages },
+                    { key: "countries", rows: data.countries },
+                ].map((panel) => (
+                    <Panel key={panel.key} label={t(`stats.${panel.key}`)} note={panel.note}>
+                        <Bars rows={panel.rows} />
+                    </Panel>
+                ))}
 
                 <Panel label={t("stats.decade_ratings")} note={t("stats.scale_0_5")}>
                     {data.decade_ratings.length ? (

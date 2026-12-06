@@ -5,7 +5,7 @@ import Link from "next/link";
 import type { Contributor } from "@/types/feed";
 import { getTMDBImageUrl } from "@/lib/api";
 import { useState } from "react";
-import { cn } from "@/lib/utils";
+import { cn, fmtRuntime, localizedTitle } from "@/lib/utils";
 import { useLanguage } from "@/components/language-provider";
 
 export interface MovieCardProps {
@@ -14,8 +14,6 @@ export interface MovieCardProps {
     posterPath?: string | null;
     year?: number;
     runtime?: number;
-    rating?: number;
-    matchScore?: number | null;
     vectorbox_score?: number;
     title_es?: string;
     onInspect?: (id: number, contributors?: Contributor[]) => void;
@@ -24,7 +22,6 @@ export interface MovieCardProps {
     priority?: boolean;
     className?: string;
     contributors?: Contributor[];
-    letterboxd_rating?: number;
     href?: string;
     isRejecting?: boolean;
     isMarkingWatched?: boolean;
@@ -39,21 +36,12 @@ const STATUS_TONE: Record<string, string> = {
     "leaving-soon": "bg-warn text-black",
 };
 
-const fmtDur = (m?: number) => (m ? (m >= 60 ? `${Math.floor(m / 60)}H${String(m % 60).padStart(2, "0")}` : `${m}M`) : "TBA");
-
-/**
- * Locked home-feed card (handoff V2 "data strip"): Q corner-tag tab top-right,
- * status badge top-left, stacked action triad on hover (right edge), a bordered
- * HUD strip (runtime · ★) under the poster, title below. Poster click → Letterboxd.
- */
 export function MovieCard({
     id,
     title,
     posterPath,
     year,
     runtime,
-    rating,
-    matchScore,
     vectorbox_score,
     title_es,
     onInspect,
@@ -61,7 +49,6 @@ export function MovieCard({
     onMarkWatched,
     priority = false,
     className = "",
-    letterboxd_rating,
     href,
     isRejecting = false,
     isMarkingWatched = false,
@@ -71,7 +58,7 @@ export function MovieCard({
     const [imageError, setImageError] = useState(false);
     const { language } = useLanguage();
 
-    const displayTitle = language === "es" && title_es ? title_es : title;
+    const displayTitle = localizedTitle({ title, title_es }, language);
     // Q is the VectorBox QUALITY score — never fall back to match_score
     // (similarity), so unscored films (e.g. upcoming "On Your Radar") show no Q.
     const q = vectorbox_score;
@@ -188,7 +175,7 @@ export function MovieCard({
 
                 {/* HUD strip — runtime · (year | ★ letterboxd on the popular row) */}
                 <div className="flex items-center justify-between border border-t-0 border-border-2 bg-bg-3 px-[7px] py-[5px] font-display text-[9px] tracking-[0.04em] md:text-[10px]">
-                    <span className="text-fg-2">{fmtDur(runtime)}</span>
+                    <span className="text-fg-2">{fmtRuntime(runtime, true)}</span>
                     <span className="text-fg-2">{hudRight ?? (year || "????")}</span>
                 </div>
 

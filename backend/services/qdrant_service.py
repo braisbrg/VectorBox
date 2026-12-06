@@ -52,12 +52,7 @@ class QdrantService:
         try:
             collections = (await self.client.get_collections()).collections
             collection_names = [c.name for c in collections]
-            # `get_collections()` does NOT list aliases, and since the sparse
-            # migration (2026-08-03) `movies` IS an alias pointing at
-            # `movies_v2`. Without this the check said "missing", every boot
-            # attempted a doomed creation, and the 400 it got back happened to
-            # contain "already exists" so it was swallowed as a race condition —
-            # a real error passing for a handled one.
+            # `get_collections()` omits aliases (`movies` aliases `movies_v2`).
             try:
                 aliases = (await self.client.get_aliases()).aliases
                 collection_names += [a.alias_name for a in aliases]
@@ -86,33 +81,17 @@ class QdrantService:
                     else:
                         raise e
 
-            # Unconditional, not only on creation. `create_payload_index` is
-            # idempotent, and hanging the indexes off the creation branch is how
-            # a collection built by anything OTHER than this function ends up
-            # with none: the sparse migration produced exactly that, and filtered
-            # search went from 6 ms to 160 ms without a single test noticing —
-            # the golden set measures relevance, and relevance was unaffected.
+            # Unconditional & idempotent so aliased/migrated collections also get indexes.
             await self.init_payload_indexes()
 
             if self.COLLECTION_NAME in collection_names:
                 logger.info(f"Collection {self.COLLECTION_NAME} already exists")
-                # HNSW m: la colección viva puede tener el m=16 por defecto porque el
-                # m=32 de arriba sólo se aplica al CREARLA. No es motivo de alarma y por
-                # eso esto ya no es un WARNING: medido 2026-08-11 con
-                # `scripts/check_ann_recall.py` sobre 21.222 puntos, **recall@20 y
-                # recall@50 = 1.000** contra KNN exacto en los 7 anchors. A esta escala
-                # m=16 + hnsw_ef=128 no pierde ni un vecino, así que reconstruir para
-                # duplicar el tamaño del índice no compraría nada.
-                # Volver a mirarlo si el catálogo crece un orden de magnitud, o si
-                # check_ann_recall.py baja de 0.95 — ESE es el disparador, no el número m.
                 try:
                     info = await self.client.get_collection(self.COLLECTION_NAME)
                     current_m = info.config.hnsw_config.m
                     if current_m != 32:
                         logger.info(
-                            f"Qdrant HNSW m={current_m} (el código crea nuevas con 32). "
-                            f"Sin impacto medido: recall@50=1.000 con 21k puntos. "
-                            f"Gatillo real = check_ann_recall.py < 0.95."
+                            f"Qdrant HNSW m={current_m} (new collections use 32); trigger recalc via check_ann_recall.py < 0.95."
                         )
                 except Exception as inspect_err:
                     logger.debug(f"Could not inspect HNSW config: {inspect_err}")
@@ -327,18 +306,6 @@ class QdrantService:
         # Security: Limit results
         limit = min(limit, 1000)
 
-        # A filter key this method does not know is the most dangerous kind of
-        # bug in here, because the search still succeeds and the results still
-        # look plausible — the constraint simply never happened. Three of them
-        # were live until 2026-07-29 (mpaa_ratings, min_oscar_wins,
-        # exclude_adult), passed by routers/search.py and dropped on the floor,
-        # and a fourth was found the same day one layer up (the feed handing the
-        # rail's constraints to the wrong dict).
-        #
-        # tests/test_qdrant_filter_contract.py is the real guard — it diffs
-        # every key written anywhere in the codebase against FILTER_KEYS. This
-        # is the runtime half, for a key that arrives from somewhere static
-        # analysis cannot see.
         unknown = set(filters or {}) - self.FILTER_KEYS
         if unknown:
             logger.error(
@@ -557,18 +524,7 @@ class QdrantService:
                 # 11-12. (Dead duplicate min_vectorbox_score + unindexed max_popularity removed;
                 # min_vectorbox_score is enforced in step 7b above.)
 
-                # 13. Country / language / certification / awards / adult —
-                # payload-backed since 2026-07-29. They used to be post-filtered
-                # in Postgres AFTER the search returned, which meant they could
-                # only subtract from the twenty nearest neighbours of the query
-                # vector: "thrillers coreanos" kept ONE film out of the 219
-                # Korean ones the catalogue holds. Applied here, Qdrant narrows
-                # DURING the search and the neighbours are all candidates.
-                #
-                # A point missing the key is excluded by a `must` — correct: we
-                # do not know its country, so it cannot be claimed to match.
-                # Coverage measured 2026-07-29: countries 97.2%, languages 95.9%,
-                # mpaa 74.9%.
+                # Country / language / MPAA / awards / adult (payload-backed so Qdrant narrows during search).
                 if "countries" in filters and filters["countries"]:
                     from qdrant_client.models import MatchAny
                     must_conditions.append(
@@ -691,23 +647,6 @@ class QdrantService:
             logger.error(traceback.format_exc())
             return []
 
-    async def search_similar_movies(self, movie_id: int, limit: int = 20) -> List[Dict]:
-        """
-        Find similar movies by ID
-        1. Get vector for movie_id
-        2. Search similar vectors
-        """
-        vector = await self.get_vector(movie_id)
-        if not vector:
-            logger.warning(f"No vector found for movie {movie_id}")
-            return []
-        
-        return await self.search_similar(
-            query_vector=vector,
-            limit=limit,
-            score_threshold=0.4  # Higher threshold for direct similarity
-        )
-    
     @staticmethod
     def _dense_of(vector):
         """The dense vector, whatever shape Qdrant hands back.
@@ -761,13 +700,3 @@ class QdrantService:
         except Exception as e:
             logger.error(f"Failed to batch-retrieve vectors for {len(movie_ids)} movies: {e}")
             return {}
-
-    async def delete_movie(self, movie_id: int):
-        """Delete movie vector"""
-        try:
-            await self.client.delete(
-                collection_name=self.COLLECTION_NAME,
-                points_selector=[movie_id]
-            )
-        except Exception as e:
-            logger.error(f"Failed to delete movie {movie_id}: {e}")

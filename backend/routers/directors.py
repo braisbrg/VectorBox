@@ -1,18 +1,4 @@
-"""Ficha de director: lo básico y su filmografía.
-
-Existe porque la barra de búsqueda no tenía a dónde llevar. Teclear "kurosawa"
-devolvía el documental *Kurosawa* (2000) —que es una respuesta legítima, no un
-fallo— mezclado con como mucho ocho de sus treinta películas, bajo un tope duro
-de doce filas y sin scroll. El desplegable hacía bien su trabajo; lo que faltaba
-era el destino.
-
-Sin tabla nueva: `Movie.directors` es un array poblado en el 99% del catálogo
-(20.219 de 20.418 filas, 9.331 directores distintos). Una ficha de director es
-una consulta, no un modelo de datos.
-
-ponytail: sin biografía ni foto. Eso vive en el endpoint /person de TMDB y son
-otra llamada, otra caché y otro fallo posible. Se añade cuando alguien lo pida.
-"""
+"""Director profile and filmography endpoint (queries Movie.directors without a new table)."""
 import logging
 from datetime import timedelta
 from typing import Literal, Optional
@@ -35,53 +21,17 @@ from services.tmdb_client import TMDBClient
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-# Una filmografía cabe entera en una página en casi todos los casos (el máximo
-# del catálogo ronda las decenas), pero el parámetro existe porque el problema
-# que resuelve esta ruta ERA un tope duro. Un tope que no se puede pasar es el
-# bug; uno que sí, es paginación.
+# Pagination avoids truncating large filmographies.
 PAGE_MAX = 100
 
-# Por debajo de esto NO se compara tu media con este director contra tu media
-# global. Con dos películas, «+1.2★ sobre tu media» es ruido, no un gusto — es la
-# misma trampa que en /me/profile hacía que Anne Hathaway (2 películas) le ganase
-# a Nolan (7). Allí se resolvió con shrinkage porque había que ordenar una lista;
-# aquí sólo hay que decidir si se enseña un número, y un suelo basta.
+# Minimum rated films before computing vs_your_avg (prevents small-sample noise).
 MIN_FILMS_TO_COMPARE = 3
 
-# Caché PARTIDA: lo público se comparte, lo personal nunca se guarda.
-#
-# El reparto está medido (2026-08-10), y no era donde yo pensaba: la bio de TMDB
-# tarda 2 ms porque `get_person` ya la cachea 30 días, mientras que las consultas
-# públicas de Postgres cuestan 57 ms en caliente y 167 en frío. Lo que se cachea
-# es eso, y sólo eso.
-#
-# ⚠ RE-MEDIDO el 2026-09-01, tras pasar a buscar por nombre plegado: la ruta en
-# frío va a **430-548 ms** (los 167 de arriba ya no se reproducen). El desglose,
-# con EXPLAIN ANALYZE en caliente sobre 21.350 filas:
-#
-#   `'Akira Kurosawa' = any(directors)`   Seq Scan   37-43 ms
-#   EXISTS + unnest + unaccent/lower       Seq Scan   94-97 ms
-#
-# Los DOS son Seq Scan: **no hay ningún índice sobre `directors`** (el único GIN
-# de la tabla es `ix_movies_genres_gin`), así que plegar no perdió un índice —
-# nunca lo hubo. Lo que se paga es la función por fila, y no se puede indexar
-# porque `unaccent()` es STABLE, no IMMUTABLE (misma razón por la que tampoco lo
-# hace `routers/search.py`). A 21k filas se asume; si el catálogo crece, la
-# salida barata es probar primero la igualdad exacta —que es lo que manda el
-# autocompletado— y caer al plegado sólo cuando no encuentra nada.
-#
-# El bloque `library` queda FUERA a propósito: mete "has visto 25/47" y "la mejor
-# que te falta" en la respuesta, así que compartirlo entre usuarios no sería un
-# bug de refresco sino una fuga de datos. Se recalcula siempre (18-33 ms).
+# Split cache: public filmography/TMDB bio cached 6h (shared across users); personal `library` recomputed per user.
 DIRECTOR_CACHE_TTL = timedelta(hours=6)
-# Súbela si cambia la FORMA del payload público: una clave vieja con campos
-# nuevos ausentes rompe el frontend durante 6 horas sin dejar rastro.
 DIRECTOR_CACHE_VERSION = "v1"
 
-
-# Por popularidad por defecto: al abrir la ficha de alguien con treinta películas
-# lo que se busca es reconocer algo, y el orden cronológico deja arriba lo último
-# que hizo, que suele ser lo menos conocido.
+# Default to popularity so iconic films appear first.
 SORTS = {
     "popularity": (Movie.popularity, True),
     "year": (Movie.year, True),
@@ -91,17 +41,7 @@ SORTS = {
 
 
 def is_director(needle: str):
-    """EXISTS: alguna entrada de `directors` pliega exactamente a `needle`.
-
-    EXACTO sobre el elemento, no `ilike` sobre el array: "Anderson" no puede
-    arrastrar a Wes, a Paul Thomas y a Brad a la misma ficha. Pero exacto
-    *después de plegar*, que es lo que faltaba — `Movie.directors.any(name)`
-    comparaba byte a byte, así que "akira kurosawa" y "Léos Carax" en minúsculas
-    o sin tildes daban 404 mientras la grafía de TMDB daba 200.
-
-    `unnest` como tabla derivada correlacionada: el fold se aplica a CADA nombre
-    del array, no a su concatenación.
-    """
+    """EXISTS predicate matching normalized director array entries against `needle`."""
     d = func.unnest(Movie.directors).column_valued("d")
     return select(1).where(_match_expression(d) == needle).exists()
 
@@ -197,24 +137,7 @@ async def director_films(
     # registrados comparten endpoint, igual que /onboarding/movies.
     current_user: Optional[TokenResponse] = Depends(get_optional_current_user),
 ):
-    """Películas de un director, de más nueva a más antigua.
-
-    El nombre se compara EXACTO contra el array: los nombres vienen de TMDB, ya
-    están normalizados, y un `ilike` aquí haría que "Anderson" arrastrase a Wes,
-    a Paul Thomas y a Brad a la misma ficha.
-
-    La respuesta se monta en dos mitades que NUNCA se mezclan en la caché: lo
-    público (compartido, 6 h) y `library` (por usuario, siempre recalculado).
-    """
-    # El user_id NO entra en la clave: si entrase, la caché sería por usuario y
-    # dejaría de ahorrar nada. Es seguro justamente porque `library` se añade
-    # DESPUÉS de leerla, nunca dentro.
-    #
-    # La clave es el NOMBRE PLEGADO, el mismo que busca la consulta. Antes era
-    # `name.lower()` contra una consulta exacta: las variantes compartían caché
-    # pero no resultado, así que "akira kurosawa" daba 404 en frío y 200 si
-    # "Akira Kurosawa" había pasado antes. Ahora las variantes comparten las dos
-    # cosas — una entrada de caché por director, no por grafía.
+    """Public filmography + optional per-user library stats (cached split by normalized name)."""
     needle = _normalize_needle(name)
     cache_key = (f"director:{DIRECTOR_CACHE_VERSION}:{lang}:"
                  f"{needle}:{sort}:{limit}:{offset}")

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useCallback, useEffect } from "react";
-import { Upload, FileText, Loader2, FileArchive, Plus, User as UserIcon, RefreshCw, Check, AlertCircle, Link as LinkIcon, Save, ArrowRight } from "lucide-react";
+import { Upload, Loader2, FileArchive, User as UserIcon, RefreshCw, Check, AlertCircle, Link as LinkIcon, ArrowRight } from "lucide-react";
 import { useMutation } from "@tanstack/react-query";
 import { useAuth } from "@clerk/nextjs";
 import { uploadExportZIP, syncRSS, linkLetterboxd, VectorboxUser, USER_SESSION_KEY } from "@/lib/api";
@@ -12,9 +12,7 @@ import { useLanguage } from "@/components/language-provider";
 interface UploadZoneProps {
     onUploadSuccess: (userId: number) => void;
     registeredUsers: VectorboxUser[];
-    onUserCreated: (user: VectorboxUser) => void;
     activeSessionUserId: number | null;
-    onSessionUserSelect?: (userId: number) => void;
 }
 
 function RSSSyncButton({ username, onSyncSuccess }: { username: string, onSyncSuccess: () => void }) {
@@ -100,57 +98,33 @@ function RSSSyncButton({ username, onSyncSuccess }: { username: string, onSyncSu
     );
 }
 
-export function UploadZone({ onUploadSuccess, registeredUsers, onUserCreated, activeSessionUserId, onSessionUserSelect }: UploadZoneProps) {
+export function UploadZone({ onUploadSuccess, registeredUsers, activeSessionUserId }: UploadZoneProps) {
     const [isDragging, setIsDragging] = useState(false);
     const [file, setFile] = useState<File | null>(null);
-    // Used by the "Skip for now" button to route correctly: signed-in users
-    // go to dashboard `/`, guests go to `/explore` (the only public landing
-    // for unauthenticated users — middleware redirects `/` to /login).
     const { isSignedIn } = useAuth();
-
-    // Flattened State Logic
-    // STRICT TYPE SAFETY: Use strict equality for ID lookup
     const activeUserProfile = registeredUsers.find(u => u.id === activeSessionUserId);
-
-    // Explicit 2-Step Logic:
-    // Step 1: Link (if no letterboxd_username)
-    // Step 2: Upload (if linked)
-
-    // We maintain a local check for isLinked to update UI optimistically
     const [localLinkedUser, setLocalLinkedUser] = useState<string | null>(null);
     const isLinked = !!(activeUserProfile?.letterboxd_username || localLinkedUser);
-
     const [linkUsername, setLinkUsername] = useState("");
     const [linkStep, setLinkStep] = useState<'input' | 'confirm'>('input');
     const [taskId, setTaskId] = useState<string | null>(null);
     const { t } = useLanguage();
 
     const linkMutation = useMutation({
-        mutationFn: async ({ id, username }: { id: number, username: string }) => {
-            return linkLetterboxd(id, username);
-        },
+        mutationFn: ({ id, username }: { id: number; username: string }) => linkLetterboxd(id, username),
         onSuccess: (data) => {
-            // Optimistic Update
             setLocalLinkedUser(data.letterboxd_username);
-
-            // Persist to LocalStorage
-            if (typeof window !== "undefined") {
+            try {
                 const stored = localStorage.getItem(USER_SESSION_KEY);
                 if (stored) {
-                    try {
-                        const user = JSON.parse(stored);
-                        user.letterboxd_username = data.letterboxd_username;
-                        localStorage.setItem(USER_SESSION_KEY, JSON.stringify(user));
-                    } catch (e) {
-                        console.error("LS Error", e);
-                    }
+                    const user = JSON.parse(stored);
+                    user.letterboxd_username = data.letterboxd_username;
+                    localStorage.setItem(USER_SESSION_KEY, JSON.stringify(user));
                 }
+            } catch (e) {
+                console.error("LS Error", e);
             }
-
-            // UX: Slight delay before reload to let user see success
-            setTimeout(() => {
-                window.location.reload();
-            }, 800);
+            setTimeout(() => window.location.reload(), 800);
         }
     });
 
@@ -162,31 +136,26 @@ export function UploadZone({ onUploadSuccess, registeredUsers, onUserCreated, ac
         onSuccess: (data) => {
             if (data.task_id) {
                 setTaskId(data.task_id);
-                if (typeof window !== "undefined" && activeSessionUserId) {
+                if (activeSessionUserId) {
                     localStorage.setItem("vectorbox_upload_task_id", data.task_id);
                     localStorage.setItem("vectorbox_upload_user_id", String(activeSessionUserId));
                 }
-            } else {
-                if (activeSessionUserId) onUploadSuccess(activeSessionUserId);
+            } else if (activeSessionUserId) {
+                onUploadSuccess(activeSessionUserId);
             }
         },
     });
 
-    // Recover in-flight upload after tab reload
     useEffect(() => {
-        if (typeof window === "undefined" || !activeSessionUserId) return;
+        if (!activeSessionUserId) return;
         const savedTaskId = localStorage.getItem("vectorbox_upload_task_id");
         const savedUserId = localStorage.getItem("vectorbox_upload_user_id");
-        if (savedTaskId && savedUserId && Number(savedUserId) === activeSessionUserId) {
-            setTaskId(savedTaskId);
-        }
+        if (savedTaskId && savedUserId && Number(savedUserId) === activeSessionUserId) setTaskId(savedTaskId);
     }, [activeSessionUserId]);
 
     const clearUploadTaskStorage = () => {
-        if (typeof window !== "undefined") {
-            localStorage.removeItem("vectorbox_upload_task_id");
-            localStorage.removeItem("vectorbox_upload_user_id");
-        }
+        localStorage.removeItem("vectorbox_upload_task_id");
+        localStorage.removeItem("vectorbox_upload_user_id");
     };
 
     const handleProgressComplete = () => {
@@ -437,21 +406,11 @@ export function UploadZone({ onUploadSuccess, registeredUsers, onUserCreated, ac
                     </p>
                 </div>
 
-                {/* Skip escape — visible only when user has no data (i.e. UploadZone
-                    is rendered inside the ONBOARDING JAIL on dashboard.tsx). In
-                    Settings / feed-empty-state callsites the user already has
-                    ratings, so this button doesn't apply. Mirrors the Skip
-                    in /onboarding header — same flag (vb_skip_onboarding) so
-                    Dashboard suppresses both the JAIL and the sub-15 redirect. */}
                 {!activeUserProfile?.has_data && (
                     <div className="mt-6 text-center">
                         <button
                             onClick={() => {
                                 localStorage.setItem("vb_skip_onboarding", "true");
-                                // Guests land on /explore (the only public-route
-                                // home equivalent). Signed-in users land on the
-                                // dashboard. Sending a guest to `/` here would
-                                // bounce them through middleware → /login.
                                 window.location.href = isSignedIn ? "/" : "/explore";
                             }}
                             className="font-mono text-xs uppercase tracking-wider text-fg-3 underline decoration-border-2 underline-offset-4 transition-colors hover:text-fg-2"

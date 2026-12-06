@@ -44,35 +44,83 @@ async def _enrich_movie_background(tmdb_id: int):
 RECENT_ANCHORS = 2
 RECENT_ANCHOR_DAYS = 90
 
-# The two jobs are split: the reserved slots above carry freshness, so the remaining
-# five carry the taste core and want a LONG half-life. Measured by time-travelling
-# the real profiles of users 210/212 (anchor set at D vs D+30, 12 windows), the
-# 30-day turnover of those five slots and their mean age:
-#   180d → 32% / 30d   365d → 24% / 70d   540d → 20% / 70d   1095d → 14% / 220d
-# At 540d the core is already 4/5 films from the last two months — In the Mood for
-# Love and Past Lives fall out of a profile they define. 1095d keeps them and still
-# follows a taste that shifts over years.
+# Long half-life preserves the all-time taste core across the 5 non-fresh slots.
 ANCHOR_HALF_LIFE_DAYS = 1095.0
 
 
 def select_anchors(scored, recent, n_anchors: int):
-    """Anchor set for Signal A: best-of-all-time, minus RECENT_ANCHORS slots given
-    to the newest anchor-eligible watches.
-
-    Without the reserved slots the anchor set is FROZEN: `base` tops out at 1.5
-    (5★ + liked) while a fresh 4.5★ scores 0.8, and the decay term reads
-    `created_at` — the IMPORT date for bulk-synced history, identical for hundreds
-    of rows. Measured on user 212 (939 ratings): five new watches moved nothing.
-    The ≥4.0-or-liked filter upstream is the quality gate; here recency orders.
-    ponytail: newest-first, not best-of-window — responsiveness is the point.
-
-    `scored` is [(score, Movie)] sorted desc, `recent` is [(watched_date, Movie)]
-    within the window. Empty `recent` → pure all-time ranking, as before.
-    """
+    """Best-of-all-time anchors, reserving up to RECENT_ANCHORS slots for newest watches."""
     fresh = [m for _, m in sorted(recent, key=lambda x: -x[0].timestamp())[:RECENT_ANCHORS]]
     fresh_ids = {m.tmdb_id for m in fresh}
     top = [m for _, m in scored if m.tmdb_id not in fresh_ids][: n_anchors - len(fresh)]
     return top + fresh
+
+
+def _recency_decay(ref_date: Optional[datetime], now: datetime, half_life_days: float) -> Optional[float]:
+    if ref_date is None:
+        return None
+    if ref_date.tzinfo is None:
+        ref_date = ref_date.replace(tzinfo=timezone.utc)
+    days = max(0.0, (now - ref_date).total_seconds() / 86400.0)
+    return 0.5 ** (days / half_life_days)
+
+
+def _score_rated_rows(rows, half_life_days: float = 730.0) -> Tuple[List[Tuple[float, UserRating, Movie]], datetime]:
+    """Score (UserRating, Movie) rows using taste weight * recency decay (median neutral when undated)."""
+    now = datetime.now(timezone.utc)
+    dated_decays = [
+        d for ur, _ in rows
+        if (d := _recency_decay(ur.watched_date, now, half_life_days)) is not None
+    ]
+    neutral_decay = float(np.median(dated_decays)) if dated_decays else 0.5
+    scored: List[Tuple[float, UserRating, Movie]] = []
+    for ur, m in rows:
+        base = max(0.0, ((ur.rating or 0) - 2.5) / 2.5) + (0.5 if ur.is_liked else 0.0)
+        base += float(np.log1p(max(0, (ur.watch_count or 1) - 1))) * 0.3
+        decay = _recency_decay(ur.watched_date, now, half_life_days)
+        scored.append((base * (neutral_decay if decay is None else decay), ur, m))
+    return scored, now
+
+
+_RATING_WEIGHT_TIERS = ((4.5, 1.0), (4.0, 0.85), (3.5, 0.65), (3.0, 0.35), (2.0, 0.15))
+_GENERIC_GENRES = {"Action", "Drama", "Comedy", "Adventure", "Thriller"}
+
+
+def _compute_kmeans_weights(ratings_movies, ratings: List[float], use_recency_bias: bool) -> np.ndarray:
+    now = datetime.now(timezone.utc)
+    weights = []
+    for i, r in enumerate(ratings):
+        w = next((wt for thresh, wt in _RATING_WEIGHT_TIERS if r >= thresh), 0.05)
+        rating_obj = ratings_movies[i][0]
+        if use_recency_bias and (decay := _recency_decay(rating_obj.watched_date, now, 730.0)) is not None:
+            w *= max(0.6, decay)
+        wc = getattr(rating_obj, "watch_count", 1) or 1
+        if wc >= 3:
+            w = min(w * 1.5, 1.0)
+        elif wc == 2:
+            w = min(w * 1.2, 1.0)
+        weights.append(w)
+    return np.array(weights)
+
+
+def _pick_cluster_medoid(cluster_movies: List[Dict], cluster_vectors: np.ndarray, dominant_genres: List[str]) -> int:
+    centroid = np.mean(cluster_vectors, axis=0)
+    ranked_idxs = np.argsort(np.linalg.norm(cluster_vectors - centroid, axis=1)).tolist()
+    cluster_genres = set(dominant_genres or [])
+    filter_genres = (cluster_genres - _GENERIC_GENRES) or cluster_genres
+
+    def _qualifies(m: Dict, require_genre: bool) -> bool:
+        if (m.get("vectorbox_score") or 0) < 55:
+            return False
+        eq = m.get("embedding_quality_score")
+        if eq is not None and eq < 0.25:
+            return False
+        return not (require_genre and filter_genres and not (set(m.get("genres") or []) & filter_genres))
+
+    qualified = [i for i in ranked_idxs if _qualifies(cluster_movies[i], True)]
+    if len(qualified) < 3:
+        qualified = [i for i in ranked_idxs if _qualifies(cluster_movies[i], False)]
+    return cluster_movies[(qualified or ranked_idxs)[0]]["id"]
 
 
 class ClusteringService:
@@ -131,66 +179,21 @@ class ClusteringService:
         *,
         min_rating: float = 3.5,
     ) -> List[Tuple[str, float]]:
-        """Returns [(genre, weight)] sorted desc by weight.
-
-        Weight per film is: (rating_part + liked_bonus + log1p(watch_count-1)*0.3)
-        multiplied by recency_decay (730-day half-life). The weight is then
-        accumulated across every genre the film has.
-
-        Used by the 4 feed sections that previously derived "user genres" from
-        cluster.dominant_genres. Going directly to ratings is cleaner because
-        clusters can mis-represent breadth (biggest cluster ≠ most loved genres
-        — see scripts/experiment_feed_sections.py for empirical evidence on
-        user 210 where Drama dominates by weight but Action led the biggest cluster).
-        """
-        result = await db.execute(
+        """Return [(genre, weight)] sorted descending by rating+recency weight."""
+        rows = (await db.execute(
             select(UserRating, Movie)
             .join(Movie, UserRating.movie_id == Movie.id)
             .where(UserRating.user_id == user_id)
             .where(or_(UserRating.rating >= min_rating, UserRating.is_liked.is_(True)))
-        )
+        )).all()
+        scored, _ = _score_rated_rows(rows, half_life_days=730.0)
         weights: Dict[str, float] = {}
-        now = datetime.now(timezone.utc)
-        rows = result.all()
-
-        def _decay(ref):
-            if ref.tzinfo is None:
-                ref = ref.replace(tzinfo=timezone.utc)
-            return 0.5 ** (max(0.0, (now - ref).total_seconds() / 86400.0) / 730.0)
-
-        # Neutro relativo, no un 0.5 fijo: el fijo no decae mientras todo lo demás sí, así
-        # que en un perfil mixto las filas sin fecha acaban decidiendo los géneros solas.
-        # Medido 2026-08-11 en user 212 (46% sin fecha tras reimportar): la cuota del peso
-        # que aportan pasa de 38.7% hoy a **78.1% a los 5 años y 95.3% a los 10** con el
-        # 0.5 fijo, y se queda clavada en 44.0% con la mediana. Misma corrección que en el
-        # scorer de anchors y en `_score_anchor_candidate` de recommendation_engine.
-        _fechados = [_decay(ur.watched_date) for ur, _ in rows if ur.watched_date is not None]
-        neutro = float(np.median(_fechados)) if _fechados else 0.5
-
-        for ur, m in rows:
-            if not m.genres:
+        for w, _, m in scored:
+            if w <= 0 or not m.genres:
                 continue
-            base = max(0.0, ((ur.rating or 0) - 2.5) / 2.5) + (0.5 if ur.is_liked else 0.0)
-            base += float(np.log1p(max(0, (ur.watch_count or 1) - 1))) * 0.3
-            if base <= 0:
-                continue
-            # watched_date ONLY: `created_at` es la fecha de import.
-            decay = neutro if ur.watched_date is None else _decay(ur.watched_date)
-            w = base * decay
             for g in m.genres:
                 weights[g] = weights.get(g, 0.0) + w
         return sorted(weights.items(), key=lambda x: -x[1])
-
-    @staticmethod
-    def _compute_medoid(vectors: np.ndarray) -> tuple[np.ndarray, int]:
-        """
-        Find the vector in `vectors` closest to the cluster centroid.
-        Returns (medoid_vector, medoid_index).
-        """
-        centroid = np.mean(vectors, axis=0)
-        distances = np.linalg.norm(vectors - centroid, axis=1)
-        medoid_idx = int(np.argmin(distances))
-        return vectors[medoid_idx], medoid_idx
 
     @staticmethod
     async def generate_cluster_label(
@@ -262,14 +265,7 @@ class ClusteringService:
             _strip_think, _get_model_chain, _REASONING_EFFORT,
             _parse_retry_after, _is_daily_limit,
         )
-        # Cascade across ENRICH_CHAIN (qwen3.6-27b → gpt-oss-120b → gpt-oss-20b) —
-        # each model has a SEPARATE TPM bucket, so a 429 on one tries the next
-        # instead of degrading. Labels are tiny (~500 tok) but the buckets are
-        # small (qwen3.6-27b ~8K TPM), so re-clustering many users back-to-back
-        # used to 429 and drop straight to a genre label. If the WHOLE chain is
-        # per-minute rate-limited, wait the suggested time ONCE and retry rather
-        # than degrade — genres is the true last resort (chain fully exhausted /
-        # daily limit). _strip_think guards <think> leaks.
+        # Cascade ENRICH_CHAIN (separate TPM buckets); wait once on full 429 before genre fallback.
         messages = [
             {
                 "role": "system",
@@ -423,56 +419,9 @@ class ClusteringService:
             logger.error(f"Normalization failed: {e}")
             return []
         
-        ratings_array = np.array(ratings)
-        
-        weights = []
-        now = datetime.now(timezone.utc)
-        
-        for i, r in enumerate(ratings):
-            if r >= 4.5:
-                w = 1.0
-            elif r >= 4.0:
-                w = 0.85
-            elif r >= 3.5:
-                w = 0.65
-            elif r >= 3.0:
-                w = 0.35
-            elif r >= 2.0:
-                w = 0.15
-            else:
-                w = 0.05
+        # sample_weight re-weights centroid means without shrinking vector magnitudes.
+        weights_array = _compute_kmeans_weights(ratings_movies, ratings, use_recency_bias)
 
-            rating_obj = ratings_movies[i][0]
-
-            if use_recency_bias:
-                # Sólo `watched_date`. Caer a `created_at` mezcla dos marcos
-                # temporales: es la fecha de import, idéntica para cientos de filas
-                # y "hoy" después de re-subir el ZIP, así que hundía lo fechado por
-                # debajo de lo no fechado. Sin fecha → sin decay (peso neutro).
-                date = rating_obj.watched_date
-
-                if date:
-                    if date.tzinfo is None:
-                        date = date.replace(tzinfo=timezone.utc)
-                    age_days = max(0, (now - date).days)
-                    decay = max(0.6, 0.5 ** (age_days / 730))
-                    w *= decay
-
-            # Rewatch boost: movies seen multiple times signal stronger preference
-            watch_count = getattr(rating_obj, 'watch_count', 1) or 1
-            if watch_count >= 3:
-                w = min(w * 1.5, 1.0)
-            elif watch_count == 2:
-                w = min(w * 1.2, 1.0)
-
-            weights.append(w)
-
-        weights_array = np.array(weights)
-
-        # Use sklearn's sample_weight (proper weighted k-means) instead of multiplying
-        # vectors by weight — multiplying distorts the vector space (puts low-weight
-        # films closer to origin, creating spurious "small magnitude" clusters).
-        # sample_weight only re-weights the centroid means, leaving vector positions intact.
         def _fit_clusters_sync():
             k = self.calculate_optimal_clusters(
                 len(vectors), X=X_normalized, sample_weights=weights_array
@@ -541,41 +490,7 @@ class ClusteringService:
             else:
                 decade = "Various"
             
-            # Compute medoid: find the real film closest to the cluster center,
-            # filtered by quality floor and genre coherence with dominant_genres.
-            cluster_vectors = X_normalized[cluster_indices]
-            centroid = np.mean(cluster_vectors, axis=0)
-            distances = np.linalg.norm(cluster_vectors - centroid, axis=1)
-            ranked_local_idxs = np.argsort(distances).tolist()
-
-            MIN_MEDOID_SCORE = 55
-            GENERIC_GENRES = {"Action", "Drama", "Comedy", "Adventure", "Thriller"}
-            cluster_genres_set = set(dominant_genres or [])
-            distinctive_genres = cluster_genres_set - GENERIC_GENRES
-            filter_genres = distinctive_genres if distinctive_genres else cluster_genres_set
-
-            def _qualifies(m, require_genre: bool) -> bool:
-                if (m.get("vectorbox_score") or 0) < MIN_MEDOID_SCORE:
-                    return False
-                # T-03: Reject medoids with known-corrupt embeddings — the medoid drives every
-                # recommendation in this cluster. NULL means unchecked, which we allow.
-                eq = m.get("embedding_quality_score")
-                if eq is not None and eq < 0.25:
-                    return False
-                if require_genre and filter_genres:
-                    if not (set(m.get("genres") or []) & filter_genres):
-                        return False
-                return True
-
-            qualified = [i for i in ranked_local_idxs if _qualifies(cluster_movies[i], require_genre=True)]
-            if len(qualified) < 3:
-                qualified = [i for i in ranked_local_idxs if _qualifies(cluster_movies[i], require_genre=False)]
-            if not qualified:
-                qualified = ranked_local_idxs
-
-            medoid_local_idx = qualified[0]
-            medoid_movie_data = cluster_movies[medoid_local_idx]
-            medoid_movie_id = medoid_movie_data["id"]
+            medoid_movie_id = _pick_cluster_medoid(cluster_movies, X_normalized[cluster_indices], dominant_genres)
 
             # Generate cluster label via LLM or fall back to genre-based.
             # Pass top 12 films (title + year) plus stats so the LLM can decide
@@ -622,103 +537,6 @@ class ClusteringService:
         
         return cluster_objects
     
-    async def get_cluster_recommendations(
-        self,
-        user_id: int,
-        cluster_id: int,
-        db: AsyncSession,
-        filters: Dict = None,
-        limit: int = 20,
-        page: int = 1,
-        query_vector_override: list[float] = None
-    ) -> List[Dict]:
-        """
-        Get movie recommendations for a specific cluster (mood)
-        or use a custom query vector override (e.g. Profile Summary).
-        """
-        offset = (page - 1) * limit
-        
-        cluster_center = query_vector_override
-
-        if cluster_center is None:
-            result = await db.execute(
-                select(UserCluster)
-                .where(UserCluster.user_id == user_id)
-                .where(UserCluster.cluster_id == cluster_id)
-            )
-            cluster = result.scalar_one_or_none()
-            
-            if not cluster:
-                raise ValueError(f"Cluster {cluster_id} not found for user {user_id}")
-            
-            # Medoid-first: use the real film closest to the cluster center
-            if cluster.medoid_movie_id:
-                # Map medoid internal ID → tmdb_id
-                medoid_result = await db.execute(
-                    select(Movie.tmdb_id).where(Movie.id == cluster.medoid_movie_id)
-                )
-                medoid_tmdb_id = medoid_result.scalar_one_or_none()
-                if medoid_tmdb_id:
-                    medoid_vector = await self.qdrant.get_vector(medoid_tmdb_id)
-                    if medoid_vector:
-                        cluster_center = medoid_vector if isinstance(medoid_vector, list) else medoid_vector.tolist()
-                    else:
-                        logger.debug(f"Medoid vector not found in Qdrant for tmdb_id={medoid_tmdb_id}, falling back to centroid")
-                else:
-                    logger.debug(f"Medoid movie_id={cluster.medoid_movie_id} not found in DB, falling back to centroid")
-            else:
-                logger.debug(f"No medoid_movie_id set for cluster {cluster_id}, falling back to centroid")
-            
-            # Fallback to centroid if medoid is unavailable
-            if cluster_center is None:
-                CENTROID_CAP = 50
-                result = await db.execute(
-                    select(UserRating, Movie)
-                    .join(Movie, UserRating.movie_id == Movie.id)
-                    .where(UserRating.user_id == user_id)
-                    .where(or_(UserRating.rating.isnot(None), UserRating.is_liked.is_(True)))
-                    .order_by(desc(UserRating.rating))
-                    .limit(CENTROID_CAP)
-                )
-                all_ratings = result.all()
-
-                all_tmdb_ids = [movie.tmdb_id for _, movie in all_ratings]
-                vectors_map = await self.qdrant.get_vectors_batch(all_tmdb_ids)
-                cluster_vectors = list(vectors_map.values())
-
-                if not cluster_vectors:
-                    raise ValueError("No vectors found for cluster centroid fallback")
-
-                cluster_center = np.mean(cluster_vectors, axis=0).tolist()
-        
-        search_filters = filters or {}
-        effective_threshold = 0.15 if query_vector_override is not None else 0.3
-
-        results = await self.qdrant.search_similar(
-            query_vector=cluster_center,
-            limit=limit * 5,
-            offset=offset,
-            score_threshold=effective_threshold,
-            filters=search_filters
-        )
-        
-        # AGENTS.md:245 — Qdrant uses tmdb_id; UserRating.movie_id is internal.
-        # Convert the watched set to tmdb_ids before comparing against Qdrant hits.
-        watched_result = await db.execute(
-            select(Movie.tmdb_id)
-            .join(UserRating, UserRating.movie_id == Movie.id)
-            .where(UserRating.user_id == user_id)
-            .where(UserRating.is_watched.is_(True))
-        )
-        watched_tmdb_ids = set(watched_result.scalars().all())
-
-        recommendations = [
-            r for r in results
-            if r["movie_id"] not in watched_tmdb_ids
-        ][:limit]
-
-        return recommendations
-
     async def get_user_centric_recommendations(
         self,
         user_id: int,
@@ -728,26 +546,7 @@ class ClusteringService:
         page: int = 1,
         background_tasks = None
     ) -> List[Dict]:
-        """Multi-anchor consensus (G2 strategy) — Signal A backbone.
-
-        Picks top-N anchor films from the user's loved films, runs per-anchor
-        Qdrant similarity search, and merges results with Reciprocal Rank Fusion.
-        Films that are a neighbour of ≥2 anchors are RANKED FIRST — `CONSENSUS_MIN`
-        sorts, it does not filter: single-anchor films follow, none are dropped.
-        Measured 2026-08-06 at PER_ANCHOR_LIMIT=20: 19 of the 21 anchor pairs share
-        no film at all, so that consensus head is only 3-5 films and the list is in
-        practice a round-robin of the 7 neighbourhoods. Turning this into a real
-        filter would leave 3-5 candidates.
-
-        Rationale: for users with diverse tastes, a single geometric mean of
-        all rated vectors lands in a "nowhereland" of vector space. Multi-anchor
-        consensus surfaces films that sit at the intersection of multiple tastes
-        — empirically +9-10 VBS vs global-centroid baseline on both coherent
-        (user 212) and diverse (user 210) profiles. See scripts/experiment_signal_a.py.
-
-        Falls back to single-anchor RRF order (by neighbour proximity) if too few
-        consensus picks; falls back to global centroid if no anchors have vectors.
-        """
+        """Multi-anchor RRF (Signal A): consensus films (>=2 anchors) sort first; falls back to global centroid."""
         offset = (page - 1) * limit
         search_filters = filters or {}
 
@@ -770,65 +569,17 @@ class ClusteringService:
         if not all_ratings:
             return []
 
-        # Watched set (tmdb_ids — Qdrant point id convention)
-        watched_result = await db.execute(
-            select(Movie.tmdb_id)
-            .join(UserRating, UserRating.movie_id == Movie.id)
-            .where(UserRating.user_id == user_id)
-            .where(UserRating.is_watched.is_(True))
-        )
-        watched_tmdb_ids = set(watched_result.scalars().all())
+        from services.user_library import get_watched_tmdb_ids
+        watched_tmdb_ids = await get_watched_tmdb_ids(db, user_id)
 
-        # Score each candidate as a potential anchor.
-        # base = rating_part + liked_bonus + rewatch_signal; decayed by recency.
-        def _recency_decay(ref_date, half_life_days: float = ANCHOR_HALF_LIFE_DAYS) -> float:
-            if ref_date is None:
-                # A CONSTANT neutral does not decay while everything else does, so on a
-                # MIXED profile (part diary, part undated) it becomes a floor that ends up
-                # above the whole profile — measured 2026-08-06: at +5 years it takes all 7
-                # anchor slots. Safe today only because eligible rows are all-or-nothing on
-                # dates (ratings.csv always carries one). If a mixed profile ever shows up,
-                # make this relative to the user (median of their own decays), not a constant.
-                return 0.5
-            if ref_date.tzinfo is None:
-                ref_date = ref_date.replace(tzinfo=timezone.utc)
-            days = max(0.0, (datetime.now(timezone.utc) - ref_date).total_seconds() / 86400.0)
-            return 0.5 ** (days / half_life_days)
-
-        cutoff = datetime.now(timezone.utc) - timedelta(days=RECENT_ANCHOR_DAYS)
-        # Neutro para las filas SIN fecha: la MEDIANA del decay de las filas fechadas de
-        # ESTE usuario, no una constante. Un 0.5 fijo no decae mientras todo lo demás sí,
-        # así que en un perfil mixto acaba siendo un suelo por encima del perfil entero.
-        # Medido el 2026-08-11 sobre user 212 (51% de sus elegibles sin fecha tras
-        # reimportar el ZIP, que le quitó las fechas de log del backfill):
-        #     horizonte      0.5 fijo      mediana
-        #     hoy                   0            0     anchors sin fecha en el top-7
-        #     +2 años               0            0
-        #     +5 años           **7/7**          0
-        #     +10 años          **7/7**          0
-        # Hoy los anchors salen IDÉNTICOS con las dos, así que esto no cambia nada ahora
-        # y evita que la señal se coma a sí misma dentro de unos años.
-        # Descartado usar el decay de la fila fechada más antigua: también es estable, pero
-        # penaliza sistemáticamente el dato ausente — y eso son 84 de las 164 películas
-        # queridas de user 212, por un hueco de datos, no por una preferencia.
-        fechados = [
-            _recency_decay(ur.watched_date) for ur, _ in all_ratings if ur.watched_date is not None
-        ]
-        neutro = float(np.median(fechados)) if fechados else 0.5
-
+        scored_rows, now = _score_rated_rows(all_ratings, half_life_days=ANCHOR_HALF_LIFE_DAYS)
+        cutoff = now - timedelta(days=RECENT_ANCHOR_DAYS)
         scored: List[Tuple[float, Movie]] = []
         recent: List[Tuple[datetime, Movie]] = []
-        for ur, m in all_ratings:
-            base = max(0.0, ((ur.rating or 0) - 2.5) / 2.5) + (0.5 if ur.is_liked else 0.0)
-            base += float(np.log1p(max(0, (ur.watch_count or 1) - 1))) * 0.3
-            # watched_date ONLY: `created_at` is the import timestamp, identical for
-            # every bulk-synced row, which made the decay a constant.
-            decay = neutro if ur.watched_date is None else _recency_decay(ur.watched_date)
-            scored.append((base * decay, m))
-            wd = ur.watched_date
-            if wd is not None:
-                if wd.tzinfo is None:
-                    wd = wd.replace(tzinfo=timezone.utc)
+        for s, ur, m in scored_rows:
+            scored.append((s, m))
+            if ur.watched_date is not None:
+                wd = ur.watched_date if ur.watched_date.tzinfo else ur.watched_date.replace(tzinfo=timezone.utc)
                 if wd >= cutoff:
                     recent.append((wd, m))
         scored.sort(key=lambda x: -x[0])
@@ -937,324 +688,10 @@ class ClusteringService:
         return [r for r in results if r["movie_id"] not in watched_tmdb_ids][:limit * 5]
 
     def calculate_quality_weight(self, score: float) -> float:
-        """Peso de calidad (0-1) del tridente a partir del VectorBox Score.
-
-        ⚠️ Sigmoide PROPIA a propósito, distinta de la de Magic Search. Se probó
-        unificarlas el 2026-08-11 (REV-5) y se REVIRTIÓ el mismo día. El porqué, porque
-        el impulso de volver a unificarlas va a repetirse:
-
-        Esta curva (`k=0.15, x0=65`) da un rango de **5.4×** entre VBS 55 y 90. La
-        canónica de Magic Search (midpoint 55, steepness 0.10, suelo 0.20) da **1.6×**.
-        Unificar parecía obviamente correcto —una curva para un trabajo— hasta que se
-        midió qué ordena de verdad el tridente:
-
-          - El score RRF tiene un rango de **1.32×**, y encima el 100% de los candidatos
-            los vota UN solo anchor, así que el RRF es un round-robin con empates.
-          - Medido con hold-out: ordenar por coseno en vez de por rank NO mejora
-            (+0.10 / +0.05, ruido). Pesar los anchors por cuánto los amas da signos
-            OPUESTOS en los dos usuarios (+0.25 / −0.45).
-          - O sea: **el orden RRF no lleva información**. La calidad es lo único que
-            ordena con criterio.
-
-        Bajarla a 1.6× le daba voz a un componente mudo. Con la métrica actual no se puede
-        demostrar cuál da mejores recomendaciones (el hold-out premia canonicidad), así que
-        se conserva la que domina, que es la que estaba en producción.
-
-        **Defectos conocidos de esta curva, aceptados hasta tener métrica:** `x0=65` cae en
-        el p68 del catálogo (mediana real 58.3), así que la película mediana se multiplica
-        por 0.23; y sin suelo, el cine de culto se anula del todo (VBS 40 → 0.023) en vez
-        de sólo bajar. Si algún día se toca, la opción medida es mover x0 a ~58 SIN cambiar
-        k=0.15: corrige el anclaje conservando la dominancia. Ver BACKLOG 2026-08-11.
-        """
+        """Trident sigmoid weight (k=0.15, x0=65) giving ~5.4x range across VBS 55..90."""
         if score is None:
             return 0.5
-
-        k = 0.15
-        x0 = 65
-        return 1 / (1 + math.exp(-k * (score - x0)))
-
-    async def get_item_based_recommendations(
-        self,
-        user_id: int,
-        db: AsyncSession,
-        filters: Dict = None,
-        limit: int = 20,
-        page: int = 1,
-        background_tasks = None,
-    ) -> List[Dict]:
-        """
-        Get recommendations using Weighted Item-Item Collaborative Filtering.
-        FIX: Batch vector fetch + parallel search_similar to eliminate N+1 sequential calls.
-        """
-        offset = (page - 1) * limit
-        
-        result = await db.execute(
-            select(UserRating, Movie)
-            .join(Movie, UserRating.movie_id == Movie.id)
-            .where(UserRating.user_id == user_id)
-            .where(or_(UserRating.rating >= 3.5, UserRating.is_liked.is_(True)))
-            # nullslast y sin coalesce a created_at: en Postgres `DESC` pone los
-            # NULL PRIMERO, así que sin esto las películas sin fecha encabezaban la
-            # lista como si fueran las más recientes.
-            .order_by(desc(UserRating.rating), desc(UserRating.watched_date).nullslast())
-        )
-        raw_seeds = result.all()
-        
-        if not raw_seeds:
-            return []
-
-        # FIX: Background-only enrichment, never inline.
-        for _, movie in raw_seeds:
-            if movie.keywords is None and background_tasks:
-                background_tasks.add_task(_enrich_movie_background, movie.tmdb_id)
-
-        # Input De-duplication (Franchise Collapsing)
-        collection_map = {}
-        standalone_seeds = []
-        
-        for rating, movie in raw_seeds:
-            if movie.collection_id:
-                if movie.collection_id not in collection_map:
-                    collection_map[movie.collection_id] = []
-                collection_map[movie.collection_id].append((rating, movie))
-            else:
-                standalone_seeds.append((rating, movie))
-        
-        final_seeds = []
-        
-        for rating, movie in standalone_seeds:
-            final_seeds.append({
-                "movie": movie,
-                "rating": rating,
-                "is_super_seed": False
-            })
-            
-        for cid, items in collection_map.items():
-            if len(items) > 1:
-                items.sort(key=lambda x: (x[0].rating or 0), reverse=True)
-                best_rating, best_movie = items[0]
-                final_seeds.append({
-                    "movie": best_movie,
-                    "rating": best_rating,
-                    "is_super_seed": True,
-                    "collection_items": items
-                })
-            else:
-                rating, movie = items[0]
-                final_seeds.append({
-                    "movie": movie,
-                    "rating": rating,
-                    "is_super_seed": False
-                })
-
-        # FIX: Filter qualifying seeds first, then batch-fetch ALL vectors in one call.
-        qualifying_seeds = []
-        for seed in final_seeds:
-            rating_obj = seed["rating"]
-            effective_rating = rating_obj.rating
-            if effective_rating is None and rating_obj.is_liked:
-                effective_rating = 4.5
-            if effective_rating is None or effective_rating < 4.0:
-                continue
-            seed["effective_rating"] = effective_rating
-            qualifying_seeds.append(seed)
-
-        if not qualifying_seeds:
-            return []
-
-        # ONE batch call to Qdrant instead of N individual get_vector calls
-        seed_tmdb_ids = [s["movie"].tmdb_id for s in qualifying_seeds]
-        seed_vectors_map = await self.qdrant.get_vectors_batch(seed_tmdb_ids)
-        logger.info(f"Item-Based: Fetched {len(seed_vectors_map)}/{len(seed_tmdb_ids)} seed vectors in batch.")
-
-        # FIX: Run all search_similar calls concurrently via asyncio.gather
-        async def search_for_seed(seed: Dict):
-            movie = seed["movie"]
-            vector = seed_vectors_map.get(movie.tmdb_id)
-            if not vector:
-                return seed, []
-            similar = await self.qdrant.search_similar(
-                query_vector=vector,
-                limit=int(limit * 5),
-                offset=offset,
-                filters=filters
-            )
-            return seed, similar
-
-        start_time = time.perf_counter()
-        search_results = await asyncio.gather(*[search_for_seed(s) for s in qualifying_seeds])
-        duration = time.perf_counter() - start_time
-        logger.info(f"Item-Based: {len(qualifying_seeds)} parallel Qdrant searches took {duration:.4f}s")
-
-        # Collect all TMDB IDs across all results for one batch DB lookup
-        all_tmdb_ids: set = set()
-        for seed, similar in search_results:
-            for res in similar:
-                if res["movie_id"] != seed["movie"].tmdb_id:
-                    all_tmdb_ids.add(res["movie_id"])
-
-        db_movies: Dict[int, Movie] = {}
-        if all_tmdb_ids:
-            stmt = select(Movie).where(Movie.tmdb_id.in_(all_tmdb_ids))
-            movie_res = await db.execute(stmt)
-            db_movies = {m.tmdb_id: m for m in movie_res.scalars().all()}
-
-        # Accumulate candidates
-        candidates: Dict[int, Dict] = {}
-
-        for seed, similar in search_results:
-            movie = seed["movie"]
-            effective_rating = seed["effective_rating"]
-            
-            weight = 1.0 - (5.0 - effective_rating) * 0.05
-            if seed["is_super_seed"]:
-                weight *= 1.1
-
-            for res in similar:
-                tmdb_id = res["movie_id"]
-                if tmdb_id == movie.tmdb_id:
-                    continue
-                
-                db_movie = db_movies.get(tmdb_id)
-                if not db_movie:
-                    continue
-                    
-                internal_id = db_movie.id
-                title = db_movie.title
-                vb_score = db_movie.vectorbox_score
-                
-                effective_score = vb_score if vb_score is not None and vb_score > 0 else 50
-                
-                if effective_score < 40:
-                    continue
-                
-                quality_weight = self.calculate_quality_weight(effective_score)
-                similarity = res["score"]
-                weighted_score = similarity * quality_weight
-                
-                if weighted_score > 1.0:
-                    weighted_score = 1.0
-                
-                contribution = weighted_score * weight
-                
-                if internal_id not in candidates:
-                    candidates[internal_id] = {
-                        "movie_id": internal_id,
-                        "tmdb_id": tmdb_id,
-                        "score": 0.0,
-                        "contributors": [],
-                        "vector": None,
-                        "raw_similarity": similarity,
-                        "quality_weight": quality_weight,
-                        "vb_score": vb_score,
-                        "title": title
-                    }
-                
-                candidates[internal_id]["score"] += contribution
-                candidates[internal_id]["contributors"].append({
-                    "seed_title": movie.title + (" (Franchise)" if seed["is_super_seed"] else ""),
-                    "contribution": contribution
-                })
-        
-        # Filter watched/watchlist
-        watched_result = await db.execute(
-            select(UserRating.movie_id)
-            .where(UserRating.user_id == user_id)
-            .where(UserRating.is_watched.is_(True))
-        )
-        watched_ids = set(watched_result.scalars().all())
-        
-        logger.info(f"Item-Based Recs: Accumulated {len(candidates)} unique candidates from {len(qualifying_seeds)} seeds.")
-
-        watchlist_ids = set()
-        watchlist_only = filters.get("watchlist_only", False) if filters else False
-        
-        if watchlist_only:
-            watchlist_result = await db.execute(
-                select(UserRating.movie_id)
-                .where(UserRating.user_id == user_id)
-                .where(UserRating.is_watchlist.is_(True))
-                .where(UserRating.is_watched.is_(False))
-            )
-            watchlist_ids = set(watchlist_result.scalars().all())
-        
-        pre_mmr_candidates = []
-        for c in candidates.values():
-            if c["movie_id"] in watched_ids:
-                continue
-            
-            if watchlist_only and c["movie_id"] not in watchlist_ids:
-                continue
-                
-            c["contributors"].sort(key=lambda x: x["contribution"], reverse=True)
-            pre_mmr_candidates.append(c)
-        
-        pre_mmr_candidates.sort(key=lambda x: x["score"], reverse=True)
-        
-        logger.info(f"Item-Based Recs: {len(pre_mmr_candidates)} candidates remaining after Watched/Watchlist filter.")
-        if pre_mmr_candidates:
-            top_debug = [f"{c['title']} ({c['score']:.2f}, VB:{c['vb_score']})" for c in pre_mmr_candidates[:5]]
-            logger.info(f"Top 5 candidates before Streaming/MMR: {top_debug}")
-
-        # Streaming Filter (Pre-selection)
-        valid_candidates = pre_mmr_candidates
-
-        # MMR Reranking
-        pool_size = max(50, limit)
-        top_candidates = valid_candidates[:pool_size]
-        
-        if not top_candidates:
-            return []
-
-        candidate_ids = [c["movie_id"] for c in top_candidates]
-        final_results = top_candidates
-        
-        try:
-            stmt = select(Movie.id, Movie.tmdb_id).where(Movie.id.in_(candidate_ids))
-            res = await db.execute(stmt)
-            id_map = {row.id: row.tmdb_id for row in res.all()}
-            
-            tmdb_ids = [id_map[mid] for mid in candidate_ids if mid in id_map]
-            
-            if tmdb_ids:
-                vectors_map = {}
-                points = await self.qdrant.client.retrieve(
-                    collection_name=self.qdrant.COLLECTION_NAME,
-                    ids=tmdb_ids,
-                    with_vectors=True
-                )
-                for p in points:
-                    internal_id = next((iid for iid, tid in id_map.items() if tid == p.id), None)
-                    dense = self.qdrant._dense_of(p.vector)
-                    if internal_id and dense is not None:
-                        vectors_map[internal_id] = np.array(dense)
-                
-                loop = asyncio.get_running_loop()
-                start_time = time.perf_counter()
-                
-                mmr_func = functools.partial(
-                    self.mmr_rerank, 
-                    top_candidates, 
-                    vectors_map, 
-                    limit, 
-                    lambda_param=0.7
-                )
-                
-                final_results = await loop.run_in_executor(None, mmr_func)
-                
-                duration = time.perf_counter() - start_time
-                logger.info(f"MMR Reranking took {duration:.4f}s for {len(top_candidates)} candidates")
-                
-        except Exception as e:
-            logger.error(f"MMR Reranking failed: {e}. Returning raw list.")
-        
-        if final_results:
-            max_score = final_results[0]["score"]
-            if max_score > 0:
-                for res in final_results:
-                    res["score"] = 0.50 + (0.20 * (res["score"] / max_score))
-        
-        return final_results[:limit]
+        return 1 / (1 + math.exp(-0.15 * (score - 65)))
 
     def mmr_rerank(self, candidates: List[Dict], vectors_map: Dict[int, np.ndarray], limit: int, lambda_param: float = 0.7) -> List[Dict]:
         """

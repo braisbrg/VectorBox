@@ -42,14 +42,12 @@ async def warm_showcase_if_cold():
     respuestas que el catálogo no sabe dar.
     """
     import httpx
-    import redis.asyncio as aioredis
 
     from scripts.warm_showcase import BASE_URL, warm_one
     from services import showcase_service
+    from services.cache_service import get_shared_redis
 
-    redis = aioredis.from_url(
-        os.getenv("REDIS_URL", "redis://redis:6379"), decode_responses=True
-    )
+    redis = get_shared_redis(os.getenv("REDIS_URL", "redis://redis:6379"))
     try:
         frias = [
             (q["slug"], lang)
@@ -67,8 +65,6 @@ async def warm_showcase_if_cold():
                 await warm_one(client, redis, slug, lang, False)
     except Exception as e:
         logger.error(f"[showcase] warm falló: {e}")
-    finally:
-        await redis.close()
 
 
 def start_scheduler():

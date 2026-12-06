@@ -155,14 +155,22 @@ class TMDBClient:
             await self.client.aclose()
     
     async def _get_redis(self) -> redis.Redis:
-        """Get or create Redis connection"""
+        """Get or create Redis connection."""
         if not self.redis_client:
-            self.redis_client = redis.from_url(
-                self.redis_url,
-                encoding="utf-8",
-                decode_responses=True
-            )
+            self.redis_client = redis.from_url(self.redis_url, encoding="utf-8", decode_responses=True)
         return self.redis_client
+
+    async def _cached_fetch(self, cache_key: str, ttl: timedelta, fetch_fn, *, default=None):
+        """Return JSON from Redis or invoke `fetch_fn()`, caching non-None results."""
+        r = await self._get_redis()
+        cached = await r.get(cache_key)
+        if cached:
+            return orjson.loads(cached)
+        value = await fetch_fn()
+        if value is not None:
+            await r.setex(cache_key, ttl, orjson.dumps(value))
+            return value
+        return default
     
     async def _rate_limit(self):
         """Enforce rate limiting to respect TMDB API limits"""
@@ -435,75 +443,35 @@ class TMDBClient:
         return data
     
     async def get_movie_recommendations(self, tmdb_id: int, page: int = 1) -> List[Dict]:
-        """
-        Get similar movies based on TMDB's collaborative filtering algorithm.
-        This provides high-quality "More Like This" recommendations.
-        """
-        cache_key = f"tmdb:recommendations:{tmdb_id}:{page}"
-        r = await self._get_redis()
-        
-        cached = await r.get(cache_key)
-        if cached:
-            return orjson.loads(cached)
-            
-        data = await self._make_request(f"/movie/{tmdb_id}/recommendations", {"page": page})
-        
-        if data and data.get("results"):
-            results = data["results"]
-            await r.setex(cache_key, timedelta(days=3), orjson.dumps(results))
-            return results
-            
-        return []
-    
+        """Fetch TMDB collaborative-filtering recommendations (3-day cache)."""
+        async def _fetch():
+            data = await self._make_request(f"/movie/{tmdb_id}/recommendations", {"page": page})
+            return data["results"] if data and data.get("results") else None
 
+        return await self._cached_fetch(
+            f"tmdb:recommendations:{tmdb_id}:{page}", timedelta(days=3), _fetch, default=[]
+        )
 
     async def get_watch_providers(self, tmdb_id: int, country: str = "ES") -> Optional[Dict]:
-        """
-        Get streaming availability (JustWatch data via TMDB)
-        Cache: 24 hours (availability changes frequently)
-        Security: Validate country code format
-        """
-        # Security: Validate country code (2-letter ISO)
+        """Fetch JustWatch streaming availability via TMDB (24h cache)."""
         if not country or len(country) != 2 or not country.isalpha():
             country = "ES"
         country = country.upper()
-        
-        cache_key = f"tmdb:providers:{tmdb_id}:{country}"
-        r = await self._get_redis()
-        
-        cached = await r.get(cache_key)
-        if cached:
-            return orjson.loads(cached)
-        
-        data = await self._make_request(f"/movie/{tmdb_id}/watch/providers")
 
-        # None only when TMDB did not answer. A film it has no providers for, in any
-        # country, comes back as `"results": {}`: that is an answer ("nowhere"), and it
-        # used to return None too, so callers never cached it and asked again on every
-        # request (playbook E2: empty is not the same as no reply).
-        if data is None or "results" not in data:
-            return None
-        country_data = data["results"].get(country, {})
-        await r.setex(cache_key, timedelta(hours=24), orjson.dumps(country_data))
-        return country_data
-    
+        async def _fetch():
+            data = await self._make_request(f"/movie/{tmdb_id}/watch/providers")
+            # Missing reply -> None (uncached); empty `"results": {}` -> `{}` (cached as nowhere).
+            return None if data is None or "results" not in data else data["results"].get(country, {})
+
+        return await self._cached_fetch(f"tmdb:providers:{tmdb_id}:{country}", timedelta(hours=24), _fetch)
+
     async def get_movie_keywords(self, tmdb_id: int) -> List[str]:
-        """Get movie keywords for enhanced embeddings"""
-        cache_key = f"tmdb:keywords:{tmdb_id}"
-        r = await self._get_redis()
-        
-        cached = await r.get(cache_key)
-        if cached:
-            return orjson.loads(cached)
-        
-        data = await self._make_request(f"/movie/{tmdb_id}/keywords")
-        
-        keywords = []
-        if data and data.get("keywords"):
-            keywords = [kw["name"] for kw in data["keywords"][:10]]  # Limit to 10
-            await r.setex(cache_key, timedelta(days=7), orjson.dumps(keywords))
-        
-        return keywords
+        """Fetch up to 10 TMDB keywords for enhanced embeddings (7-day cache)."""
+        async def _fetch():
+            data = await self._make_request(f"/movie/{tmdb_id}/keywords")
+            return [kw["name"] for kw in data["keywords"][:10]] if data and data.get("keywords") else None
+
+        return await self._cached_fetch(f"tmdb:keywords:{tmdb_id}", timedelta(days=7), _fetch, default=[])
     
     async def get_release_dates(self, tmdb_id: int) -> dict:
         """
@@ -531,18 +499,12 @@ class TMDBClient:
         return result
 
     async def get_collection(self, collection_id: int) -> Optional[Dict]:
-        """Fetch all films in a TMDB collection (saga). Returns the collection
-        dict with `parts: [...]` listing every movie, or None on error.
-        Cache: 7 days (collections add new films rarely)."""
-        cache_key = f"tmdb:collection:{collection_id}"
-        r = await self._get_redis()
-        cached = await r.get(cache_key)
-        if cached:
-            return orjson.loads(cached)
-        data = await self._make_request(f"/collection/{collection_id}")
-        if data:
-            await r.setex(cache_key, timedelta(days=7), orjson.dumps(data))
-        return data
+        """Fetch all films in a TMDB collection (saga, 7-day cache)."""
+        return await self._cached_fetch(
+            f"tmdb:collection:{collection_id}",
+            timedelta(days=7),
+            lambda: self._make_request(f"/collection/{collection_id}"),
+        )
 
     async def discover_movies(
         self,
@@ -626,42 +588,6 @@ class TMDBClient:
         except Exception as e:
             logger.error(f"TMDB discover failed: {e}")
             return []
-    
-    async def get_trending_movies(self, time_window: str = "week", limit: int = 20) -> List[Dict]:
-        """
-        Get trending movies from TMDB.
-        
-        Args:
-            time_window: "day" or "week"
-            limit: Maximum number of movies to return
-            
-        Returns:
-            List of movie dictionaries with id, title, etc.
-        """
-        cache_key = f"tmdb:trending:{time_window}"
-        r = await self._get_redis()
-        
-        cached = await r.get(cache_key)
-        if cached:
-            results = orjson.loads(cached)
-            return results[:limit]
-        
-        all_results = []
-        pages_needed = (limit // 20) + 1  # TMDB returns 20 per page
-        
-        for page in range(1, min(pages_needed + 1, 4)):  # Max 3 pages (60 movies)
-            data = await self._make_request(f"/trending/movie/{time_window}", {"page": page})
-            
-            if data and data.get("results"):
-                all_results.extend(data["results"])
-            else:
-                break
-        
-        if all_results:
-            # Cache for 6 hours (trending changes frequently)
-            await r.setex(cache_key, timedelta(hours=6), orjson.dumps(all_results))
-        
-        return all_results[:limit]
     
     async def aclose(self):
         """Canonical alias for close() (full Redis + httpx cleanup)."""

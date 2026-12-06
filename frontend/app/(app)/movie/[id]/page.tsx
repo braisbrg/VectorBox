@@ -25,12 +25,8 @@ import { SubScreenHeader } from "@/components/shell/sub-screen-header";
 import { scheduleFeedInvalidation } from "@/lib/feed-invalidation";
 import Link from "next/link";
 import { TridentBar, ContributionCards, AnchorList, NeighborStrip, ClusterCard, BreakdownCta } from "@/components/why-breakdown";
-import { cn } from "@/lib/utils";
+import { cn, fmtRuntime, localizedOverview, localizedTitle } from "@/lib/utils";
 
-const fmtDur = (m?: number) => (m ? `${Math.floor(m / 60)}H${String(m % 60).padStart(2, "0")}` : "—");
-
-// 1.412.338 → "1.4M". El número exacto no aporta nada bajo una nota: lo que se lee
-// ahí es el orden de magnitud de la muestra, no la cifra.
 const fmtVotos = (n: number) =>
     n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1_000 ? `${Math.round(n / 1_000)}k` : `${n}`;
 
@@ -92,8 +88,8 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
         );
     }
 
-    const title = language === "es" && movie.title_es ? movie.title_es : movie.title;
-    const overview = language === "es" && movie.overview_es ? movie.overview_es : movie.overview;
+    const title = localizedTitle(movie, language);
+    const overview = localizedOverview(movie, language);
     const q = movie.vectorbox_score;
     const userState = movie.user_state ?? null;
     const decided =
@@ -166,7 +162,7 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                                 </Link>
                             )}
                             {movie.directors?.[0] && " · "}
-                            {movie.year} · {fmtDur(movie.runtime)}
+                            {movie.year} · {fmtRuntime(movie.runtime, true) || "—"}
                             {movie.genres.length > 0 && <span className="text-fg-3"> · {movie.genres.slice(0, 3).join(" / ").toLowerCase()}</span>}
                         </div>
                     </div>
@@ -189,26 +185,7 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                         )}
                     </div>
 
-                    {/* Las notas de las tres fuentes que consultamos, cada una en SU
-                        escala. No se normalizan a una sola: para eso está la Q de
-                        arriba, que ya las funde con shrinkage bayesiano y penalización
-                        por cobertura. Pintar "8.5" y "96" como si fueran comparables
-                        sería inventar un cuarto criterio sin decirlo.
-
-                        TMDB entró el 2026-08-18: es la ÚNICA con cobertura del 100%
-                        (21.374/21.374 frente al 91% de IMDb y el 53% de Metacritic) y
-                        no se enseñaba en ninguna parte.
-
-                        El recuento va debajo porque una nota sin muestra no se puede
-                        leer — un 8,4 de 12 votos y otro de 18.000 se pintaban iguales.
-                        Sin dato se deja "—" con la etiqueta puesta: que la hayamos
-                        mirado y no exista es información, y borrar la celda lo esconde.
-                        Y el 0 de TMDB es «nadie ha votado», no una nota: 961 películas
-                        lo tenían el 2026-11-21 y se pintaban "0/10".
-
-                        Letterboxd sigue fuera: `Movie.letterboxd_rating` no lo escribe
-                        nadie (verificado de nuevo hoy), y la ★ real sólo existe en la
-                        fila de populares, que la trae de su propio scrape. */}
+                    {/* Each rating keeps its native scale; Q blends them via Bayesian shrinkage. */}
                     <div className="grid grid-cols-3 divide-x divide-border border border-border-2 bg-bg-2 text-center">
                         {[
                             { l: "IMDb", v: movie.imdb_rating, max: "10", n: movie.imdb_vote_count },

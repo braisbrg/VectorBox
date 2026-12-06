@@ -33,46 +33,14 @@ QUALITY_STEEPNESS = 0.10
 QUALITY_FLOOR_DEFAULT = 0.20
 QUALITY_FLOOR_BYPASS = 0.10
 
-# --- confidence ---------------------------------------------------------------
-#
-# The engine used to fill the shelf whatever it found: 14 films whether the best
-# neighbour scored 0.65 or 0.19. That is how "receta de tortilla de patatas"
-# answered with Ratatouille and "342342 8888 ????" with Werckmeister Harmonies —
-# both perfectly confident, both nonsense as recommendations.
-#
-# Threshold measured, not guessed. scripts/experiment_confidence.py runs an
-# 18-query panel (thematic / audience-fit / too-vague / nonsense / off-domain)
-# three times through the real pipeline. Over 54 runs:
-#
-#   statistic      min answerable   max unanswerable   margin
-#   raw_max                 0.470              0.454   +0.016
-#   raw_mean@10             0.443              0.425   +0.018   <- widest, and a
-#   kept_mean               0.435              0.422   +0.013      mean is steadier
-#   vbs_mean                54.98              78.26   -23.28      than one max
-#
-# vbs_mean is worse than useless: nonsense returns ACCLAIMED films, so ranking by
-# quality when similarity is low would dress gibberish in prestige and look
-# deliberate. Similarity is the only honest signal here.
-#
-# Set at the top of the unanswerable range rather than the middle of the margin,
-# on purpose: refusing a real question is a worse failure than answering a silly
-# one, so the gate leans towards answering.
+# Confidence gate: mean top-10 raw cosine below 0.43 flags off-domain/gibberish queries.
 LOW_CONFIDENCE_MEAN = 0.43
-
-# Floor for the "I don't know what to watch" answer. High on purpose: this is the
-# one case where the user has explicitly delegated the choice, so the selection
-# should be films the catalogue is confident about, not the merely acceptable.
 OPEN_REQUEST_MIN_VBS = 80
 CONFIDENCE_SAMPLE = 10
 
 
 def search_confidence(raw_cosines: list[float]) -> float:
-    """Mean cosine of the top neighbours — how well the catalogue matches at all.
-
-    Computed BEFORE post-filtering: filters remove films for reasons unrelated to
-    whether the question made sense (era, rating, already seen), and a query that
-    filters down to two good films is narrow, not unanswerable.
-    """
+    """Mean cosine of top-K raw neighbours before post-filtering."""
     if not raw_cosines:
         return 0.0
     top = sorted(raw_cosines, reverse=True)[:CONFIDENCE_SAMPLE]
@@ -83,37 +51,8 @@ def is_low_confidence(raw_cosines: list[float]) -> bool:
     """True when the catalogue has nothing close enough to be a recommendation."""
     return search_confidence(raw_cosines) < LOW_CONFIDENCE_MEAN
 
-# --- relevance cliff ---------------------------------------------------------
-#
-# A filtered search ALWAYS returns its nearest neighbours, however far away they
-# are. That is how "atracos con estilo, cine europeo de los 70" shipped a row of
-# twenty with two heists in it: inside a box of 442 films the nearest twenty are
-# just the most 70s-Euro-crime-ish things in the box, and nothing downstream
-# asked whether they were close enough to be an answer.
-#
-# What this is NOT: a judgement about the query. Three candidate detectors were
-# measured on a 12-query panel (2026-07-31) and every one of them FAILED to
-# separate answerable from unanswerable — absolute cosine, the cosine recovered
-# by dropping filters, and keyword overlap all put a good case on the wrong side:
-#
-#   abs     kung fu 70s (good) 0.477  <  found footage 60s (bad) 0.557
-#   drop    atracos EU (bad)  +0.000  <  anime 90s (good)       +0.091
-#   overlap superheroes 60s (bad) 100% > thrillers coreanos (good) 10%
-#
-# So no gate classifies the question. This trims the TAIL instead, relative to
-# the best neighbour this query actually found, which cannot be wrong about a
-# query because it never removes the head. Measured survivors at 0.85:
-#
-#   padded  cyberpunk 50s 20->7   zombis 40s 20->6   atracos EU 20->15
-#   real    giallo 20  noir 20  grief 20  heists-70s 20  korean 20
-#           slasher 17  anime 90s 12  kung fu 70s 9
-#
-# 0.88 starts gutting real answers (giallo 20->10, kung fu 20->5); 0.80 barely
-# trims anything (cyberpunk keeps 18). The worst case at 0.85 is a legitimate
-# query served 9 films instead of 20 — a smaller row, never a blank page.
-#
-# Applied to the RAW cosine, before the VBS blend, so relevance decides who is
-# in the answer and quality only decides the order within it.
+
+# Relevance cliff: drop tail neighbours below 85% of best match before VBS blending.
 RELEVANCE_CLIFF = 0.85
 
 
@@ -128,42 +67,12 @@ def trim_to_relevant(raw_results: list[dict]) -> list[dict]:
     return [r for r in raw_results if (r.get("score") or 0.0) >= floor]
 
 
-# --- safety net: keep the subject, relax the modifier ------------------------
-#
-# Some requests cannot be satisfied because the films do not exist. "cyberpunk de
-# los 50" is the clean example: the catalogue holds three 1950s films with any
-# adjacent keyword (Forbidden Planet, The War of the Worlds, On the Beach) and
-# none is cyberpunk, because the genre starts around 1982 — Blade Runner sits in
-# the control group one decade later. Nothing is broken there; the answer simply
-# is not in the world, let alone the catalogue.
-#
-# Padding the row with the nearest 1950s films is the wrong response, and so is a
-# blank page. What a person asking for "cyberpunk de los 50" wants is cyberpunk:
-# the SUBJECT is the request, the era is a preference. So when the row comes back
-# short, the same theme is searched again with the era dropped, and those films
-# are appended MARKED, never silently mixed in.
-#
-# Triggered by the LENGTH OF THE ROW, not by a judgement about the query — same
-# reason as the cliff, since three query-level detectors were measured and none
-# separated answerable from unanswerable. Measured row lengths after the cliff:
-#
-#   real answers     kung fu 70s 9 · giallo 10 · anime 90s 12 · atracos EU 14
-#   nothing there    cyberpunk 50s 7 · zombis 40s 5
-#
-# 8 sits in that gap. Being wrong is cheap in both directions: too eager appends
-# clearly-labelled extras to a row that was already fine, too shy leaves today's
-# behaviour. Neither can empty a page or hide the films the user did ask for.
+# Relax modifier dimensions (era first, then countries) when strict results fall below 8 films.
 RELAXED_MIN_ROW = 8
 
 
 def relaxable_dimension(intent: MovieSearchIntent) -> Optional[str]:
-    """Which filter to drop when the row is too short, or None.
-
-    Era first: it is the dimension least likely to have a thematic correlate in
-    the catalogue, and the one a viewer trades away most readily. Country second.
-    Genre, runtime and the quality bars are never relaxed — those are the request
-    itself, not a preference around it.
-    """
+    """Return the first relaxable modifier ('era' then 'countries'), or None."""
     if intent.year_min or intent.year_max:
         return "era"
     if intent.countries:
@@ -233,36 +142,14 @@ def has_descriptive_filters(intent: MovieSearchIntent) -> bool:
     )
 
 
-# --- how many candidates to ask Qdrant for ----------------------------------
-#
-# A dimension enforced in Postgres AFTER the search can only ever keep a subset
-# of the twenty nearest neighbours of the query vector, and for a filter
-# orthogonal to the theme that subset is usually empty: measured 2026-07-29,
-# "thrillers coreanos" parsed correctly to countries=['South Korea'] and kept
-# ONE film out of twenty generic "thriller, suspense, mystery" neighbours, out
-# of the 219 Korean films the catalogue holds.
-#
-# Over-fetching was the cheap half of the fix and bought 1 -> 3. The real half
-# landed the same day: countries, spoken_languages and min_vectorbox_score moved
-# INTO the Qdrant payload, so they narrow during the search — 20 of 20 at the
-# default fetch. Only awards_contains is left needing the wide read.
+# Only awards_contains remains post-filtered in Postgres; countries/spoken_languages/min_vbs filter in Qdrant.
 SEARCH_FETCH_DEFAULT = 20
 SEARCH_FETCH_POST_FILTERED = 150
 SEARCH_RESULT_LIMIT = 20
 
 
 def has_post_filters(intent: MovieSearchIntent) -> bool:
-    """True when a filter dimension is enforced in Postgres rather than Qdrant.
-
-    Down to one as of 2026-07-29. countries, spoken_languages and
-    min_vectorbox_score moved into the Qdrant payload, so they now narrow DURING
-    the search and need no headroom at all: "thrillers coreanos" went from 1
-    Korean film among twenty candidates to 20 of 20.
-
-    awards_contains stays because it is a SUBSTRING match over free text
-    ("Won 3 Oscars"), which needs a full-text payload index rather than a keyword
-    one — a different piece of work, and the rarest of the five.
-    """
+    """True when a filter dimension is enforced in Postgres rather than Qdrant."""
     return bool(intent.awards_contains)
 
 
@@ -271,25 +158,7 @@ def search_fetch_limit(intent: MovieSearchIntent) -> int:
 
 
 def is_quality_only_request(intent: MovieSearchIntent) -> bool:
-    """A quality bar and no subject — "peliculas muy bien valoradas", "algo muy
-    aclamado por la critica".
-
-    These have no usable vector (measured 0.355 and 0.308) but are perfectly
-    answerable: the bar IS the query. Answering them from the twenty nearest
-    neighbours of a meaningless vector is how "algo muy aclamado por la critica"
-    returned three films — the filter is a hard AND over whatever survived a 0.3
-    cosine threshold, and almost nothing survives it.
-
-    Whether the parser reaches for min_vectorbox_score or min_metacritic on the
-    same sentence is a coin flip, and it decided whether the user got twelve
-    films or three. This asks the question the branch actually cares about —
-    is there a bar and nothing else — instead of naming one field.
-
-    Metacritic is the worst of the bars to hold a query up on: it covers 54.5% of
-    the catalogue (measured 2026-07-29), so a film with no score fails the filter
-    however good it is. VBS is computed for everything and already folds
-    Metacritic in where it exists, which is why the catalogue branch ranks on it.
-    """
+    """True when the user asked for quality without naming any subject/filter."""
     if intent.open_request or intent.reference_movie:
         return False
     has_bar = any((

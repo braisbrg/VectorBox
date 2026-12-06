@@ -7,6 +7,7 @@ import redis.asyncio as aioredis
 
 from services.scraper_service import ScraperService
 from services.movie_service import MovieService
+from services.cache_service import get_shared_redis
 from config import FEED_CACHE_VERSION
 
 logger = logging.getLogger(__name__)
@@ -20,12 +21,9 @@ class TrendingService:
         self.scraper = ScraperService()
         self.movie_service = MovieService(db)
         self._redis_url = os.getenv("REDIS_URL", "redis://localhost:6379")
-        self._redis: Optional[aioredis.Redis] = None
 
     async def _get_redis(self) -> aioredis.Redis:
-        if not self._redis:
-            self._redis = aioredis.from_url(self._redis_url, decode_responses=True)
-        return self._redis
+        return get_shared_redis(self._redis_url)
 
     async def get_popular_movie_ids(self) -> List[int]:
         """Fetch cached popular movie IDs from Redis.
@@ -69,8 +67,6 @@ class TrendingService:
         return [{"tmdb_id": int(x), "letterboxd_rating": None} for x in parsed if isinstance(x, int)]
 
     async def close(self):
-        if self._redis:
-            await self._redis.close()
         await self.movie_service.close()
 
     async def aclose(self):

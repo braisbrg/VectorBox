@@ -126,6 +126,9 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
     };
     const removeSeed = (tmdbId: number) => setSeeds((prev) => prev.filter((s) => s.tmdb_id !== tmdbId));
 
+    const toggleSeed = (movie: SearchedMovie, isPicked: boolean) =>
+        isPicked ? removeSeed(movie.tmdb_id) : addSeed(movie);
+
     const blends = seeds.length >= 2;
     const slotsLeft = MAX_SEEDS - seeds.length;
 
@@ -232,7 +235,7 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                                         <button
                                             key={movie.tmdb_id}
                                             disabled={disabled}
-                                            onClick={() => (isPicked ? removeSeed(movie.tmdb_id) : addSeed(movie))}
+                                            onClick={() => toggleSeed(movie, isPicked)}
                                             className={cn(
                                                 "flex items-center gap-3 px-3 py-2 text-left transition-colors",
                                                 i > 0 && "border-t border-dashed border-border-2",
@@ -264,7 +267,7 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                                         <button
                                             key={movie.tmdb_id}
                                             disabled={disabled}
-                                            onClick={() => (isPicked ? removeSeed(movie.tmdb_id) : addSeed(movie))}
+                                            onClick={() => toggleSeed(movie, isPicked)}
                                             className={cn("relative text-left", disabled && "cursor-not-allowed opacity-40")}
                                         >
                                             <div className="poster-art relative aspect-[2/3] w-full border border-border-2">

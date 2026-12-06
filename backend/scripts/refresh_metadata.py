@@ -36,52 +36,24 @@ REFRESH_STRATEGIES = [
 # (shared with services/movie_factory.py for new-film ingest).
 
 
+_STRATEGY_FILTERS = {
+    "recent": (7, lambda now: (Movie.year >= now.year - 1,)),
+    "mid": (30, lambda now: (Movie.year >= now.year - 5, Movie.year < now.year - 1)),
+    "classic": (90, lambda now: (Movie.year < now.year - 5,)),
+}
+
+
 async def get_movies_to_refresh(db, strategy: str, limit: int, force: bool = False) -> list:
-    """Pick movies due for refresh. `force=True` skips the age/threshold filters
-    so the script can be used as a recovery tool to re-fetch every row in a
-    cohort (useful when a previous refresh persisted only a subset of fields,
-    e.g. the imdb_rating gap fixed in 2026-05-15)."""
+    """Pick movies due for refresh (`force=True` skips age/threshold filters)."""
     now = datetime.utcnow()
-
-    if strategy == "recent":
-        cutoff_year = now.year - 1
-        threshold = now - timedelta(days=7)
-        query = select(Movie).where(Movie.year >= cutoff_year)
-        if not force:
-            query = query.where(or_(
-                Movie.last_metadata_refresh.is_(None),
-                Movie.last_metadata_refresh < threshold,
-            ))
-    elif strategy == "mid":
-        year_min = now.year - 5
-        year_max = now.year - 1
-        threshold = now - timedelta(days=30)
-        query = select(Movie).where(Movie.year >= year_min, Movie.year < year_max)
-        if not force:
-            query = query.where(or_(
-                Movie.last_metadata_refresh.is_(None),
-                Movie.last_metadata_refresh < threshold,
-            ))
-    else:  # classic
-        cutoff_year = now.year - 5
-        threshold = now - timedelta(days=90)
-        query = select(Movie).where(Movie.year < cutoff_year)
-        if not force:
-            query = query.where(or_(
-                Movie.last_metadata_refresh.is_(None),
-                Movie.last_metadata_refresh < threshold,
-            ))
-
-    # `LIMIT` sin `ORDER BY` no es una cola, es una muestra arbitraria del heap: con 179
-    # elegibles y limit=100 la misma centena puede volver run tras run y las otras 79 no
-    # refrescarse NUNCA. Así llevaban 38 filas de `movie_availability` en ES ancladas en
-    # marzo-mayo (5 meses) mientras el resto del país estaba al día (medido 2026-08-19).
-    # `nulls_first` porque en ASC Postgres pone los NULL al FINAL, y NULL aquí significa
-    # "no se ha refrescado jamás" — los 422 más urgentes irían los últimos. Es el espejo
-    # exacto de la regla de `nullslast()` del CLAUDE.md.
+    days, year_clauses = _STRATEGY_FILTERS.get(strategy, _STRATEGY_FILTERS["classic"])
+    query = select(Movie).where(*year_clauses(now))
+    if not force:
+        threshold = now - timedelta(days=days)
+        query = query.where(or_(Movie.last_metadata_refresh.is_(None), Movie.last_metadata_refresh < threshold))
+    # Nulls first so never-refreshed films are prioritized instead of drifting at the end.
     query = query.order_by(Movie.last_metadata_refresh.asc().nulls_first())
-    result = await db.execute(query.limit(limit))
-    return result.scalars().all()
+    return (await db.execute(query.limit(limit))).scalars().all()
 
 
 async def _guardar_disponibilidad(movie: Movie, tmdb_data: dict) -> None:

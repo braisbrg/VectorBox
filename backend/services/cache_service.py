@@ -1,17 +1,45 @@
+import asyncio
 import logging
+from weakref import WeakKeyDictionary
 import redis.asyncio as aioredis
 
 logger = logging.getLogger(__name__)
 
+# Per-event-loop pooled Redis clients: production shares one pool for the whole
+# lifespan, while pytest's function-scoped loops each get their own client.
+_loop_clients: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, aioredis.Redis]] = WeakKeyDictionary()
+
+
+def get_shared_redis(redis_url: str | None = None) -> aioredis.Redis:
+    """Return a shared async Redis client for the running event loop."""
+    from config import REDIS_URL
+
+    url = redis_url or REDIS_URL
+    loop = asyncio.get_running_loop()
+    by_url = _loop_clients.setdefault(loop, {})
+    client = by_url.get(url)
+    if client is None:
+        client = aioredis.from_url(url, decode_responses=True)
+        by_url[url] = client
+    return client
+
+
+async def close_shared_redis() -> None:
+    """Close shared Redis clients for the current event loop on shutdown."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    by_url = _loop_clients.pop(loop, None) or {}
+    for client in by_url.values():
+        try:
+            await (client.aclose() if hasattr(client, "aclose") else client.close())
+        except Exception as e:
+            logger.debug(f"Closing shared Redis client failed: {e}")
+
 
 async def scan_and_delete(r, pattern: str) -> int:
-    """SCAN-and-DELETE every key matching `pattern`. Returns the count.
-
-    Per STACK_RULES.md "Redis Key Enumeration", `KEYS` is banned because
-    it is O(N) and blocks the event loop. This helper wraps the SCAN
-    cursor loop that every cache-invalidation site reimplemented before
-    (rss.py, recommendations.py, clustering_service.py, etc.).
-    """
+    """SCAN-and-DELETE every key matching `pattern` (never KEYS)."""
     deleted = 0
     cursor = 0
     while True:
@@ -24,28 +52,21 @@ async def scan_and_delete(r, pattern: str) -> int:
     return deleted
 
 
-async def invalidate_user_cache(user_id: int):
-    """
-    Invalidate all feed/signal cache keys for a user after upload or sync.
-    Uses direct Redis SCAN — does not depend on fastapi-cache2.
-    """
+async def invalidate_user_cache(user_id: int) -> None:
+    """Invalidate all feed and signal cache keys for a user."""
     try:
-        from config import FEED_CACHE_VERSION, REDIS_URL
+        from config import FEED_CACHE_VERSION
 
-        r = aioredis.from_url(REDIS_URL, decode_responses=True)
-        try:
-            deleted_count = 0
-            for pattern in (
-                f"section:{FEED_CACHE_VERSION}:{user_id}:*",
-                f"signal_cache:{user_id}:*",
-            ):
-                deleted_count += await scan_and_delete(r, pattern)
-            await r.delete(f"cluster_rotation:{FEED_CACHE_VERSION}:{user_id}")
-            await r.delete(f"niche_theme_rotation:{FEED_CACHE_VERSION}:{user_id}")
-            if deleted_count:
-                logger.info(f"Invalidated {deleted_count} feed/signal cache keys for user_id={user_id}")
-        finally:
-            await r.close()
-
+        r = get_shared_redis()
+        deleted_count = 0
+        for pattern in (
+            f"section:{FEED_CACHE_VERSION}:{user_id}:*",
+            f"signal_cache:{user_id}:*",
+        ):
+            deleted_count += await scan_and_delete(r, pattern)
+        await r.delete(f"cluster_rotation:{FEED_CACHE_VERSION}:{user_id}")
+        await r.delete(f"niche_theme_rotation:{FEED_CACHE_VERSION}:{user_id}")
+        if deleted_count:
+            logger.info(f"Invalidated {deleted_count} feed/signal cache keys for user_id={user_id}")
     except Exception as e:
         logger.error(f"Failed to invalidate cache for user {user_id}: {e}")

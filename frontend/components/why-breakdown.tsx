@@ -59,7 +59,6 @@ function PMicro({ posterUrl, title, w = 46 }: { posterUrl?: string | null; title
 
 /** Dominant-axis one-liner (port of the prototype's reasonByDom).
  *  Pass `t` from useLanguage to localize; defaults to the EN strings. */
-const idKey = (k: string) => k; // identity fallback → keys double as EN? no: see EN_WHY below
 const EN_WHY: Record<string, string> = {
     "why.vibe_1": "drove this — close vector neighbor to",
     "why.auteur_1": "drove this —",
@@ -67,7 +66,7 @@ const EN_WHY: Record<string, string> = {
     "why.gems_1": "drove this — under-watched (high Q-percentile) inside cluster",
 };
 export function dominantReason(why: WhyBreakdown, t?: (k: string) => string): React.ReactNode {
-    const tr = (k: string) => (t ? t(k) : (EN_WHY[k] ?? idKey(k)));
+    const tr = (k: string) => (t ? t(k) : (EN_WHY[k] ?? k));
     const { trident, neighbors, director, cluster } = why;
     const dom =
         trident.vibe >= trident.auteur && trident.vibe >= trident.gems
@@ -99,11 +98,7 @@ export function dominantReason(why: WhyBreakdown, t?: (k: string) => string): Re
     );
 }
 
-// ============= NEIGHBOR STRIP (shared horizontal poster row) =============
-// ONE implementation for every horizontal "nearest neighbours" surface (rail D1
-// mini-row, dossier D2 panel) — posters Link to each film's own dossier. The
-// vertical NeighborList (D3, /why) stays separate: different density (adds the
-// similarity bars).
+// Horizontal nearest-neighbors strip shared by rail mini-row and dossier panel.
 export function NeighborStrip({
     neighbors,
     w = 80,

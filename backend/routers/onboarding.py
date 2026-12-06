@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.dialects.postgresql import ARRAY, array, insert as pg_insert
 from sqlalchemy import String, cast
 
-from config import get_db, REDIS_URL, AsyncSessionLocal, IS_PRODUCTION, ANON_SESSION_MAX_AGE
+from config import get_db, AsyncSessionLocal, IS_PRODUCTION, ANON_SESSION_MAX_AGE
 from dependencies import (
     get_current_user,
     get_current_or_anonymous_user,
@@ -41,9 +41,9 @@ from models.schemas import TokenResponse
 from services import metrics
 from routers.search import _match_expression, _normalize_needle
 from services.recommendation_engine import movie_quality_gate
-from services.profile_cache import set_profile_dirty
 from services.qdrant_service import QdrantService
 from services.onboarding_service import ONBOARDING_THRESHOLD
+from services.user_library import get_movie_by_tmdb_or_404, get_rated_tmdb_ids, get_user_or_404
 
 logger = logging.getLogger(__name__)
 
@@ -221,6 +221,60 @@ def _apply_tag_exclude_filters(query, avoided_tags: List[str]):
 # GET /movies — 15 diverse films for the carousel (optional auth)
 # ---------------------------------------------------------------------------
 
+async def _query_onboarding_pool(
+    db: AsyncSession,
+    exclude_ids: set[int],
+    avoided_tags: List[str],
+    limit: int,
+    order_col,
+) -> list[Movie]:
+    """Query the shared quality-gated onboarding movie pool."""
+    q = (
+        select(Movie)
+        .where(*movie_quality_gate())
+        .where(Movie.vote_count >= 500)
+        .where(Movie.vectorbox_score >= 55)
+        .where(Movie.poster_path.isnot(None))
+    )
+    if exclude_ids:
+        q = q.where(Movie.tmdb_id.notin_(exclude_ids))
+    if avoided_tags:
+        q = _apply_tag_exclude_filters(q, avoided_tags)
+    return (await db.execute(q.order_by(order_col).limit(limit))).scalars().all()
+
+
+async def _fetch_pole_movie(
+    db: AsyncSession,
+    pole_config: dict,
+    exclude_ids: set[int],
+    avoided_tags: List[str],
+) -> Optional[Movie]:
+    """Pick a random top candidate for one diversity pole."""
+    q = (
+        select(Movie)
+        .where(*movie_quality_gate())
+        .where(Movie.vectorbox_score >= 55)
+        .where(Movie.poster_path.isnot(None))
+    )
+    if pole_config.get("genres"):
+        q = q.where(Movie.genres.overlap(cast(pole_config["genres"], ARRAY(String))))
+    filters = pole_config.get("filters", {})
+    if filters.get("min_vote_count"):
+        q = q.where(Movie.vote_count >= filters["min_vote_count"])
+    if filters.get("max_popularity") is not None:
+        q = q.where(Movie.popularity <= filters["max_popularity"])
+    if filters.get("min_popularity") is not None:
+        q = q.where(Movie.popularity >= filters["min_popularity"])
+    if filters.get("original_language_not_en"):
+        q = q.where(Movie.original_language != "en")
+    if exclude_ids:
+        q = q.where(Movie.tmdb_id.notin_(exclude_ids))
+    if avoided_tags:
+        q = _apply_tag_exclude_filters(q, avoided_tags)
+    candidates = (await db.execute(q.order_by(desc(Movie.vectorbox_score).nulls_last()).limit(5))).scalars().all()
+    return random.choice(candidates) if candidates else None
+
+
 @router.get("/movies")
 @limiter.limit("30/minute")
 async def get_onboarding_movies(
@@ -231,50 +285,17 @@ async def get_onboarding_movies(
     db: AsyncSession = Depends(get_db),
     current_user: TokenResponse = Depends(get_current_or_anonymous_user),
 ):
-    """
-    Return 15 movies for the onboarding carousel.
-    First 5: one per genre pole (guaranteed diversity).
-    Next 10: diverse pool with genre/decade caps.
-
-    Auth: requires either a Clerk JWT or a vb_anon_session cookie. The
-    /explore + /onboarding pages always call /init-session before this
-    endpoint, so the cookie is guaranteed by the time we hit /movies.
-    Switched from get_optional_current_user — which only saw Clerk JWTs
-    and treated anon-cookie guests as "no user" — so guests had no
-    rated-exclusion applied and got the same films again on /rate-more.
-    Now anonymous guest ratings are filtered out the same way as authed
-    user ratings.
-    """
-    # Build base exclusion set
-    rated_movie_ids: set = set()
+    """Return 15 diverse movies for the onboarding carousel (5 pole picks + 10 pool picks on page 1)."""
+    rated_movie_ids: set[int] = set()
     tag_prefs: dict = {}
-
     if current_user:
-        # Exclude movies the user has already rated
-        rated_result = await db.execute(
-            select(UserRating.movie_id)
-            .where(UserRating.user_id == current_user.user_id)
-        )
-        rated_internal_ids = set(rated_result.scalars().all())
-        if rated_internal_ids:
-            # Convert to tmdb_ids for consistent filtering
-            tmdb_result = await db.execute(
-                select(Movie.tmdb_id).where(Movie.id.in_(rated_internal_ids))
-            )
-            rated_movie_ids = set(tmdb_result.scalars().all())
-
-        # Load tag preferences for filtering
-        user_result = await db.execute(
-            select(User.tag_preferences).where(User.id == current_user.user_id)
-        )
-        tag_prefs = user_result.scalar_one_or_none() or {}
+        rated_movie_ids = await get_rated_tmdb_ids(db, current_user.user_id)
+        tag_prefs = (await db.execute(select(User.tag_preferences).where(User.id == current_user.user_id))).scalar_one_or_none() or {}
 
     if current_user and tag_prefs:
         avoided_tags_list = tag_prefs.get("avoided", [])
-    elif avoided_tags:
-        avoided_tags_list = [t.strip() for t in avoided_tags.split(",") if t.strip()]
     else:
-        avoided_tags_list = []
+        avoided_tags_list = [t.strip() for t in avoided_tags.split(",") if t.strip()] if avoided_tags else []
 
     if page > 1:
         shown_ids: list[int] = []
@@ -287,108 +308,23 @@ async def get_onboarding_movies(
             except ValueError:
                 raise HTTPException(status_code=400, detail="Invalid exclude_ids parameter")
 
-        # Combine: films shown in current session + films already rated globally.
-        # The page-1 path applies rated_movie_ids — page-2+ was missing this,
-        # so films rated in a previous session could resurface when the user
-        # clicked "Rate more films" with an empty in-session `shown_ids`.
-        exclude_combined = set(shown_ids) | rated_movie_ids
-
-        pool_query = (
-            select(Movie)
-            .where(*movie_quality_gate())
-            .where(Movie.tmdb_id.notin_(exclude_combined) if exclude_combined else True)
-            .where(Movie.vote_count >= 500)
-            .where(Movie.vectorbox_score >= 55)
-            .where(Movie.poster_path.isnot(None))
+        candidates = await _query_onboarding_pool(
+            db, set(shown_ids) | rated_movie_ids, avoided_tags_list, 100, desc(Movie.popularity)
         )
+        return [_movie_to_dict(m) for m in _apply_diversity_filters(candidates, limit=15)]
 
-        if avoided_tags_list:
-            pool_query = _apply_tag_exclude_filters(pool_query, avoided_tags_list)
-            
-        pool_query = pool_query.order_by(desc(Movie.popularity)).limit(100)
-        result = await db.execute(pool_query)
-        candidates = result.scalars().all()
-        
-        if avoided_tags_list:
-            logger.info(f"[Onboarding] After tag filter: {len(candidates)} candidates remaining")
-            
-        selected = _apply_diversity_filters(candidates, limit=15)
-        return [_movie_to_dict(m) for m in selected]
-
-    # --- Phase 1: One movie per genre pole (5 movies) ---
-    pole_movies: list = []
-    pole_tmdb_ids: set = set()
-
-    for pole_id, pole_config in GENRE_POLES.items():
-        query = (
-            select(Movie)
-            .where(*movie_quality_gate())
-            .where(Movie.vectorbox_score >= 55)
-            .where(Movie.poster_path.isnot(None))
-        )
-
-        # Optional genre filter (some poles intentionally don't constrain genre)
-        if pole_config.get("genres"):
-            genre_array = cast(pole_config["genres"], ARRAY(String))
-            query = query.where(Movie.genres.overlap(genre_array))
-
-        # Per-pole column filters
-        filters = pole_config.get("filters", {})
-        if filters.get("min_vote_count"):
-            query = query.where(Movie.vote_count >= filters["min_vote_count"])
-        if filters.get("max_popularity") is not None:
-            query = query.where(Movie.popularity <= filters["max_popularity"])
-        if filters.get("min_popularity") is not None:
-            query = query.where(Movie.popularity >= filters["min_popularity"])
-        if filters.get("original_language_not_en"):
-            query = query.where(Movie.original_language != "en")
-
-        if rated_movie_ids:
-            query = query.where(Movie.tmdb_id.notin_(rated_movie_ids))
-        if pole_tmdb_ids:
-            query = query.where(Movie.tmdb_id.notin_(pole_tmdb_ids))
-        if avoided_tags_list:
-            query = _apply_tag_exclude_filters(query, avoided_tags_list)
-
-        query = query.order_by(desc(Movie.vectorbox_score).nulls_last()).limit(5)
-        result = await db.execute(query)
-        candidates = result.scalars().all()
-
-        if candidates:
-            # Pick randomly from top 5 to add variety across sessions
-            chosen = random.choice(candidates)
+    pole_movies: list[Movie] = []
+    pole_tmdb_ids: set[int] = set()
+    for pole_config in GENRE_POLES.values():
+        chosen = await _fetch_pole_movie(db, pole_config, rated_movie_ids | pole_tmdb_ids, avoided_tags_list)
+        if chosen:
             pole_movies.append(chosen)
             pole_tmdb_ids.add(chosen.tmdb_id)
 
-    # --- Phase 2: 10 diverse movies from a wider pool ---
-    seen_tmdb_ids = pole_tmdb_ids | rated_movie_ids
-    pool_query = (
-        select(Movie)
-        .where(*movie_quality_gate())
-        .where(Movie.vote_count >= 500)
-        .where(Movie.vectorbox_score >= 55)
-        .where(Movie.poster_path.isnot(None))
+    pool_candidates = await _query_onboarding_pool(
+        db, pole_tmdb_ids | rated_movie_ids, avoided_tags_list, 80, desc(Movie.vectorbox_score).nulls_last()
     )
-    if seen_tmdb_ids:
-        pool_query = pool_query.where(Movie.tmdb_id.notin_(seen_tmdb_ids))
-    if avoided_tags_list:
-        pool_query = _apply_tag_exclude_filters(pool_query, avoided_tags_list)
-
-    pool_query = pool_query.order_by(
-        desc(Movie.vectorbox_score).nulls_last()
-    ).limit(80)
-
-    pool_result = await db.execute(pool_query)
-    pool_candidates = pool_result.scalars().all()
-
-    if avoided_tags_list:
-        logger.info(f"[Onboarding] After tag filter: {len(pool_candidates)} candidates remaining in diverse pool")
-
-    diverse_picks = _apply_diversity_filters(pool_candidates, limit=10)
-
-    # Combine: 5 pole + 10 diverse
-    all_movies = pole_movies + diverse_picks
-    return [_movie_to_dict(m) for m in all_movies]
+    return [_movie_to_dict(m) for m in (pole_movies + _apply_diversity_filters(pool_candidates, limit=10))]
 
 
 # ---------------------------------------------------------------------------
@@ -532,17 +468,7 @@ async def rate_movie(
         )
 
     rating_value = SIGNAL_TO_RATING[body.signal]
-
-    # Look up movie by tmdb_id
-    movie_result = await db.execute(
-        select(Movie).where(Movie.tmdb_id == body.tmdb_id)
-    )
-    movie = movie_result.scalar_one_or_none()
-    if not movie:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Movie tmdb_id={body.tmdb_id} not found in DB",
-        )
+    movie = await get_movie_by_tmdb_or_404(db, body.tmdb_id, detail=f"Movie tmdb_id={body.tmdb_id} not found in DB")
 
     # Upsert rating (idempotent — re-rating the same movie updates it).
     # CONC-1: atomic INSERT ... ON CONFLICT so two concurrent rates of the same
@@ -617,9 +543,6 @@ async def rate_movie(
 
         background_tasks.add_task(_run_clustering, user_id)
 
-    # Invalidate profile cache
-    await set_profile_dirty(user_id, REDIS_URL)
-
     return {
         "status": "ok",
         "tmdb_id": body.tmdb_id,
@@ -673,7 +596,6 @@ async def unrate_movie(
     count = await remove_carousel_rating(db, current_user.user_id, tmdb_id)
     await db.commit()
     background_tasks.add_task(_invalidate_after_rate, current_user.user_id)
-    await set_profile_dirty(current_user.user_id, REDIS_URL)
     return {"status": "ok", "tmdb_id": tmdb_id, "ratings_count": count}
 
 
@@ -702,20 +624,11 @@ async def save_tags(
             detail=f"Unknown tags: {unknown_avoided}",
         )
 
-    user_result = await db.execute(select(User).where(User.id == current_user.user_id))
-    user = user_result.scalar_one_or_none()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-
+    user = await get_user_or_404(db, current_user.user_id)
     user.tag_preferences = {"avoided": body.avoided}
     await db.commit()
-
     return {"status": "ok"}
 
-
-# ---------------------------------------------------------------------------
-# GET /status — Onboarding completion status
-# ---------------------------------------------------------------------------
 
 @router.get("/status")
 @limiter.limit("60/minute")
@@ -725,11 +638,7 @@ async def get_onboarding_status(
     current_user: TokenResponse = Depends(get_current_or_anonymous_user),
 ):
     """Return onboarding state for the current user (authenticated or anonymous)."""
-    user_result = await db.execute(select(User).where(User.id == current_user.user_id))
-    user = user_result.scalar_one_or_none()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-
+    user = await get_user_or_404(db, current_user.user_id)
     return {
         "ratings_count": user.onboarding_ratings_count,
         "completed": user.onboarding_completed,

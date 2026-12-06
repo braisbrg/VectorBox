@@ -1,6 +1,6 @@
 "use client";
 
-import { X, Check, Loader2, Plus } from "lucide-react";
+import { X } from "lucide-react";
 import { m, AnimatePresence } from "framer-motion";
 import Image from "next/image";
 import Link from "next/link";
@@ -9,6 +9,7 @@ import { FeedItem, getTMDBImageUrl, FilterSearchParams } from "@/lib/api";
 import { WhyThisFilm } from "@/components/why-this-film";
 import { FilterForm } from "@/components/filter-form";
 import { MoodChips } from "@/components/mood-chips";
+import { InspectorActions, InspectorProviders } from "@/components/inspector-parts";
 import { useLanguage } from "@/components/language-provider";
 import { cn } from "@/lib/utils";
 import { APP_VERSION } from "@/lib/version";
@@ -235,24 +236,21 @@ export function RightConsole({
                                     </div>
 
                                     {/* Available on (handoff renderRailInspector) */}
-                                    <div className="space-y-2">
-                                        <span className="block border-b border-border pb-2 text-[10px] uppercase tracking-widest text-fg-3">
-                                            {">"} {t("insp.available_on")} · {countryCode}
-                                        </span>
-                                        {inspectedMovie.streaming_providers && inspectedMovie.streaming_providers.length > 0 ? (
-                                            <div className="flex flex-wrap gap-1.5">
-                                                {inspectedMovie.streaming_providers.map((p) => (
-                                                    <span key={p} className="border border-primary bg-primary/10 px-2 py-0.5 text-[10px] uppercase tracking-wide text-primary">
-                                                        {p}
-                                                    </span>
-                                                ))}
-                                            </div>
-                                        ) : (
+                                    {inspectedMovie.streaming_providers && inspectedMovie.streaming_providers.length > 0 ? (
+                                        <InspectorProviders
+                                            providers={inspectedMovie.streaming_providers}
+                                            countryCode={countryCode}
+                                            max={inspectedMovie.streaming_providers.length}
+                                        />
+                                    ) : (
+                                        <div className="space-y-2">
+                                            <span className="block border-b border-border pb-2 text-[10px] uppercase tracking-widest text-fg-3">
+                                                {">"} {t("insp.available_on")} · {countryCode}
+                                            </span>
                                             <p className="text-[10px] uppercase tracking-wide text-fg-3">not streaming in {countryCode}</p>
-                                        )}
-                                        {/* TMDB API ToS: JustWatch credit wherever provider data renders */}
-                                        <p className="text-[9px] normal-case text-fg-3/70">{t("insp.justwatch")}</p>
-                                    </div>
+                                            <p className="text-[9px] normal-case text-fg-3/70">{t("insp.justwatch")}</p>
+                                        </div>
+                                    )}
 
                                     {/* Why this film — density 1 */}
                                     <div className="mt-3 border-t border-border pt-3">
@@ -266,37 +264,14 @@ export function RightConsole({
                                         {t("ql.full_page")}
                                     </Link>
 
-                                    {/* Actions */}
-                                    <div className="space-y-2 pt-4">
-                                        {/* La watchlist faltaba aquí y es la acción
-                                            más probable al inspeccionar algo que no
-                                            has visto: decidir verla luego. */}
-                                        {onWatchlist && (
-                                            <button
-                                                onClick={() => onWatchlist(inspectedMovie.id)}
-                                                disabled={inspectorActionLoading !== null}
-                                                className="flex w-full items-center justify-center gap-2 border border-border-2 py-3 text-fg-2 transition-colors hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
-                                            >
-                                                {inspectorActionLoading === "watchlist" ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}
-                                                <span className="text-[10px] font-bold uppercase tracking-widest">{">"} {t("insp.watchlist")}</span>
-                                            </button>
-                                        )}
-                                        <button
-                                            onClick={() => onMarkWatched?.(inspectedMovie.id)}
-                                            disabled={inspectorActionLoading !== null}
-                                            className="flex w-full items-center justify-center gap-2 border border-border-2 py-3 text-fg-2 transition-colors hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
-                                        >
-                                            {inspectorActionLoading === "watched" ? <Loader2 size={12} className="animate-spin" /> : <Check size={12} />}
-                                            <span className="text-[10px] font-bold uppercase tracking-widest">{">"} {t("insp.mark_watched")}</span>
-                                        </button>
-                                        <button
-                                            onClick={() => onReject?.(inspectedMovie.id)}
-                                            disabled={inspectorActionLoading !== null}
-                                            className="flex w-full items-center justify-center gap-2 border border-border-2 py-3 text-fg-3 transition-colors hover:border-danger hover:text-danger disabled:cursor-not-allowed disabled:opacity-50"
-                                        >
-                                            {inspectorActionLoading === "rejected" ? <Loader2 size={12} className="animate-spin" /> : <X size={12} />}
-                                            <span className="text-[10px] font-bold uppercase tracking-widest">{">"} {t("insp.not_interested")}</span>
-                                        </button>
+                                    <div className="pt-4">
+                                        <InspectorActions
+                                            tmdbId={inspectedMovie.id}
+                                            onWatchlist={onWatchlist}
+                                            onMarkWatched={onMarkWatched}
+                                            onReject={onReject}
+                                            actionLoading={inspectorActionLoading}
+                                        />
                                     </div>
                                 </>
                             ) : (
