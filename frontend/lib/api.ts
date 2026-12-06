@@ -68,26 +68,10 @@ export interface TaskStatus {
     step?: string;
 }
 
-export interface MovieMetadata {
-    tmdb_id: number;
-    title: string;
-    original_title?: string;
-    year?: number;
-    runtime?: number;
-    genres: string[];
-    overview?: string;
-    poster_path?: string;
-    backdrop_path?: string;
-    vote_average?: number;
-    // Phase 12: VectorBox Score & i18n
-    vectorbox_score?: number;
-    imdb_rating?: number;
-    metacritic_rating?: number;
-
-    title_es?: string;
-    overview_es?: string;
-    release_dates?: Record<string, string>;
-}
+const getJson = <T>(url: string, config?: Parameters<typeof api.get>[1]) => api.get<T>(url, config).then((r) => r.data);
+const postJson = <T>(url: string, data?: unknown, config?: Parameters<typeof api.post>[2]) =>
+    api.post<T>(url, data, config).then((r) => r.data);
+const patchJson = <T>(url: string, data?: unknown) => api.patch<T>(url, data).then((r) => r.data);
 
 export interface FeedItem {
     id: number;
@@ -141,10 +125,8 @@ export const uploadExportZIP = async (file: File): Promise<{
 };
 
 // v1.1: Task progress polling
-export const getTaskStatus = async (taskId: string): Promise<TaskStatus> => {
-    const response = await api.get(`/api/tasks/${encodeURIComponent(taskId)}`);
-    return response.data;
-};
+export const getTaskStatus = (taskId: string): Promise<TaskStatus> =>
+    getJson(`/api/tasks/${encodeURIComponent(taskId)}`);
 
 // ---- Group rec (/grp) ----
 export interface GroupMember {
@@ -203,42 +185,24 @@ export const getGroupVibe = async (usernames: string[], opts: GroupVibeOptions =
     return response.data;
 };
 
-export const syncRSS = async (username: string): Promise<{
+export const syncRSS = (username: string): Promise<{
     status: string;
     stats: Record<string, unknown>;
     message: string;
     task_id?: string | null;
-}> => {
-    const response = await api.post(`/api/rss/sync/${encodeURIComponent(username)}`);
-    return response.data;
-};
+}> => postJson(`/api/rss/sync/${encodeURIComponent(username)}`);
 
-/** Whether a background RSS sync is still running (drives the sidebar spinner). */
-export const getRssSyncStatus = async (): Promise<{ syncing: boolean }> => {
-    const response = await api.get("/api/rss/sync-status");
-    return response.data;
-};
+export const getRssSyncStatus = (): Promise<{ syncing: boolean }> => getJson("/api/rss/sync-status");
 
-export const getUsers = async (): Promise<VectorboxUser[]> => {
-    const response = await api.get("/api/users");
-    return response.data;
-};
+export const getUsers = (): Promise<VectorboxUser[]> => getJson("/api/users");
 
-// ... (omitted sections)
-export const getWildcardRecommendation = async (): Promise<FeedSection> => {
-    const response = await api.get(`/api/recommendations/random-row?scope=global`);
-    return response.data;
-};
+export const getWildcardRecommendation = (): Promise<FeedSection> =>
+    getJson("/api/recommendations/random-row?scope=global");
 
-export const getRandomRecommendation = async (scope: string = "global"): Promise<FeedSection> => {
-    const response = await api.get(`/api/recommendations/random-row?scope=${encodeURIComponent(scope)}`);
-    return response.data;
-};
+export const getRandomRecommendation = (scope: string = "global"): Promise<FeedSection> =>
+    getJson(`/api/recommendations/random-row?scope=${encodeURIComponent(scope)}`);
 
-export const getHiddenGemsRecommendation = async (): Promise<FeedSection> => {
-    const response = await api.get(`/api/recommendations/hidden-gems`);
-    return response.data;
-};
+export const getHiddenGemsRecommendation = (): Promise<FeedSection> => getJson("/api/recommendations/hidden-gems");
 
 export interface FeedResponse {
     feed: FeedSection[];
@@ -253,22 +217,13 @@ export interface AuthResponse {
     letterboxd_username?: string;
 }
 
-export const getCurrentUser = async (): Promise<AuthResponse> => {
-    const response = await api.get("/api/auth/me");
-    return response.data;
-};
+export const getCurrentUser = (): Promise<AuthResponse> => getJson("/api/auth/me");
 
-export const linkLetterboxd = async (
+export const linkLetterboxd = (
     userId: number,
-    letterboxdUsername: string
-): Promise<{ message: string; letterboxd_username: string }> => {
-    // L-3: Username sent in body, not query param (privacy + CORS fix)
-    const response = await api.patch(
-        `/api/users/${userId}/link-letterboxd`,
-        { letterboxd_username: letterboxdUsername }
-    );
-    return response.data;
-};
+    letterboxdUsername: string,
+): Promise<{ message: string; letterboxd_username: string }> =>
+    patchJson(`/api/users/${userId}/link-letterboxd`, { letterboxd_username: letterboxdUsername });
 
 export const getFeed = async (
     scope: "global" | "watchlist" = "global",
@@ -342,30 +297,12 @@ export const getWatchlist = async (
     return response.data;
 };
 
-/**
- * One random film from the watchlist. Deliberately takes no filters: choosing a
- * genre and a decade first is the screen that already exists — this is for when
- * deciding is the problem. 404 when there is nothing pending.
- */
-export const getWatchlistRandom = async (countryCode: string = "ES"): Promise<FeedItem> => {
-    const response = await api.get("/api/recommendations/watchlist/random", {
-        params: { country_code: countryCode },
-    });
-    return response.data;
-};
+export const getWatchlistRandom = (countryCode: string = "ES"): Promise<FeedItem> =>
+    getJson("/api/recommendations/watchlist/random", { params: { country_code: countryCode } });
 
-/**
- * Reject a movie ("Not Interested")
- * Marks the movie so it won't appear in future recommendations.
- */
-export const rejectMovie = async (tmdbId: number): Promise<{ status: string; tmdb_id: number; rejected: boolean }> => {
-    const response = await api.post(`/api/recommendations/reject/${tmdbId}`);
-    return response.data;
-};
+export const rejectMovie = (tmdbId: number): Promise<{ status: string; tmdb_id: number; rejected: boolean }> =>
+    postJson(`/api/recommendations/reject/${tmdbId}`);
 
-/**
- * Get all movies the user has rejected ("Not Interested").
- */
 export interface RejectedMovie {
     tmdb_id: number;
     title: string;
@@ -373,30 +310,14 @@ export interface RejectedMovie {
     poster_path?: string;
 }
 
-export const getRejectedMovies = async (): Promise<RejectedMovie[]> => {
-    const response = await api.get("/api/recommendations/movies/rejected");
-    return response.data;
-};
+export const getRejectedMovies = (): Promise<RejectedMovie[]> => getJson("/api/recommendations/movies/rejected");
 
-/**
- * Undo a "Not Interested" rejection.
- */
-export const unrejectMovie = async (tmdbId: number): Promise<{ status: string; tmdb_id: number; rejected: boolean }> => {
-    const response = await api.delete(`/api/recommendations/movies/${tmdbId}/reject`);
-    return response.data;
-};
+export const unrejectMovie = (tmdbId: number): Promise<{ status: string; tmdb_id: number; rejected: boolean }> =>
+    api.delete<{ status: string; tmdb_id: number; rejected: boolean }>(`/api/recommendations/movies/${tmdbId}/reject`).then((r) => r.data);
 
-/**
- * Mark a movie as watched from the web (no rewatch tracking - ZIP/RSS still authoritative).
- */
-export const markWatched = async (tmdbId: number): Promise<{ status: string; tmdb_id: number; watched: boolean }> => {
-    const response = await api.post(`/api/recommendations/movies/${tmdbId}/watched`);
-    return response.data;
-};
+export const markWatched = (tmdbId: number): Promise<{ status: string; tmdb_id: number; watched: boolean }> =>
+    postJson(`/api/recommendations/movies/${tmdbId}/watched`);
 
-/**
- * Reroll the "Niche Picks" cluster - advances to the next cluster on the next feed load.
- */
 export const rerollCluster = async (): Promise<void> => {
     await api.post("/api/recommendations/feed/reroll-cluster");
 };
@@ -438,10 +359,7 @@ export interface WhyBreakdown {
     rank_pool?: number | null;
 }
 
-export const getWhy = async (tmdbId: number): Promise<WhyBreakdown> => {
-    const response = await api.get(`/api/recommendations/why/${tmdbId}`);
-    return response.data;
-};
+export const getWhy = (tmdbId: number): Promise<WhyBreakdown> => getJson(`/api/recommendations/why/${tmdbId}`);
 
 // ---- Movie dossier ----
 export interface MovieDetail {
@@ -481,10 +399,7 @@ export interface MovieUserState {
     is_rejected: boolean;
 }
 
-export const getMovieDetail = async (tmdbId: number): Promise<MovieDetail> => {
-    const response = await api.get(`/api/movies/${tmdbId}`);
-    return response.data;
-};
+export const getMovieDetail = (tmdbId: number): Promise<MovieDetail> => getJson(`/api/movies/${tmdbId}`);
 
 export interface SimilarMovie {
     movie_id: number;
@@ -531,10 +446,7 @@ export interface SpaceResponse {
     total: number;
 }
 
-export const getSpace = async (): Promise<SpaceResponse> => {
-    const response = await api.get("/api/recommendations/space");
-    return response.data;
-};
+export const getSpace = (): Promise<SpaceResponse> => getJson("/api/recommendations/space");
 
 // ---- Profile hub (/you) ----
 export interface ProfileAggregates {
@@ -562,10 +474,7 @@ export interface ProfileAggregates {
     recently_rated: { tmdb_id: number; title: string; year?: number; poster_url?: string | null; rating?: number; q?: number | null }[];
 }
 
-export const getMyProfile = async (): Promise<ProfileAggregates> => {
-    const response = await api.get("/api/users/me/profile");
-    return response.data;
-};
+export const getMyProfile = (): Promise<ProfileAggregates> => getJson("/api/users/me/profile");
 
 /** Un-rate a film (profile "recently rated" → ✕). */
 export const unrateFilm = async (tmdbId: number): Promise<void> => {
@@ -621,10 +530,7 @@ export interface StatsResponse {
     };
 }
 
-export const getMyStats = async (): Promise<StatsResponse> => {
-    const response = await api.get("/api/users/me/stats");
-    return response.data;
-};
+export const getMyStats = (): Promise<StatsResponse> => getJson("/api/users/me/stats");
 
 export interface FilterSearchParams {
     yearMin?: number | null;
@@ -701,10 +607,8 @@ export interface ShowcaseResponse {
     degraded: boolean;
 }
 
-export const getShowcase = async (slug: ShowcaseSlug, lang: string): Promise<ShowcaseResponse> => {
-    const response = await api.get("/api/search/showcase", { params: { slug, lang } });
-    return response.data;
-};
+export const getShowcase = (slug: ShowcaseSlug, lang: string): Promise<ShowcaseResponse> =>
+    getJson("/api/search/showcase", { params: { slug, lang } });
 
 // Mirrors TRY_MAX_QUERY_LENGTH in routers/search.py. Enforced on the input too,
 // so the cap is something you can see rather than a 422 you discover.
@@ -781,15 +685,5 @@ export interface DirectorPage {
 
 export type DirectorSort = "popularity" | "year" | "score" | "title";
 
-export const getDirector = async (
-    name: string,
-    sort: DirectorSort = "popularity",
-    // TMDB has Spanish bios for most directors, so ask in the reader's language
-    // — the backend falls back to English when TMDB returns an empty one.
-    lang = "en",
-): Promise<DirectorPage> => {
-    const response = await api.get(
-        `/api/directors/${encodeURIComponent(name)}?sort=${sort}&lang=${lang}`
-    );
-    return response.data;
-};
+export const getDirector = (name: string, sort: DirectorSort = "popularity", lang = "en"): Promise<DirectorPage> =>
+    getJson(`/api/directors/${encodeURIComponent(name)}`, { params: { sort, lang } });

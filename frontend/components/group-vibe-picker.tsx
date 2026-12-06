@@ -20,18 +20,39 @@ const MAX_MEMBERS = 6;
 const tokenColor = (i: number) => `hsl(${(i * 73) % 360}, 60%, 55%)`;
 const tokenLetter = (i: number) => String.fromCharCode(65 + i);
 
-// "match" keeps the order the backend sent — that order IS the recommendation
-// (one ranked list per member, fused; services/group_fusion.py).
-//
-// There used to be a "prediction" option that re-sorted by the mean of the
-// per-member cosines. It was the default, which is why this rail looked
-// unchanged after the fusion work landed, and it reproduces the old centroid
-// ranking — measured worse than the fusion on both accuracy and coverage. A
-// sort that produces a worse list is not a view, it is a wrong answer with a
-// button, so it is gone. "watchlisted" and "quality" stay: those are genuinely
-// different QUESTIONS ("what do we already want to see", "what is best rated"),
-// not competing answers to the same one.
 type SortKey = "match" | "watchlisted" | "quality";
+
+function SegmentedOptionRow<T extends number | null>({
+    label,
+    value,
+    onChange,
+    options,
+}: {
+    label: string;
+    value: T;
+    onChange: (v: T) => void;
+    options: { v: T; label: string }[];
+}) {
+    return (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <span className="w-[92px] font-mono text-[10px] uppercase tracking-[0.08em] text-fg-3">{label}</span>
+            <div className="flex border border-border-2">
+                {options.map((o) => (
+                    <button
+                        key={o.label}
+                        onClick={() => onChange(o.v)}
+                        className={cn(
+                            "border-r border-border-2 px-2.5 py-1 font-mono text-[10px] transition-colors last:border-r-0",
+                            value === o.v ? "bg-primary font-bold text-primary-ink" : "text-fg-3 hover:text-fg",
+                        )}
+                    >
+                        {o.label}
+                    </button>
+                ))}
+            </div>
+        </div>
+    );
+}
 
 export function GroupVibePicker({ currentUsername }: { currentUsername: string }) {
     const { language, t } = useLanguage();
@@ -236,78 +257,40 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                                 ))}
                             </div>
                         </div>
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                            <span className="w-[92px] font-mono text-[10px] uppercase tracking-[0.08em] text-fg-3">{t("grp.max_runtime")}</span>
-                            <div className="flex border border-border-2">
-                                {[
-                                    { v: null, label: t("grp.any") },
-                                    { v: 90, label: "≤ 90m" },
-                                    { v: 120, label: "≤ 2h" },
-                                    { v: 150, label: "≤ 2h30" },
-                                ].map((o) => (
-                                    <button
-                                        key={o.label}
-                                        onClick={() => setMaxRuntime(o.v)}
-                                        className={cn(
-                                            "border-r border-border-2 px-2.5 py-1 font-mono text-[10px] transition-colors last:border-r-0",
-                                            maxRuntime === o.v ? "bg-primary font-bold text-primary-ink" : "text-fg-3 hover:text-fg"
-                                        )}
-                                    >
-                                        {o.label}
-                                    </button>
-                                ))}
-                            </div>
-                        </div>
-                        {/* Año y calidad, los dos controles que el feed y la watchlist
-                            ya tienen y a esta pantalla le faltaban. En segmentos y no
-                            en sliders: aquí se decide en grupo y en voz alta, y una
-                            década es algo que se dice ("algo de los 90"); un 73 de VBS
-                            no lo dice nadie. */}
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                            <span className="w-[92px] font-mono text-[10px] uppercase tracking-[0.08em] text-fg-3">{t("grp.from_year")}</span>
-                            <div className="flex border border-border-2">
-                                {[
-                                    { v: null, label: t("grp.any") },
-                                    { v: 1980, label: "80+" },
-                                    { v: 1990, label: "90+" },
-                                    { v: 2000, label: "2000+" },
-                                    { v: 2010, label: "2010+" },
-                                ].map((o) => (
-                                    <button
-                                        key={o.label}
-                                        onClick={() => setYearMin(o.v)}
-                                        className={cn(
-                                            "border-r border-border-2 px-2.5 py-1 font-mono text-[10px] transition-colors last:border-r-0",
-                                            yearMin === o.v ? "bg-primary font-bold text-primary-ink" : "text-fg-3 hover:text-fg"
-                                        )}
-                                    >
-                                        {o.label}
-                                    </button>
-                                ))}
-                            </div>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                            <span className="w-[92px] font-mono text-[10px] uppercase tracking-[0.08em] text-fg-3">{t("grp.min_q")}</span>
-                            <div className="flex border border-border-2">
-                                {[
-                                    { v: null, label: t("grp.any") },
-                                    { v: 70, label: "Q ≥ 70" },
-                                    { v: 80, label: "Q ≥ 80" },
-                                    { v: 85, label: "Q ≥ 85" },
-                                ].map((o) => (
-                                    <button
-                                        key={o.label}
-                                        onClick={() => setMinScore(o.v)}
-                                        className={cn(
-                                            "border-r border-border-2 px-2.5 py-1 font-mono text-[10px] transition-colors last:border-r-0",
-                                            minScore === o.v ? "bg-primary font-bold text-primary-ink" : "text-fg-3 hover:text-fg"
-                                        )}
-                                    >
-                                        {o.label}
-                                    </button>
-                                ))}
-                            </div>
-                        </div>
+                        <SegmentedOptionRow
+                            label={t("grp.max_runtime")}
+                            value={maxRuntime}
+                            onChange={setMaxRuntime}
+                            options={[
+                                { v: null, label: t("grp.any") },
+                                { v: 90, label: "≤ 90m" },
+                                { v: 120, label: "≤ 2h" },
+                                { v: 150, label: "≤ 2h30" },
+                            ]}
+                        />
+                        <SegmentedOptionRow
+                            label={t("grp.from_year")}
+                            value={yearMin}
+                            onChange={setYearMin}
+                            options={[
+                                { v: null, label: t("grp.any") },
+                                { v: 1980, label: "80+" },
+                                { v: 1990, label: "90+" },
+                                { v: 2000, label: "2000+" },
+                                { v: 2010, label: "2010+" },
+                            ]}
+                        />
+                        <SegmentedOptionRow
+                            label={t("grp.min_q")}
+                            value={minScore}
+                            onChange={setMinScore}
+                            options={[
+                                { v: null, label: t("grp.any") },
+                                { v: 70, label: "Q ≥ 70" },
+                                { v: 80, label: "Q ≥ 80" },
+                                { v: 85, label: "Q ≥ 85" },
+                            ]}
+                        />
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                             <span className="w-[92px] font-mono text-[10px] uppercase tracking-[0.08em] text-fg-3">{t("grp.providers")}</span>
                             <div className="flex flex-wrap gap-1">

@@ -1,0 +1,282 @@
+"use client";
+
+import Image from "next/image";
+import { getTMDBImageUrl } from "@/lib/api";
+import { cn, localizedTitle, roundedQ } from "@/lib/utils";
+
+export interface SearchResult {
+    movie_id: number;
+    title: string;
+    overview: string;
+    poster_path: string | null;
+    score: number | null;
+    year: number;
+    runtime?: number;
+    genres: string[];
+    vectorbox_score?: number;
+    title_es?: string;
+    overview_es?: string;
+    ai_reason?: string;
+    outside_filters?: string | null;
+}
+
+export interface TitleResult {
+    tmdb_id: number;
+    title: string;
+    year: number | null;
+    poster_path: string | null;
+    director: string | null;
+}
+
+export interface SearchIntent {
+    semantic_query: string;
+    year_min?: number | null;
+    year_max?: number | null;
+    include_genres?: string[] | null;
+    min_runtime_minutes?: number | null;
+    max_runtime_minutes?: number | null;
+    min_rating?: number | null;
+    popularity_vibe?: string | null;
+    original_language?: string | null;
+    reference_movie?: string | null;
+    quality_gate_bypass?: boolean;
+    reasoning: string;
+    [k: string]: unknown;
+}
+
+export interface Chip {
+    key: string;
+    value: string;
+    clears: string[];
+}
+
+export function intentToChips(intent: SearchIntent): Chip[] {
+    const chips: Chip[] = [];
+    if (intent.reference_movie) chips.push({ key: "REF", value: intent.reference_movie, clears: ["reference_movie"] });
+    if (intent.include_genres?.length)
+        chips.push({ key: "GENRE", value: intent.include_genres.join(" · ").toLowerCase(), clears: ["include_genres"] });
+    if (intent.year_min || intent.year_max)
+        chips.push({ key: "ERA", value: `${intent.year_min ?? "…"}–${intent.year_max ?? "…"}`, clears: ["year_min", "year_max"] });
+    if (intent.max_runtime_minutes || intent.min_runtime_minutes)
+        chips.push({
+            key: "DURATION",
+            value: intent.max_runtime_minutes ? `<${intent.max_runtime_minutes} min` : `>${intent.min_runtime_minutes} min`,
+            clears: ["max_runtime_minutes", "min_runtime_minutes"],
+        });
+    if (intent.min_rating) chips.push({ key: "QUALITY", value: `≥${intent.min_rating}`, clears: ["min_rating"] });
+    if (intent.popularity_vibe && intent.popularity_vibe !== "any")
+        chips.push({ key: "VIBE", value: intent.popularity_vibe.replace("_", " "), clears: ["popularity_vibe"] });
+    if (intent.original_language) chips.push({ key: "LANG", value: intent.original_language, clears: ["original_language"] });
+    if (intent.semantic_query) chips.push({ key: "SEMANTIC", value: intent.semantic_query, clears: [] });
+    return chips;
+}
+
+export const TRY_SUGGESTIONS = [
+    "a film for a rainy sunday",
+    "short and weird, like Lanthimos",
+    "90s neon noir",
+    "oscar-winning thrillers from the 90s",
+    "hidden gem korean crime",
+    "cine quinqui español",
+    "family-friendly animation under 100 min",
+    "something like In the Mood for Love but shorter",
+];
+
+export function Kbd({ k }: { k: string }) {
+    return (
+        <span className="border border-border-2 bg-bg-3 px-[5px] py-px font-display text-[9px] tracking-[0.05em] text-fg-2">
+            {k}
+        </span>
+    );
+}
+
+type TFn = (key: string) => string;
+
+export function MagicBoxTitleResults({
+    query,
+    searching,
+    directorCard,
+    results,
+    onSelectDirector,
+    onSelectFilm,
+    t,
+}: {
+    query: string;
+    searching: boolean;
+    directorCard: { name: string; film_count: number; profile_path?: string | null } | null;
+    results: TitleResult[];
+    onSelectDirector: (name: string) => void;
+    onSelectFilm: (r: TitleResult) => void;
+    t: TFn;
+}) {
+    return (
+        <div className="max-h-[420px] overflow-y-auto px-4 py-3.5">
+            {directorCard && (
+                <button
+                    onClick={() => onSelectDirector(directorCard.name)}
+                    className="group mb-2 flex w-full items-center gap-3 border-2 border-primary bg-bg-2 px-3 py-2.5 text-left transition-colors hover:bg-bg-3"
+                >
+                    {directorCard.profile_path ? (
+                        <span className="relative block size-9 shrink-0 overflow-hidden border border-border-2 bg-bg-3">
+                            <Image src={getTMDBImageUrl(directorCard.profile_path, "w185") || ""} alt={directorCard.name} fill sizes="36px" className="object-cover" />
+                        </span>
+                    ) : (
+                        <span className="flex size-9 shrink-0 items-center justify-center border border-border-2 bg-bg-3 font-display text-[13px] text-fg-3">
+                            {directorCard.name.charAt(0)}
+                        </span>
+                    )}
+                    <span className="font-display text-[10px] uppercase tracking-[0.12em] text-primary">{t("mb.director")}</span>
+                    <span className="min-w-0 flex-1 truncate font-mono text-[13px] text-fg">{directorCard.name}</span>
+                    <span className="font-mono text-[11px] text-fg-3">{directorCard.film_count} {t("director.count")}</span>
+                    <span className="font-display text-sm text-fg-3 transition-colors group-hover:text-primary">→</span>
+                </button>
+            )}
+            {results.length > 0 ? (
+                <div className="flex flex-col">
+                    {results.map((r) => (
+                        <button
+                            key={r.tmdb_id}
+                            onClick={() => onSelectFilm(r)}
+                            className="group flex items-center gap-3 border-b border-border px-1 py-2 text-left transition-colors last:border-b-0 hover:bg-bg-2"
+                        >
+                            <span className="relative block h-12 w-8 shrink-0 overflow-hidden border border-border-2 bg-bg-3">
+                                {r.poster_path && <Image src={getTMDBImageUrl(r.poster_path, "w92")} alt={r.title} fill sizes="32px" className="object-cover" />}
+                            </span>
+                            <span className="min-w-0 flex-1">
+                                <span className="block truncate font-mono text-[13px] text-fg">{r.title}</span>
+                                {r.director && (
+                                    <span
+                                        role="link"
+                                        tabIndex={0}
+                                        onClick={(e) => { e.stopPropagation(); onSelectDirector(r.director!); }}
+                                        onKeyDown={(e) => {
+                                            if (e.key === "Enter" || e.key === " ") {
+                                                e.preventDefault();
+                                                e.stopPropagation();
+                                                onSelectDirector(r.director!);
+                                            }
+                                        }}
+                                        className="block truncate font-mono text-[10px] text-fg-3 hover:text-primary hover:underline focus:text-primary focus:outline-none"
+                                    >
+                                        {r.director}
+                                    </span>
+                                )}
+                            </span>
+                            {r.year && <span className="font-mono text-[11px] text-fg-3">{r.year}</span>}
+                            <span className="font-display text-sm text-fg-3 transition-colors group-hover:text-primary">→</span>
+                        </button>
+                    ))}
+                </div>
+            ) : (
+                <p className="py-4 text-center font-mono text-[11px] text-fg-3">
+                    {query.trim().length >= 2 && !searching ? t("mb.title_none") : t("mb.title_hint")}
+                </p>
+            )}
+        </div>
+    );
+}
+
+export function MagicBoxVibeResults({
+    chips,
+    isSignedIn,
+    isPending,
+    degraded,
+    lowConfidence,
+    relaxedFilter,
+    results,
+    active,
+    language,
+    onRemoveChip,
+    onSelectResult,
+    onHoverResult,
+    t,
+}: {
+    chips: Chip[];
+    isSignedIn?: boolean;
+    isPending: boolean;
+    degraded: boolean;
+    lowConfidence: boolean;
+    relaxedFilter: string | null;
+    results: SearchResult[];
+    active: number;
+    language: string;
+    onRemoveChip: (c: Chip) => void;
+    onSelectResult: (r: SearchResult) => void;
+    onHoverResult: (index: number) => void;
+    t: TFn;
+}) {
+    return (
+        <>
+            <div className="border-b border-border-2 bg-bg-2 px-4 py-2.5">
+                <div className="eyebrow mb-1.5 text-fg-3">{t("mb.parsed")}</div>
+                <div className="flex flex-wrap gap-1.5">
+                    {chips.map((c) => (
+                        <span key={c.key + c.value} className="flex items-center border border-border-2 bg-bg-3 font-mono text-[11px]">
+                            <span className="bg-primary px-[7px] py-[3px] font-display text-[9px] font-bold tracking-[0.1em] text-primary-ink">{c.key}</span>
+                            <span className="px-[7px] py-[3px] text-fg">{c.value}</span>
+                            {c.clears.length > 0 && isSignedIn && (
+                                <button onClick={() => onRemoveChip(c)} aria-label={`Remove ${c.key} filter`} className="border-l border-border-2 px-[7px] py-[3px] text-[9px] text-fg-3 transition-colors hover:text-danger">
+                                    ×
+                                </button>
+                            )}
+                        </span>
+                    ))}
+                </div>
+            </div>
+
+            <div className="max-h-[380px] overflow-y-auto">
+                {degraded && !isPending && (
+                    <p className="border-b border-warn/40 bg-warn/10 px-3 py-2 font-mono text-[11px] leading-relaxed text-fg-2">{t("mb.degraded")}</p>
+                )}
+                {results.length === 0 && !isPending && (
+                    lowConfidence ? (
+                        <div className="p-8 text-center">
+                            <p className="font-mono text-xs uppercase tracking-widest text-fg-2">{t("mb.low_conf")}</p>
+                            <p className="mx-auto mt-2 max-w-[42ch] font-mono text-[11px] leading-relaxed text-fg-3">{t("mb.low_conf_hint")}</p>
+                        </div>
+                    ) : (
+                        <div className="p-8 text-center font-mono text-xs uppercase tracking-widest text-fg-3">{t("mb.no_results")}</div>
+                    )
+                )}
+                {results.map((r, i) => {
+                    const qBadge = roundedQ(r.vectorbox_score);
+                    return (
+                        <div key={r.movie_id} className="contents">
+                            {r.outside_filters && !results[i - 1]?.outside_filters && (
+                                <div className="sticky top-0 z-10 -mx-1 mb-1 mt-3 border-y border-primary bg-bg-3 px-2 py-1.5 font-mono text-[10px] leading-snug text-primary">
+                                    {t(`mb.relaxed_${relaxedFilter ?? r.outside_filters}`)}
+                                </div>
+                            )}
+                            <button
+                                onClick={() => onSelectResult(r)}
+                                onMouseEnter={() => onHoverResult(i)}
+                                className={cn(
+                                    "flex w-full items-center gap-3 border-b border-border-2 px-4 py-2.5 text-left transition-colors",
+                                    i === active ? "border-l-[3px] border-l-primary bg-bg-2" : "border-l-[3px] border-l-transparent"
+                                )}
+                            >
+                                <span className="w-5 font-display text-[10px] text-fg-3">{String(i + 1).padStart(2, "0")}</span>
+                                <div className="poster-art relative h-[54px] w-9 shrink-0 border border-border-2">
+                                    {r.poster_path && <Image src={getTMDBImageUrl(r.poster_path, "w154")} alt={r.title} fill sizes="36px" className="object-cover" />}
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                    <div className="truncate font-mono text-[13px] text-fg">
+                                        {localizedTitle(r, language)} <span className="text-fg-3">· {r.year}{r.runtime ? ` · ${r.runtime}m` : ""}</span>
+                                    </div>
+                                    <div className="mt-0.5 truncate font-mono text-[10px] text-fg-3">
+                                        {r.outside_filters && <span className="mr-1.5 text-primary">{t(`mb.outside_${r.outside_filters}`)}</span>}
+                                        {r.ai_reason || (r.genres || []).slice(0, 3).join(" · ").toLowerCase()}
+                                    </div>
+                                </div>
+                                <div className="text-right">
+                                    <div className="font-display text-[13px] font-bold text-primary">{qBadge != null ? `Q${qBadge}` : "—"}</div>
+                                </div>
+                                {i === active && <Kbd k="↵" />}
+                            </button>
+                        </div>
+                    );
+                })}
+            </div>
+        </>
+    );
+}

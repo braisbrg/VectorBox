@@ -139,65 +139,49 @@ function ExtraFilters({
     idPrefix: string;
 }) {
     const { t } = useLanguage();
+    const ranges = [
+        { id: "runtime", label: t("wl.max_runtime"), value: filters.runtimeMax, fallback: 240, display: filters.runtimeMax ? `${filters.runtimeMax}m` : t("wl.any"), min: 60, max: 240, step: 10, onChange: (v: string) => onUpdate({ runtimeMax: parseInt(v) }) },
+        { id: "min-q", label: t("wl.min_q"), value: filters.minRating, fallback: 0, display: filters.minRating ? `${filters.minRating}` : t("wl.any"), min: 0, max: 100, step: 5, onChange: (v: string) => onUpdate({ minRating: parseFloat(v) || undefined }) },
+    ];
+    const years = [
+        { id: "year-from", label: t("wl.year_from"), placeholder: "1980", value: filters.yearMin, key: "yearMin" as const },
+        { id: "year-to", label: t("wl.year_to"), placeholder: "2024", value: filters.yearMax, key: "yearMax" as const },
+    ];
     return (
         <>
             <div className="grid gap-4 p-4 sm:grid-cols-2 lg:grid-cols-4">
-                <div>
-                    <label htmlFor={`${idPrefix}-runtime`} className="eyebrow mb-1.5 flex justify-between">
-                        <span>{t("wl.max_runtime")}</span>
-                        <span className="text-fg-2">{filters.runtimeMax ? `${filters.runtimeMax}m` : t("wl.any")}</span>
-                    </label>
-                    <input
-                        id={`${idPrefix}-runtime`}
-                        type="range"
-                        min="60"
-                        max="240"
-                        step="10"
-                        className="w-full"
-                        style={{ accentColor: "var(--primary)" }}
-                        value={filters.runtimeMax || 240}
-                        onChange={(e) => onUpdate({ runtimeMax: parseInt(e.target.value) })}
-                    />
-                </div>
-                <div>
-                    <label htmlFor={`${idPrefix}-year-from`} className="eyebrow mb-1.5 block">{t("wl.year_from")}</label>
-                    <input
-                        id={`${idPrefix}-year-from`}
-                        type="number"
-                        placeholder="1980"
-                        className="w-full border border-border-2 bg-bg-3 p-2 font-mono text-[11px] focus:border-primary focus:outline-none"
-                        value={filters.yearMin || ""}
-                        onChange={(e) => onUpdate({ yearMin: e.target.value ? parseInt(e.target.value) : undefined })}
-                    />
-                </div>
-                <div>
-                    <label htmlFor={`${idPrefix}-year-to`} className="eyebrow mb-1.5 block">{t("wl.year_to")}</label>
-                    <input
-                        id={`${idPrefix}-year-to`}
-                        type="number"
-                        placeholder="2024"
-                        className="w-full border border-border-2 bg-bg-3 p-2 font-mono text-[11px] focus:border-primary focus:outline-none"
-                        value={filters.yearMax || ""}
-                        onChange={(e) => onUpdate({ yearMax: e.target.value ? parseInt(e.target.value) : undefined })}
-                    />
-                </div>
-                <div>
-                    <label htmlFor={`${idPrefix}-min-q`} className="eyebrow mb-1.5 flex justify-between">
-                        <span>{t("wl.min_q")}</span>
-                        <span className="text-fg-2">{filters.minRating ? `${filters.minRating}` : t("wl.any")}</span>
-                    </label>
-                    <input
-                        id={`${idPrefix}-min-q`}
-                        type="range"
-                        min="0"
-                        max="100"
-                        step="5"
-                        className="w-full"
-                        style={{ accentColor: "var(--primary)" }}
-                        value={filters.minRating || 0}
-                        onChange={(e) => onUpdate({ minRating: parseFloat(e.target.value) || undefined })}
-                    />
-                </div>
+                {ranges.map((r) => (
+                    <div key={r.id}>
+                        <label htmlFor={`${idPrefix}-${r.id}`} className="eyebrow mb-1.5 flex justify-between">
+                            <span>{r.label}</span>
+                            <span className="text-fg-2">{r.display}</span>
+                        </label>
+                        <input
+                            id={`${idPrefix}-${r.id}`}
+                            type="range"
+                            min={r.min}
+                            max={r.max}
+                            step={r.step}
+                            className="w-full"
+                            style={{ accentColor: "var(--primary)" }}
+                            value={r.value || r.fallback}
+                            onChange={(e) => r.onChange(e.target.value)}
+                        />
+                    </div>
+                ))}
+                {years.map((y) => (
+                    <div key={y.id}>
+                        <label htmlFor={`${idPrefix}-${y.id}`} className="eyebrow mb-1.5 block">{y.label}</label>
+                        <input
+                            id={`${idPrefix}-${y.id}`}
+                            type="number"
+                            placeholder={y.placeholder}
+                            className="w-full border border-border-2 bg-bg-3 p-2 font-mono text-[11px] focus:border-primary focus:outline-none"
+                            value={y.value || ""}
+                            onChange={(e) => onUpdate({ [y.key]: e.target.value ? parseInt(e.target.value) : undefined })}
+                        />
+                    </div>
+                ))}
             </div>
             <button
                 onClick={onClearAll}
@@ -265,27 +249,18 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
             }),
     });
 
-    // La ruleta pide SIEMPRE al servidor, no sortea sobre `data.items`: la página
-    // tiene 20 de 589, así que elegir en cliente sería sortear la primera página.
+    // Server-side roulette draws across the full watchlist, not page 1.
     const [rolling, setRolling] = useState(false);
     const [rollError, setRollError] = useState(false);
     const pickRandom = async () => {
         setRolling(true);
         setRollError(false);
         try {
-            // A la ficha completa, no al inspector: la ruleta es "decide por mí",
-            // así que la respuesta tiene que ser la película, no un panel al lado
-            // de la lista que acabas de renunciar a mirar.
             const film = await getWatchlistRandom(countryCode);
             router.push(`/movie/${film.id}`);
         } catch {
-            // Sólo pasa con la watchlist vacía (404). Un aviso en línea y no una
-            // librería de toasts: es un mensaje, no un sistema de notificaciones.
             setRollError(true);
         } finally {
-            // Sólo se apaga en el camino de error. En el bueno, la navegación
-            // desmonta el componente y apagarlo antes deja el dado quieto medio
-            // segundo mientras la página cambia.
             setRolling(false);
         }
     };
@@ -343,16 +318,8 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
                     <div className="font-display text-[26px] leading-none text-accent-purple">{stats?.upcoming ?? 0}</div>
                     <div className="mt-1 font-mono text-[10px] text-fg-3">{t("wl.release_pending")}</div>
                 </div>
-                {/* Cuarta celda: la ruleta. Va en la caja y no entre los filtros
-                    porque no filtra nada — es la salida cuando ninguno de esos
-                    números te ayuda a decidir. `stopPropagation` porque la caja
-                    entera abre el panel de filtros en móvil. */}
+                {/* Fourth cell: server-side roulette so it draws from the whole watchlist, not page 1. */}
                 <div onClick={(e) => e.stopPropagation()}>
-                    {/* Las otras tres celdas son `eyebrow` + un número grande. Aquí
-                        el número no existe, así que el glifo grande ES el dado y el
-                        estado va al eyebrow — el mismo hueco de texto que ya tienen
-                        todas. Con un rótulo propio al lado del dado, esta celda
-                        pesaba distinto que las demás y se notaba. */}
                     <div className="eyebrow mb-1">
                         {rolling ? t("wl.wish_me_luck_rolling") : t("wl.wish_me_luck")}
                     </div>
@@ -362,10 +329,6 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
                         aria-label={t("wl.wish_me_luck")}
                         className="text-primary transition-colors hover:text-fg disabled:opacity-60"
                     >
-                        {/* Gira mientras sortea y se para al abrir la ficha: la espera
-                            es real (una consulta y una navegación), así que el
-                            movimiento dice "estoy eligiendo" en vez de dejar el botón
-                            muerto medio segundo. */}
                         <m.span
                             animate={rolling ? { rotate: 360 } : { rotate: 0 }}
                             transition={rolling
@@ -373,7 +336,6 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
                                 : { duration: 0.2 }}
                             className="block"
                         >
-                            {/* 26px, la misma altura que los números de al lado. */}
                             <Dices className="size-[26px]" strokeWidth={1.75} />
                         </m.span>
                     </button>
@@ -391,10 +353,7 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
 
                 <SortRow sortBy={filters.sortBy} onUpdate={updateFilters} />
 
-                {/* Ya vistas que siguen en la lista. Estaban invisibles y sin forma
-                    de llegar a ellas: `mark_watched` no limpia `is_watchlist`, así
-                    que "la vi y quiero revisitarla" se crea solo y la pantalla lo
-                    escondía. Apagado por defecto — la watchlist es lo pendiente. */}
+                {/* Hidden by default; mark_watched keeps is_watchlist for revisit lists. */}
                 <button
                     onClick={() => updateFilters({ includeWatched: !filters.includeWatched })}
                     aria-pressed={!!filters.includeWatched}

@@ -5,7 +5,8 @@ import { Wordmark } from "@/components/ui/wordmark";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { FeedContainer } from "@/components/feed-container";
-import { api, markWatched, rejectMovie, type FeedItem } from "@/lib/api";
+import { api, type FeedItem } from "@/lib/api";
+import { useInspectorActions } from "@/hooks/useInspectorActions";
 import { useQueryClient } from "@tanstack/react-query";
 import { scheduleFeedInvalidation } from "@/lib/feed-invalidation";
 import { useLanguage } from "@/components/language-provider";
@@ -24,19 +25,7 @@ export default function ExplorePage() {
     // Inspector-only rail (like the watchlist): the DATA_INSPECTOR appears when a
     // card's info is pressed and hides on close — no persistent filter console.
     const [inspected, setInspected] = useState<{ movie: FeedItem; sectionId?: string } | null>(null);
-    const [actionLoading, setActionLoading] = useState<"watched" | "rejected" | null>(null);
-    const handleMarkWatched = async (tmdbId: number) => {
-        setActionLoading("watched");
-        try { await markWatched(tmdbId); scheduleFeedInvalidation(queryClient); setInspected(null); }
-        catch (e) { console.error("mark watched failed:", e); }
-        finally { setActionLoading(null); }
-    };
-    const handleReject = async (tmdbId: number) => {
-        setActionLoading("rejected");
-        try { await rejectMovie(tmdbId); scheduleFeedInvalidation(queryClient); setInspected(null); }
-        catch (e) { console.error("reject failed:", e); }
-        finally { setActionLoading(null); }
-    };
+    const { loading: actionLoading, handleMarkWatched, handleReject } = useInspectorActions(() => setInspected(null));
 
     useEffect(() => {
         const initSession = async () => {

@@ -18,11 +18,9 @@ import {
     FeedResponse,
     FilterSearchParams,
     getFilteredFeed,
-    markWatched,
-    setWatchlist,
-    rejectMovie,
     USER_SESSION_KEY,
 } from "@/lib/api";
+import { useInspectorActions } from "@/hooks/useInspectorActions";
 import { useVectorboxLogout } from "@/hooks/useVectorboxLogout";
 import { cn } from "@/lib/utils";
 import { useLanguage } from "@/components/language-provider";
@@ -85,7 +83,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     const filteredCount = filteredResults
         ? filteredResults.feed.reduce((n, s) => n + s.items.length, 0)
         : null;
-    const [inspectorActionLoading, setInspectorActionLoading] = useState<"watched" | "rejected" | "watchlist" | null>(null);
+    const {
+        loading: inspectorActionLoading,
+        handleMarkWatched: handleInspectorMarkWatched,
+        handleWatchlist: handleInspectorWatchlist,
+        handleReject: handleInspectorReject,
+    } = useInspectorActions(() => setInspectedMovie(null));
 
     // ?onboarding_complete=true → welcome refresh (read from location to avoid a
     // useSearchParams Suspense boundary around the whole shell).
@@ -234,44 +237,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             }));
         } finally {
             setIsFiltering(false);
-        }
-    };
-
-    const handleInspectorMarkWatched = async (tmdbId: number) => {
-        setInspectorActionLoading("watched");
-        try {
-            await markWatched(tmdbId);
-            scheduleFeedInvalidation(queryClient);
-            setInspectedMovie(null);
-        } catch (e) {
-            console.error("Failed to mark as watched:", e);
-        } finally {
-            setInspectorActionLoading(null);
-        }
-    };
-    const handleInspectorWatchlist = async (tmdbId: number) => {
-        setInspectorActionLoading("watchlist");
-        try {
-            await setWatchlist(tmdbId, true);
-            // A diferencia de "vista" o "descartar", esto NO cierra el inspector ni
-            // invalida el feed: la película sigue siendo un candidato válido y
-            // cerrar el panel haría perder el sitio por una acción que no la retira.
-        } catch (e) {
-            console.error("Failed to add to watchlist:", e);
-        } finally {
-            setInspectorActionLoading(null);
-        }
-    };
-    const handleInspectorReject = async (tmdbId: number) => {
-        setInspectorActionLoading("rejected");
-        try {
-            await rejectMovie(tmdbId);
-            scheduleFeedInvalidation(queryClient);
-            setInspectedMovie(null);
-        } catch (e) {
-            console.error("Failed to reject movie:", e);
-        } finally {
-            setInspectorActionLoading(null);
         }
     };
 

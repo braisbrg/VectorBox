@@ -541,22 +541,25 @@ function drawPairCard(cv: HTMLCanvasElement, d: PairCardData, fmt: Fmt, P: strin
 // ---------- shared modal shell ----------
 
 
-function ShareCardModal({
+export function ShareCardModal({
     title,
     filename,
     posterUrls,
     draw,
     onClose,
+    subHeader,
 }: {
     title: string;
     filename: string;
     posterUrls: (string | null)[];
     draw: (cv: HTMLCanvasElement, fmt: Fmt, accent: string, images: ImageMap) => void;
     onClose: () => void;
+    subHeader?: React.ReactNode;
 }) {
     const [fmt, setFmt] = useState<Fmt>("story");
     const [images, setImages] = useState<ImageMap | null>(null);
     const ref = useRef<HTMLCanvasElement>(null);
+    const urlKey = posterUrls.filter(Boolean).join("|");
 
     useEffect(() => {
         let live = true;
@@ -565,7 +568,7 @@ function ShareCardModal({
             live = false;
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
+    }, [urlKey]);
 
     useEffect(() => {
         if (!ref.current || !images) return;
@@ -614,6 +617,7 @@ function ShareCardModal({
                         </button>
                     </div>
                 </div>
+                {subHeader}
                 <div className="min-h-0 flex-1 overflow-auto bg-bg-3 p-4">
                     <canvas
                         ref={ref}

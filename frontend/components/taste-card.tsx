@@ -5,14 +5,14 @@
 // 1:1. Rendered on <canvas>; "save image" is a REAL PNG export (canvas.toBlob).
 // Short-link + OG image remain backend work (documented gap).
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { X, Download } from "lucide-react";
+import { useMemo, useState } from "react";
 import { ProfileAggregates, getTMDBImageUrl } from "@/lib/api";
 import {
+    ShareCardModal,
     drawChrome, drawFooter, drawPoster,
-    loadImages, filmTone, type ImageMap,
+    filmTone, type ImageMap,
 } from "@/components/share-cards";
-import { resolveAccent, resolveDisplayFont } from "@/lib/accent";
+import { resolveDisplayFont } from "@/lib/accent";
 import { cn } from "@/lib/utils";
 
 // Defining films for the card — prefer the loved-films list (≥4★/liked), fall back
@@ -290,81 +290,27 @@ const BADGE_TOGGLES: { k: BadgeSource; label: string }[] = [
 ];
 
 export function TasteCardModal({ profile, onClose }: { profile: ProfileAggregates | null; onClose: () => void }) {
-    const [fmt, setFmt] = useState<Fmt>("story");
     const [sources, setSources] = useState<Record<BadgeSource, boolean>>({
         clusters: true, auteur: false, genres: false,
     });
-    const [images, setImages] = useState<ImageMap>(new Map());
-    const ref = useRef<HTMLCanvasElement>(null);
-
     const defining = useMemo(() => (profile ? definingFilmsFor(profile) : []), [profile]);
-
-    // Preload the defining-films posters once (crossOrigin — never taints toBlob).
-    useEffect(() => {
-        if (!defining.length) return;
-        loadImages(defining.map((f) => f.poster)).then(setImages);
-    }, [defining]);
-
-    useEffect(() => {
-        if (!profile || !ref.current) return;
-        // Ensure the display font is loaded before drawing text onto canvas.
-        // resolveAccent paints 1px and reads it back — handles oklch (the old
-        // rgb-regex probe mis-parsed oklch and drew the wrong accent).
-        const badges = badgesFor(profile, sources);
-        const draw = () => drawTasteCard(ref.current!, profile, fmt, resolveAccent(), badges, defining, images);
-        if (document.fonts?.ready) document.fonts.ready.then(draw);
-        else draw();
-    }, [profile, fmt, sources, defining, images]);
-
-    // A source is only offerable when it actually has data (honest — no empty toggles).
-    const available: Record<BadgeSource, boolean> = {
-        clusters: (profile?.top_clusters.length ?? 0) > 0,
-        auteur: !!(profile?.top_director || profile?.top_actor),
-        genres: (profile?.top_genres?.length ?? 0) > 0,
-    };
-
-    const savePng = () => {
-        ref.current?.toBlob((blob) => {
-            if (!blob) return;
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement("a");
-            a.href = url;
-            a.download = `vectorbox-taste-${profile?.username ?? "card"}-${fmt}.png`;
-            a.click();
-            URL.revokeObjectURL(url);
-        }, "image/png");
-    };
-
     if (!profile) return null;
+
+    const available: Record<BadgeSource, boolean> = {
+        clusters: profile.top_clusters.length > 0,
+        auteur: !!(profile.top_director || profile.top_actor),
+        genres: (profile.top_genres?.length ?? 0) > 0,
+    };
+    const badges = badgesFor(profile, sources);
+
     return (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-4" onClick={onClose}>
-            <div
-                className="flex max-h-[92vh] w-full max-w-md flex-col border-2 border-primary bg-bg shadow-acid-primary"
-                onClick={(e) => e.stopPropagation()}
-                role="dialog"
-                aria-modal="true"
-            >
-                <div className="flex items-center justify-between border-b border-border-2 px-4 py-3">
-                    <span className="font-display text-[10px] uppercase tracking-[0.2em] text-primary">taste card</span>
-                    <div className="flex items-center gap-2">
-                        {(Object.keys(FORMATS) as Fmt[]).map((f) => (
-                            <button
-                                key={f}
-                                onClick={() => setFmt(f)}
-                                className={cn(
-                                    "border px-2 py-1 font-mono text-[10px] transition-colors",
-                                    fmt === f ? "border-primary bg-primary font-bold text-primary-ink" : "border-border-2 text-fg-2"
-                                )}
-                            >
-                                {FORMATS[f].label}
-                            </button>
-                        ))}
-                        <button onClick={onClose} aria-label="Close" className="p-1 text-fg-3 hover:text-primary">
-                            <X size={16} />
-                        </button>
-                    </div>
-                </div>
-                {/* badge source toggles — pick which real taste data to stamp */}
+        <ShareCardModal
+            title="taste card"
+            filename={`vectorbox-taste-${profile.username ?? "card"}`}
+            posterUrls={defining.map((f) => f.poster)}
+            draw={(cv, fmt, accent, images) => drawTasteCard(cv, profile, fmt, accent, badges, defining, images)}
+            onClose={onClose}
+            subHeader={
                 <div className="flex flex-wrap items-center gap-1.5 border-b border-border-2 px-4 py-2.5">
                     <span className="mr-1 font-mono text-[9px] uppercase tracking-[0.15em] text-fg-3">badges</span>
                     {BADGE_TOGGLES.filter((t) => available[t.k]).map((t) => (
@@ -373,30 +319,14 @@ export function TasteCardModal({ profile, onClose }: { profile: ProfileAggregate
                             onClick={() => setSources((s) => ({ ...s, [t.k]: !s[t.k] }))}
                             className={cn(
                                 "border px-2 py-1 font-mono text-[10px] transition-colors",
-                                sources[t.k] ? "border-primary bg-primary/10 text-primary" : "border-border-2 text-fg-3 hover:border-fg-3"
+                                sources[t.k] ? "border-primary bg-primary/10 text-primary" : "border-border-2 text-fg-3 hover:border-fg-3",
                             )}
                         >
                             {sources[t.k] ? "● " : "○ "}{t.label}
                         </button>
                     ))}
                 </div>
-                <div className="min-h-0 flex-1 overflow-auto bg-bg-3 p-4">
-                    <canvas
-                        ref={ref}
-                        className="mx-auto block border border-border-2"
-                        // 320 square fits the modal's inner width at 390px viewports (326 available).
-                        style={{ width: fmt === "story" ? 250 : 320, height: fmt === "story" ? 444 : 320 }}
-                    />
-                </div>
-                <div className="border-t border-border-2 p-3">
-                    <button
-                        onClick={savePng}
-                        className="flex w-full items-center justify-center gap-2 border border-primary bg-primary px-4 py-2.5 font-mono text-[11px] font-bold uppercase tracking-[0.08em] text-primary-ink transition-colors hover:bg-transparent hover:text-primary"
-                    >
-                        <Download className="size-3.5" /> save image · png
-                    </button>
-                </div>
-            </div>
-        </div>
+            }
+        />
     );
 }
