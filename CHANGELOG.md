@@ -11,6 +11,9 @@ not just what changed. Where a number appears, it was taken from the running sys
 ## [Unreleased]
 
 ### Added
+- **Frontend UI polish, WCAG 2.2 accessibility, SEO & CWV pass (`feature/ui-impeccable-polish`):**
+  - Added `frontend/hooks/useDialogA11y.ts` with top-of-stack `Escape` handling, focus trapping, and focus restoration across `QuickLook`, `MagicBoxModal`, `BottomSheet`, `ShareCardModal`, `PairCardModal`, `AppTooltip`/`InfoTooltip`, `ProgressModal`, and `OnboardingSearchModal`.
+  - Added SEO metadata (`metadataBase`, OpenGraph, Twitter card, JSON-LD `WebApplication` on `/`) plus `frontend/app/robots.ts` and `frontend/app/sitemap.ts` (`25/25` Next.js build routes).
 - **Crypto-agility & post-quantum deployment posture ([docs/CRYPTO_POSTURE.md](docs/CRYPTO_POSTURE.md)):**
   - Clerk JWKS key resolution now uses `jwt.PyJWK(key)` instead of hardcoding RSA, and accepted
     algorithms move to `CLERK_JWT_ALGORITHMS` (default `RS256`), refusing `none`, `HS*`, and
@@ -22,6 +25,10 @@ not just what changed. Where a number appears, it was taken from the running sys
     guidelines (`X25519MLKEM768` + larger header buffers for future PQC JWTs).
 
 ### Fixed
+- **UI audit & ACID brutalist polish (December 2026):**
+  - Fixed P0/P1 accessibility & theming bugs: gated desktop `AppTooltip` auto-open off mobile (`info-tooltip.tsx`) and replaced its `left-[320px]`/`backdrop-blur-sm`/emojis with `left-[200px]`/`left-[72px]`, flat scrim, and Lucide icons; fixed `/you` `VectorBand` canvas font template literal; eliminated nested interactive elements in `MovieCard` (stretched `<Link>` sibling + `React.memo`), `MagicBoxTitleResults`, `WatchlistView`, `RightConsole`, and `OnboardingSearchModal`; added `<main>` + skip-link in `AppShell` and `<h1>` on `/feed`.
+  - Fixed contrast & ACID token drift: raised `blood` `--primary` (`oklch(0.63 0.25 25)`), flipped `magenta` `--primary-ink` to dark ink, lightened `--accent-purple` (`oklch(0.68 0.22 290)`), updated `clerkAcidAppearance` (`#050505`/`!text-fg-2` eliminating 4 `1.2:1–1.3:1` Clerk contrast findings on `/login`), removed `text-fg-3/70`, `#5cdb95`, `bg-zinc-900`, `scale-105`, `rounded-full`, soft glow shadows, and faux-italic mono classes; wrapped root in `<MotionConfig reducedMotion="user">`.
+  - Eliminated wasted client work & stale state: memoized `ShellProvider` and `LanguageProvider`, bypassed redundant auth/users/onboarding re-fetches across route transitions, mounted `FeedHero` only on `lg+`, replaced idle 60fps `requestAnimationFrame` + `shadowBlur` on `/space` with on-demand redraw, reset `onWatchlist` across film switches, clamped `FilterForm` year sliders, surfaced inline action errors, and reached 1:1 `en.json`/`es.json` parity (`680` leaf keys).
 - **Block 2A — Search calibration, backend speed & remaining security hardening (December 2026):**
   - Switched `OMDbClient` to `https://www.omdbapi.com/`, enforced `^[A-Za-z]{2}$` `country_code` validation across `/recommendations/feed`, `/watchlist/random`, `/random-row`, `/hidden-gems`, and `/similar` routes, and normalized `country_code.upper()` inside `ProviderService`.
   - Fixed `QdrantService.init_collection()` to declare `sparse_vectors_config={"lexical": SparseVectorParams(modifier=Modifier.IDF)}` for fresh/CI collections; switched `/similar` & `/similar/multi` to calibrated `normalize_film_similarity_score()`, `None` on TMDB fallback instead of fabricated `85`, and `_SIMILAR_GATE`; enforced `is_excluded` in `movie_passes_post_filter()`; and encoded Magic Box queries directly via `text_override=intent.semantic_query` without appending `"Genres: ..."`.
