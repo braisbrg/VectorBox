@@ -348,50 +348,48 @@ class ScraperService:
     # ------------------------------------------------------------------
     # Single-film resolution (slug -> tmdb_id) with Redis cache
     # ------------------------------------------------------------------
-    async def get_tmdb_id(self, film_slug: str) -> Optional[int]:
-        """Resolve a Letterboxd slug to a TMDB ID.
-
-        Cache-first: a slug we've successfully resolved before never hits
-        the network again for 30 days. A slug we *failed* to resolve is
-        cached as MISS for 7 days so a single bad film doesn't keep
-        thrashing the scrape path on every re-sync.
-        """
-        if not film_slug or not _SAFE_SLUG_RE.match(film_slug):
-            return None
+    async def _resolve_cached_url(
+        self,
+        cache_key: str,
+        url: str,
+        *,
+        sleep_after: bool = False,
+        warn_prefix: Optional[str] = None,
+    ) -> Optional[int]:
+        """Resolve a Letterboxd film URL/slug to a TMDB ID using the shared Redis cache."""
         r = await self._get_redis()
-        cached = await get_cached_tmdb_id(film_slug, r)
+        cached = await get_cached_tmdb_id(cache_key, r)
         if isinstance(cached, int):
             return cached
         if cached == "MISS":
             return None
 
-        url = f"https://letterboxd.com/film/{film_slug}/"
         html = await self._fetch_with_curl_cffi(url)
         if not html:
-            # Don't cache — could be transient. Let the next pass try again.
-            return None
+            return None  # transient failure — do not cache negative
 
         tmdb_id = _tmdb_id_from_film_html(html)
-        if tmdb_id is None:
-            # We got the page but couldn't find a TMDB ID — that IS a genuine
-            # negative we should cache so we stop retrying.
-            logger.warning(f"Could not find TMDB ID for {film_slug}")
-            await set_cached_tmdb_id(film_slug, None, r)
-            return None
-
-        logger.info(f"Resolved {film_slug} -> tmdb_id={tmdb_id} (caching 30d)")
-        await set_cached_tmdb_id(film_slug, tmdb_id, r)
+        if tmdb_id is None and warn_prefix:
+            logger.warning(f"Could not find TMDB ID for {warn_prefix}")
+        elif tmdb_id is not None and warn_prefix:
+            logger.info(f"Resolved {warn_prefix} -> tmdb_id={tmdb_id} (caching 30d)")
+        await set_cached_tmdb_id(cache_key, tmdb_id, r)
+        if sleep_after:
+            await _jittered_sleep()
         return tmdb_id
 
-    async def resolve_film_url(self, url: str) -> Optional[int]:
-        """TMDB id of any Letterboxd film URL: a `/film/<slug>/` link or a
-        `boxd.it` short link, which is what the ZIP export carries for most films.
+    async def get_tmdb_id(self, film_slug: str) -> Optional[int]:
+        """Resolve a Letterboxd slug to a TMDB ID (30d hit / 7d MISS cache)."""
+        if not film_slug or not _SAFE_SLUG_RE.match(film_slug):
+            return None
+        return await self._resolve_cached_url(
+            film_slug,
+            f"https://letterboxd.com/film/{film_slug}/",
+            warn_prefix=film_slug,
+        )
 
-        Same cache as `get_tmdb_id`: a slug URL delegates to it, a short link is
-        cached under its own URL. A page without an id (a series) is cached as
-        MISS, so the import does not ask again for 7 days. Paced after every
-        network fetch; cache hits cost nothing.
-        """
+    async def resolve_film_url(self, url: str) -> Optional[int]:
+        """Resolve any `/film/<slug>/` or `https://boxd.it/...` URL to a TMDB ID."""
         if not url:
             return None
         slug = re.search(r"letterboxd\.com/(?:[^/]+/)?film/([a-zA-Z0-9-]+)/?", url)
@@ -404,19 +402,7 @@ class ScraperService:
             or not _SAFE_SHORT_PATH_RE.fullmatch(parsed.path or "")
         ):
             return None
-        r = await self._get_redis()
-        cached = await get_cached_tmdb_id(url, r)
-        if isinstance(cached, int):
-            return cached
-        if cached == "MISS":
-            return None
-        html = await self._fetch_with_curl_cffi(url)
-        if not html:
-            return None  # transient: not cached, the next import can try again
-        tmdb_id = _tmdb_id_from_film_html(html)
-        await set_cached_tmdb_id(url, tmdb_id, r)
-        await _jittered_sleep()
-        return tmdb_id
+        return await self._resolve_cached_url(url, url, sleep_after=True)
 
     async def set_resolved_tmdb_id(self, film_slug: str, tmdb_id: Optional[int]) -> None:
         """Public hook for callers that resolved a slug via a different path

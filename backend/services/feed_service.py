@@ -173,29 +173,25 @@ async def _post_filter_sections(sections, filters, provider_filter, country, tmd
         m = meta.get(it.id)
         if m is None:
             return False
-        if ymin and (m.year is None or m.year < ymin):
-            return False
-        if ymax and (m.year is None or m.year > ymax):
-            return False
+        for val, lo, hi in (
+            (m.year, ymin, ymax),
+            (m.mood_gravedad, grav_min, grav_max),
+            (m.mood_humanidad, hum_min, hum_max),
+        ):
+            if lo is not None and (val is None or val < lo):
+                return False
+            if hi is not None and (val is None or val > hi):
+                return False
         if maxrt and not (m.runtime and 0 < m.runtime <= maxrt):
             return False
-        if minvbs and (m.vectorbox_score is None or m.vectorbox_score < minvbs):
-            return False
+        for floor in (minvbs, mood_vbs):
+            if floor is not None and (m.vectorbox_score is None or m.vectorbox_score < floor):
+                return False
         if genres and not (set(m.genres or []) & genres):
-            return False
-        if grav_min is not None and (m.mood_gravedad is None or m.mood_gravedad < grav_min):
-            return False
-        if grav_max is not None and (m.mood_gravedad is None or m.mood_gravedad > grav_max):
-            return False
-        if hum_min is not None and (m.mood_humanidad is None or m.mood_humanidad < hum_min):
-            return False
-        if hum_max is not None and (m.mood_humanidad is None or m.mood_humanidad > hum_max):
             return False
         if mood_votes is not None and (m.vote_count or 0) < mood_votes:
             return False
         if mood_votes_max is not None and (m.vote_count or 0) >= mood_votes_max:
-            return False
-        if mood_vbs is not None and (m.vectorbox_score is None or m.vectorbox_score < mood_vbs):
             return False
         if wanted and not (wanted & prov_of.get(it.id, set())):
             return False

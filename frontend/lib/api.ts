@@ -72,6 +72,7 @@ const getJson = <T>(url: string, config?: Parameters<typeof api.get>[1]) => api.
 const postJson = <T>(url: string, data?: unknown, config?: Parameters<typeof api.post>[2]) =>
     api.post<T>(url, data, config).then((r) => r.data);
 const patchJson = <T>(url: string, data?: unknown) => api.patch<T>(url, data).then((r) => r.data);
+const deleteJson = <T>(url: string) => api.delete<T>(url).then((r) => r.data);
 
 export interface FeedItem {
     id: number;
@@ -172,8 +173,8 @@ export interface GroupVibeOptions {
     minScore?: number | null;
 }
 
-export const getGroupVibe = async (usernames: string[], opts: GroupVibeOptions = {}): Promise<GroupVibeResponse> => {
-    const response = await api.post("/api/rss/group/vibe", {
+export const getGroupVibe = (usernames: string[], opts: GroupVibeOptions = {}): Promise<GroupVibeResponse> =>
+    postJson("/api/rss/group/vibe", {
         usernames,
         sources: opts.sources,
         focus: opts.focus || undefined,
@@ -182,8 +183,6 @@ export const getGroupVibe = async (usernames: string[], opts: GroupVibeOptions =
         year_min: opts.yearMin || undefined,
         min_score: opts.minScore || undefined,
     });
-    return response.data;
-};
 
 export const syncRSS = (username: string): Promise<{
     status: string;
@@ -225,21 +224,18 @@ export const linkLetterboxd = (
 ): Promise<{ message: string; letterboxd_username: string }> =>
     patchJson(`/api/users/${userId}/link-letterboxd`, { letterboxd_username: letterboxdUsername });
 
-export const getFeed = async (
+export const getFeed = (
     scope: "global" | "watchlist" = "global",
     countryCode: string = "ES",
     streamingProviders: number[] = []
-): Promise<FeedResponse> => {
-    const params = new URLSearchParams();
-    params.append("scope", scope);
-    params.append("country_code", countryCode);
-    if (streamingProviders.length > 0) {
-        params.append("streaming_providers", streamingProviders.join(","));
-    }
-
-    const response = await api.get(`/api/recommendations/feed?${params.toString()}`);
-    return response.data;
-};
+): Promise<FeedResponse> =>
+    getJson("/api/recommendations/feed", {
+        params: {
+            scope,
+            country_code: countryCode,
+            ...(streamingProviders.length ? { streaming_providers: streamingProviders.join(",") } : {}),
+        },
+    });
 
 export const getTMDBImageUrl = (path: string | null, size: string = "w500") => {
     if (!path) return "/placeholder-poster.png";
@@ -253,7 +249,7 @@ export const getLetterboxdUrl = (tmdbId: number): string => {
     return `https://letterboxd.com/tmdb/${tmdbId}/`;
 };
 
-export const getWatchlist = async (
+export const getWatchlist = (
     page: number = 1,
     limit: number = 20,
     countryCode: string = "ES",
@@ -266,7 +262,6 @@ export const getWatchlist = async (
         genres?: string;
         min_rating?: number;
         streaming_providers?: string;
-        /** Incluir las que ya viste pero siguen en la lista (revisionado). */
         include_watched?: boolean;
     } = {}
 ): Promise<{
@@ -276,25 +271,11 @@ export const getWatchlist = async (
     limit: number;
     stats?: { total_runtime_min: number; total_films: number; upcoming: number };
 }> => {
-    const params = new URLSearchParams();
-    params.append("page", page.toString());
-    params.append("limit", limit.toString());
-    params.append("country_code", countryCode);
-
-    if (filters.sort_by) params.append("sort_by", filters.sort_by);
-    // Sólo cuando es true: el backend ya tiene False por defecto y mandarlo
-    // siempre ensuciaría la clave de caché de react-query sin cambiar nada.
-    if (filters.include_watched) params.append("include_watched", "true");
-    if (filters.runtime_min) params.append("runtime_min", filters.runtime_min.toString());
-    if (filters.runtime_max) params.append("runtime_max", filters.runtime_max.toString());
-    if (filters.year_min) params.append("year_min", filters.year_min.toString());
-    if (filters.year_max) params.append("year_max", filters.year_max.toString());
-    if (filters.genres) params.append("genres", filters.genres);
-    if (filters.min_rating) params.append("min_rating", filters.min_rating.toString());
-    if (filters.streaming_providers) params.append("streaming_providers", filters.streaming_providers);
-
-    const response = await api.get("/api/recommendations/watchlist", { params });
-    return response.data;
+    const params: Record<string, string | number | boolean> = { page, limit, country_code: countryCode };
+    for (const [k, v] of Object.entries(filters)) {
+        if (v !== undefined && v !== null && v !== "" && v !== false) params[k] = v;
+    }
+    return getJson("/api/recommendations/watchlist", { params });
 };
 
 export const getWatchlistRandom = (countryCode: string = "ES"): Promise<FeedItem> =>
@@ -313,14 +294,12 @@ export interface RejectedMovie {
 export const getRejectedMovies = (): Promise<RejectedMovie[]> => getJson("/api/recommendations/movies/rejected");
 
 export const unrejectMovie = (tmdbId: number): Promise<{ status: string; tmdb_id: number; rejected: boolean }> =>
-    api.delete<{ status: string; tmdb_id: number; rejected: boolean }>(`/api/recommendations/movies/${tmdbId}/reject`).then((r) => r.data);
+    deleteJson(`/api/recommendations/movies/${tmdbId}/reject`);
 
 export const markWatched = (tmdbId: number): Promise<{ status: string; tmdb_id: number; watched: boolean }> =>
     postJson(`/api/recommendations/movies/${tmdbId}/watched`);
 
-export const rerollCluster = async (): Promise<void> => {
-    await api.post("/api/recommendations/feed/reroll-cluster");
-};
+export const rerollCluster = (): Promise<void> => postJson("/api/recommendations/feed/reroll-cluster");
 
 // ---- Why-this breakdown (ACID why surfaces: rail D1 / dossier D2 / /why D3) ----
 export interface WhyAnchor {
@@ -412,17 +391,12 @@ export interface SimilarMovie {
     title_es?: string;
 }
 
-export const getSimilarMovies = async (tmdbId: number, limit: number = 10): Promise<SimilarMovie[]> => {
-    // NOTE: the router is mounted under /api/recommendations (main.py:316) — the old
-    // `/api/similar/{id}` path 404'd silently, so the dossier row never rendered.
-    const response = await api.get(`/api/recommendations/similar/${tmdbId}?limit=${limit}`);
-    return response.data.recommendations || [];
-};
+export const getSimilarMovies = async (tmdbId: number, limit: number = 10): Promise<SimilarMovie[]> =>
+    (await getJson<{ recommendations?: SimilarMovie[] }>(`/api/recommendations/similar/${tmdbId}?limit=${limit}`)).recommendations || [];
 
 /** Add/remove a film on the user's watchlist (rating preserved server-side). */
-export const setWatchlist = async (tmdbId: number, on: boolean): Promise<void> => {
-    await api.post(`/api/movies/${tmdbId}/rate`, { is_watchlist: on });
-};
+export const setWatchlist = (tmdbId: number, on: boolean): Promise<void> =>
+    postJson(`/api/movies/${tmdbId}/rate`, { is_watchlist: on });
 
 // ---- Vector space (/space taste map) ----
 export interface SpacePoint {
@@ -477,9 +451,7 @@ export interface ProfileAggregates {
 export const getMyProfile = (): Promise<ProfileAggregates> => getJson("/api/users/me/profile");
 
 /** Un-rate a film (profile "recently rated" → ✕). */
-export const unrateFilm = async (tmdbId: number): Promise<void> => {
-    await api.delete(`/api/users/me/ratings/${tmdbId}`);
-};
+export const unrateFilm = (tmdbId: number): Promise<void> => deleteJson(`/api/users/me/ratings/${tmdbId}`);
 
 // ---- Stats (/stats) — distributions only; headline numbers live in ProfileAggregates ----
 /** A film as the stats lists reference it. */
@@ -550,12 +522,9 @@ export interface FilterSearchParams {
     watchlist?: boolean;
 }
 
-// F8 — rail EXECUTE_QUERY as a SECTIONED feed (POST /recommendations/feed/filtered).
-// Returns the full FeedResponse: year/runtime/genre/VBS apply as output filters over
-// the live ranking (order-preserving), providers filter at-source, and rows without
-// enough matches are dropped server-side.
-export const getFilteredFeed = async (params: FilterSearchParams): Promise<FeedResponse> => {
-    const response = await api.post("/api/recommendations/feed/filtered", {
+// Sectioned rail filter endpoint (providers at-source; year/runtime/genre/VBS output-filtered).
+export const getFilteredFeed = (params: FilterSearchParams): Promise<FeedResponse> =>
+    postJson("/api/recommendations/feed/filtered", {
         year_min: params.yearMin || null,
         year_max: params.yearMax || null,
         max_runtime: params.maxRuntime || null,
@@ -566,15 +535,8 @@ export const getFilteredFeed = async (params: FilterSearchParams): Promise<FeedR
         mood: params.mood || null,
         watchlist: params.watchlist || false,
     });
-    return response.data as FeedResponse;
-};
 
-
-// ---- Landing showcase (Fase 1) ----
-// Canned queries served straight from Redis by GET /api/search/showcase. The
-// endpoint never computes: an unknown slug is a 404 and a cold cache is a 503,
-// which is what keeps the landing's set of possible inputs closed. Filling it is
-// scripts/warm_showcase.py, run on deploy.
+// ---- Landing showcase (pure Redis cache reader; warmed by scripts/warm_showcase.py) ----
 export const SHOWCASE_SLUGS = ["grief", "heist70", "loneliness"] as const;
 export type ShowcaseSlug = (typeof SHOWCASE_SLUGS)[number];
 
@@ -626,19 +588,10 @@ export interface TrySearchResponse {
 }
 
 /** The public door: a sentence, no account. 5/minute per IP, 140 chars, no Tier-2. */
-export const searchTry = async (query: string): Promise<TrySearchResponse> => {
-    const response = await api.post("/api/search/try", {
-        query: query.slice(0, TRY_MAX_QUERY),
-        country_code: "ES",
-    });
-    return response.data;
-};
+export const searchTry = (query: string): Promise<TrySearchResponse> =>
+    postJson("/api/search/try", { query: query.slice(0, TRY_MAX_QUERY), country_code: "ES" });
 
-// ── ficha de director ────────────────────────────────────────────────────────
-//
-// La barra de búsqueda no tenía a dónde llevar: "kurosawa" devolvía el
-// documental *Kurosawa* (2000) junto a 8 de sus 30 películas, con un tope duro
-// de 12 filas y sin scroll. El desplegable estaba bien; faltaba el destino.
+// ---- Director profile (/director/[name]) ----
 export interface DirectorFilm {
     tmdb_id: number;
     title: string;

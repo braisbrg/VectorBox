@@ -1,68 +1,23 @@
 """
-Maintenance Orchestrator — runs all DB maintenance phases respecting API budgets.
+Maintenance Orchestrator — runs DB maintenance phases respecting OMDb/Groq budgets.
 
-Phases (run in the order given to --phases; the default puts 10 FIRST):
-   10. seed_new           — ingests new films from TMDB (`upcoming` + `recent`,
-                            ~15/day each). Runs FIRST so the rest of the run treats
-                            them as ordinary catalogue: 3 enriches, 6 scores, 9 adds
-                            them to the neighbour table. Last instead, they would be
-                            invisible to gated recommendations until tomorrow. The
-                            wide strategies (popular/classic/by_language) are NOT
-                            here on purpose — they return their cap every call and
-                            are expansion decisions, not maintenance.
-    1. refresh_metadata    — OMDb refetch + recalc vectorbox_score with new formula.
-                             Targets movies with NULL imdb_vote_count OR stale
-                             last_metadata_refresh. Hits OMDb budget.
-    2. embedding_audit     — populates embedding_quality_score for movies that
-                             don't have one. Local compute only (no external API).
-    3. embedding_repair    — re-enriches movies with low quality_score or
-                             has_enriched_embedding=False. Hits Groq daily limits.
-    4. backfill_descriptions — fills cinematic_description for already-enriched
-                             movies that don't have it. Hits Groq.
-    5. reset_profiles      — rebuilds user clusters. No external API.
-    6. recalc_vbs          — recomputes vectorbox_score for every movie using
-                             existing DB columns (no API). Catches the films
-                             Phase 1 didn't touch today, and propagates any
-                             VBS-formula change to the whole catalog in seconds.
-    7. vector_presence_check — diffs Postgres movies vs Qdrant point IDs and
-                             regenerates embeddings for the missing ones from
-                             stored `cinematic_description` (or overview+genres
-                             fallback). No external APIs. Replaces the legacy
-                             heal_vectors.py time-window script.
-    8. popular_refresh     — refreshes the "Popular on Letterboxd" Redis
-                             cache (curl_cffi scrape + slug cache). Letterboxd
-                             is the only source; a Cloudflare 403 is retried,
-                             and a run that still comes back empty leaves the
-                             previous cache in place. Replaces the legacy
-                             popular_scraper.py cron script.
-   12. integrity           — payload, vectores y URIs de Letterboxd contra su
-                             fuente (scripts/check_integrity.py), sin red.
-                             Repara payload y vectores; las URIs las informa.
-                             Va tras 3 y 4 y antes de 5: la 4 escribía
-                             descripciones sin re-embeber (E115).
-   13. mood_axes           — proyecta cada vector sobre los ejes de mood y estampa
-                             `mood_*` en Postgres y en el payload de Qdrant
-                             (scripts/compute_mood_axes.py), sin red. Va tras las
-                             que cambian vectores (3, 4, 12, 7): sin ella, cada
-                             película nueva nacía invisible a los cinco cuadrantes.
-   11. streaming_changes   — altas y bajas de catálogo de las plataformas
-                             (MovieOfTheNight, 1000 peticiones AL MES). 4 al día.
-    9. neighbor_table      — precomputes every film's nearest neighbours for
-                             group sync. No external API, ~16s for 20k films.
-                             MUST run after anything that changes the vectors
-                             (phases 3, 4, 7) — group sync falls back to the
-                             old centroid path while the table is stale/absent,
-                             which still answers but returns the hub films the
-                             fusion path exists to avoid.
-
-OMDb budget is tracked in the `api_budget` table (100k/day default — Patron tier).
-Groq budget is implicit: phases stop gracefully on DailyLimitExhausted.
+Phases (default order):
+  10. seed_new             — ingest recent/upcoming TMDB releases (~15/day each)
+   1. refresh_metadata     — OMDb refetch + VBS recalc (stale/unfetched, OMDb budget)
+   2. embedding_audit      — compute embedding_quality_score locally
+   3. embedding_repair     — re-enrich low-quality / unenriched films (Groq)
+   4. backfill_descriptions— fill cinematic_description on enriched films (Groq)
+  12. integrity            — repair Qdrant payload & missing/stale vectors locally
+  13. mood_axes            — project vectors onto mood axes (PG + Qdrant)
+   5. reset_profiles       — rebuild user K-Means clusters
+   6. recalc_vbs           — recompute VBS across all films from DB columns
+   7. vector_presence_check— backfill missing Qdrant vectors locally
+   8. popular_refresh      — refresh Letterboxd Popular Redis cache
+  11. streaming_changes    — sync provider catalog changes (capped monthly budget)
+   9. neighbor_table       — precompute nearest-neighbor table for group fusion
 
 Usage:
-    docker compose exec backend python scripts/maintenance_orchestrator.py
-    docker compose exec backend python scripts/maintenance_orchestrator.py --phases 1
-    docker compose exec backend python scripts/maintenance_orchestrator.py --omdb-budget 500
-    docker compose exec backend python scripts/maintenance_orchestrator.py --dry-run
+    docker compose exec backend python scripts/maintenance_orchestrator.py [--phases ...] [--omdb-budget 500] [--dry-run]
 """
 import argparse
 import asyncio
@@ -175,25 +130,11 @@ REFRESH_STALE_DAYS = 7   # OMDb Patron tier (100k/day) makes weekly sweeps cheap
 NO_OMDB_RETRY_DAYS = 30  # Aligns with OMDb negative-cache TTL.
 REFRESH_DAILY_DAYS = 1   # cadencia de lo que cambia a diario (upcoming + recién estrenadas)
 RECENT_RELEASE_DAYS = 90 # cuánto dura el estatus de «recién estrenada»
-# TMDB transport errors deliberately do NOT trip the circuit breaker (they were
-# causing false trips on HTTP/2 hiccups), so a total outage — container DNS
-# dying, for instance — looks like an endless stream of "transient" warnings and
-# the phase would grind through the whole queue failing every item. Same guard
-# enrich_vectors.py uses for an exhausted Groq chain.
 STOP_AFTER_CONSECUTIVE_FAILURES = 25
 
 
 async def phase_refresh_metadata(omdb_budget: int, dry_run: bool) -> dict:
-    """
-    Targets movies that either:
-      - have imdb_id and have never been refreshed, OR
-      - are healthy (imdb_vote_count populated) and stale > REFRESH_STALE_DAYS, OR
-      - have no IMDb vote_count AND were last retried > NO_OMDB_RETRY_DAYS ago
-        (OMDb genuinely doesn't cover ~5% of recent/obscure films; retrying
-        them daily was a no-op loop — the OMDb negative-cache TTL is 30d so
-        a monthly retry is the natural rhythm to catch new coverage).
-    Cap by remaining OMDb budget for today.
-    """
+    """Refresh stale/missing OMDb metadata and VBS, bounded by daily OMDb budget."""
     stats = {"queued": 0, "refreshed": 0, "skipped_budget": 0, "failed": 0, "omdb_used": 0}
 
     async with AsyncSessionLocal() as db:
@@ -215,37 +156,12 @@ async def phase_refresh_metadata(omdb_budget: int, dry_run: bool) -> dict:
             .where(Movie.imdb_id.isnot(None))
             .where(
                 or_(
-                    # Never been refreshed — first attempt, highest priority
                     Movie.last_metadata_refresh.is_(None),
-                    # Healthy films with vote_count: weekly cadence
-                    and_(
-                        Movie.imdb_vote_count.isnot(None),
-                        Movie.last_metadata_refresh < stale_cutoff,
-                    ),
-                    # OMDb coverage holes (NULL vote_count): retry monthly,
-                    # not daily, so we stop burning TMDB calls on films that
-                    # OMDb has no record of. The 30d cadence matches the
-                    # OMDb negative-cache TTL.
-                    and_(
-                        Movie.imdb_vote_count.is_(None),
-                        Movie.last_metadata_refresh < no_omdb_cutoff,
-                    ),
-                    # PRIORIDAD DIARIA para lo que cambia a diario. Hasta 2026-08-13 todo
-                    # compartía el TTL de 7 días: un clásico de 1954 y un estreno de la
-                    # semana que viene se refrescaban igual. Consecuencias medidas ese día:
-                    # 46 de las 170 `is_upcoming` tenían el flag PODRIDO (fecha de estreno
-                    # pasada y seguían marcadas), porque `mark_released_upcoming` sólo puede
-                    # limpiarlas cuando la película pasa por el refresco.
-                    #   - `is_upcoming`: la fecha se mueve sola y el flag hay que bajarlo
-                    #     el día del estreno, no una semana después.
-                    #   - recién estrenadas: votos, nota y disponibilidad en streaming
-                    #     cambian rápido justo después de salir; un clásico no cambia nunca.
-                    # Coste medido: 170 + 239 = 409 llamadas/día contra un presupuesto de
-                    # 100k/día de OMDb. Es ruido.
-                    and_(
-                        Movie.is_upcoming.is_(True),
-                        Movie.last_metadata_refresh < daily_cutoff,
-                    ),
+                    and_(Movie.imdb_vote_count.isnot(None), Movie.last_metadata_refresh < stale_cutoff),
+                    # OMDb holes: retry on 30d negative-cache cadence.
+                    and_(Movie.imdb_vote_count.is_(None), Movie.last_metadata_refresh < no_omdb_cutoff),
+                    # Daily cadence for upcoming & recent ES theatrical releases whose votes/flags move fast.
+                    and_(Movie.is_upcoming.is_(True), Movie.last_metadata_refresh < daily_cutoff),
                     and_(
                         Movie.release_date_es.isnot(None),
                         Movie.release_date_es >= recent_release_cutoff,
@@ -413,60 +329,25 @@ async def phase_embedding_audit(limit: int, dry_run: bool) -> dict:
 # ---------------------------------------------------------------------------
 
 def _build_groq_client():
-    """Mirror the construction logic used in MovieService / RSSService."""
-    try:
-        from openai import AsyncOpenAI
-    except ImportError:
-        return None
-    if os.getenv("GROQ_API_KEY"):
-        return AsyncOpenAI(
-            api_key=os.getenv("GROQ_API_KEY"),
-            base_url="https://api.groq.com/openai/v1",
-            max_retries=0,
-            timeout=40.0,  # REL-4: bound calls (SDK default 600s)
-        )
-    if os.getenv("GEMINI_API_KEY"):
-        return AsyncOpenAI(
-            api_key=os.getenv("GEMINI_API_KEY"),
-            base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-            timeout=40.0,  # REL-4
-        )
-    return None
+    """Return bounded AsyncOpenAI client (Groq preferred, Gemini fallback)."""
+    from services.llm_models import create_async_llm_client
+    return create_async_llm_client(timeout=40.0)
 
 
-# The standardised enrichment chain — single source of truth in
-# services/llm_models.ENRICH_CHAIN (qwen3.6-27b prose head → gpt-oss-120b →
-# gpt-oss-20b). Phase 3 uses it so a full 8-phase run stays consistent with the
-# bulk re-enrich (scripts/enrich_vectors.py --smart).
 from services.llm_models import ENRICH_CHAIN as REENRICH_CHAIN
 
 
 async def phase_embedding_repair(limit: int, dry_run: bool) -> dict:
     """Re-enrich movies flagged as low quality or never LLM-enriched."""
-    from services.cinematic_enricher import DailyLimitExhausted
+    from services.cinematic_enricher import DailyLimitExhausted, MIN_OVERVIEW_CHARS
 
     stats = {"queued": 0, "repaired": 0, "failed": 0, "stopped_early": False}
-
-    from services.cinematic_enricher import MIN_OVERVIEW_CHARS
 
     async with AsyncSessionLocal() as db:
         query = (
             select(Movie)
-            .where(
-                or_(
-                    Movie.has_enriched_embedding.is_(False),
-                    Movie.embedding_quality_score < 0.35,
-                )
-            )
-            # An overview under MIN_OVERVIEW_CHARS is refused by the enricher's
-            # anti-hallucination guard BEFORE any API call, so such a film can
-            # only ever count as `failed` — and, never being fixed, it comes
-            # back every single run. Measured 2026-08-18: 26 of the 31 candidates
-            # (84%) were these — "Untitled Saw Film", "Trolls 4", WWE preshows,
-            # TMDB stubs with a 0-char overview. Excluding them here is the same
-            # lesson enrich_vectors.py learned: an impossible candidate left in
-            # the query lies forever, and inflates the failure count that other
-            # guards read.
+            .where(or_(Movie.has_enriched_embedding.is_(False), Movie.embedding_quality_score < 0.35))
+            # Skip stubs below MIN_OVERVIEW_CHARS (refused by enricher before any API call).
             .where(func.length(func.trim(func.coalesce(Movie.overview, ""))) >= MIN_OVERVIEW_CHARS)
             .order_by(Movie.popularity.desc().nullslast())
             .limit(limit)
@@ -610,18 +491,7 @@ async def phase_backfill_descriptions(limit: int, dry_run: bool) -> dict:
 # ---------------------------------------------------------------------------
 
 async def phase_reset_profiles(dry_run: bool) -> dict:
-    """Re-cluster every user that has at least one rating.
-
-    Criterion change (2026-05-15): previously filtered by `onboarding_completed=True`,
-    which excluded all real users — the flag is only flipped by the carousel
-    `/rate` endpoint at ≥15 ratings, never by the ZIP/RSS import paths even
-    though those users have thousands of ratings (B-20). Now matches
-    `scripts/reset_profiles.py`: anyone with a rating gets re-clustered.
-
-    Order change: the DELETE on `user_clusters` now happens only AFTER we've
-    confirmed there are users to rebuild — previously, an empty filter result
-    left the DB clusterless and never rebuilt (B-19).
-    """
+    """Re-cluster every user with at least one rating and purge orphan clusters."""
     stats = {"clusters_rebuilt": 0, "users_found": 0}
     if dry_run:
         logger.info("[Phase 5] DRY-RUN — would re-cluster every user with at least one rating")
@@ -636,35 +506,18 @@ async def phase_reset_profiles(dry_run: bool) -> dict:
     clustering = ClusteringService(qdrant=qdrant)
 
     async with AsyncSessionLocal() as db:
-        # Same selector as scripts/reset_profiles.py — any user with a rating.
-        # Onboarding flag is not gating maintenance; we re-cluster real users
-        # regardless of how their ratings got in (carousel / ZIP / RSS).
         user_ids = (await db.execute(
-            select(User.id)
-            .join(UserRating, User.id == UserRating.user_id)
-            .distinct()
+            select(User.id).join(UserRating, User.id == UserRating.user_id).distinct()
         )).scalars().all()
         stats["users_found"] = len(user_ids)
         logger.info(f"[Phase 5] Found {len(user_ids)} users to re-cluster")
 
         if not user_ids:
-            # No-op — do NOT wipe existing clusters when we have nothing to
-            # rebuild (pre-fix Phase 5 would have left the DB clusterless).
             logger.info("[Phase 5] No users to re-cluster, skipping cluster wipe.")
             return stats
 
-        # Only ORPHANS — users who hold clusters but no longer have a single
-        # rating. Everyone in `user_ids` is left alone because
-        # `create_user_clusters` already deletes that user's rows itself, in the
-        # SAME transaction as the insert (clustering_service.py:500 / commit at
-        # :618), so a per-user failure rolls back and the old clusters survive.
-        # Wiping the whole table up front and committing did the opposite: an
-        # interrupted run — a crash, a Ctrl-C, one raising user — left everyone
-        # not yet rebuilt with no clusters at all until the next night. Measured
-        # 2026-08-19: the global wipe cleaned 0 rows the per-user delete wouldn't.
-        wiped = (await db.execute(
-            delete(UserCluster).where(UserCluster.user_id.notin_(user_ids))
-        )).rowcount
+        # Only delete orphans here; create_user_clusters replaces each user's rows transactionally.
+        wiped = (await db.execute(delete(UserCluster).where(UserCluster.user_id.notin_(user_ids)))).rowcount
         await db.commit()
         if wiped:
             logger.info(f"[Phase 5] removed {wiped} orphan cluster rows (users with no ratings left)")
@@ -743,17 +596,7 @@ async def phase_recalc_vbs(dry_run: bool) -> dict:
 
         await db.commit()
 
-    # The Q-slider and the filtered feed read `vectorbox_score` from the QDRANT
-    # PAYLOAD, not from Postgres, so writing PG alone leaves the two disagreeing
-    # — the rule CLAUDE.md states as "never recalc PG without it". Measured
-    # 2026-08-18 before this existed: 66 points drifted, max delta 33.0, and two
-    # films sat on opposite sides of MIN_QUALITY_SCORE=55 (tmdb 1339175: PG 57.9
-    # passes, Qdrant 49.1 fails), plus 2 points with no vectorbox_score at all.
-    #
-    # This DIFFS against the payload instead of pushing only what changed this
-    # run, on purpose: pushing the delta would stop new drift but never repair
-    # the drift already there — a guard is not a repair. So a normal night is one
-    # scroll and a handful of writes, and any past divergence heals itself.
+    # Diff against Qdrant payload so any historical PG<->Qdrant drift heals automatically.
     qdrant = QdrantService()
     qd_scores: dict[int, Optional[float]] = {}
     next_offset = None
@@ -907,25 +750,13 @@ async def phase_vector_presence(dry_run: bool) -> dict:
 # ---------------------------------------------------------------------------
 
 async def phase_popular_refresh(dry_run: bool) -> dict:
-    """Refresh the 'Popular on Letterboxd' Redis cache.
-
-    Uses `ScraperService.scrape_popular_this_week_resolved()` — curl_cffi
-    Chrome impersonation + the 30d slug→tmdb_id Redis cache. Trakt was the
-    fallback until 2026-08-18; its API has answered 403 to every key since
-    2026-08-06, so it contributed nothing but a misleading `source=trakt`.
-    Writes a JSON array to `cache:{FEED_CACHE_VERSION}:popular_letterboxd:ids`
-    with 7d TTL — `TrendingService.get_popular_movie_ids` reads it.
-
-    No DB writes, no OMDb/Groq quota. Safe to run daily.
-    """
+    """Refresh the 'Popular on Letterboxd' Redis cache (7d TTL survives occasional Cloudflare blocks)."""
     import json as _json
-    import os
-    import redis.asyncio as aioredis
+    from services.cache_service import close_shared_redis, get_shared_redis
     from services.scraper_service import ScraperService
     from services.trending_service import POPULAR_IDS_KEY
 
     stats = {"slugs_resolved": 0, "with_rating": 0, "cached": False}
-
     scraper = ScraperService()
     try:
         if dry_run:
@@ -935,49 +766,26 @@ async def phase_popular_refresh(dry_run: bool) -> dict:
         items = await scraper.scrape_popular_this_week_resolved()
         stats["slugs_resolved"] = len(items)
         stats["with_rating"] = sum(1 for it in items if it.get("letterboxd_rating") is not None)
-
         if not items:
             logger.warning("[Phase 8] Letterboxd produced 0 items — leaving Redis cache untouched")
             return stats
 
-        redis_url = os.getenv("REDIS_URL", "redis://redis:6379")
-        r = aioredis.from_url(redis_url, decode_responses=True)
+        r = get_shared_redis()
         try:
-            # Schema: [{"tmdb_id": int, "letterboxd_rating": float|None}, ...]
-            # TrendingService normalizes back to List[int] for legacy callers
-            # AND exposes the full items via get_popular_movie_items().
-            # 7d, not 24h: the phase runs daily and Letterboxd 403s some runs
-            # (Cloudflare, measured 2026-08-18). With a 24h TTL one blocked run
-            # empties the section; with 7d it takes a week of them. "Popular
-            # this week" is a weekly list, so stale-by-a-day costs nothing.
             await r.set(POPULAR_IDS_KEY, _json.dumps(items), ex=7 * 24 * 60 * 60)
             stats["cached"] = True
-            logger.info(
-                f"[Phase 8] cached {len(items)} items at {POPULAR_IDS_KEY} "
-                f"(with_rating={stats['with_rating']}, TTL 7d)"
-            )
+            logger.info(f"[Phase 8] cached {len(items)} items at {POPULAR_IDS_KEY} (with_rating={stats['with_rating']}, TTL 7d)")
         finally:
-            await r.close()
+            await close_shared_redis(r)
     finally:
         await scraper.close()
-
     return stats
 
 
-# ---------------------------------------------------------------------------
-# Phase 9 — neighbor_table (no external API)
-# ---------------------------------------------------------------------------
-
 async def phase_neighbor_table(dry_run: bool) -> dict:
-    """Rebuild the precomputed nearest-neighbour table group sync reads.
-
-    Runs LAST on purpose: phases 3, 4 and 7 change vectors, and neighbours
-    computed before them would describe a catalogue that no longer exists.
-    Staleness degrades quietly rather than breaking — `_fused_group_recommendations`
-    falls back to the centroid path — so this phase failing is not fatal, but it
-    does mean groups go back to seeing the same hub films as each other.
-    """
+    """Rebuild the precomputed nearest-neighbour table read by group sync."""
     import json as _json
+    from services.cache_service import close_shared_redis, get_shared_redis
 
     stats = {"films": 0, "skipped_dry_run": False}
     if dry_run:
@@ -988,20 +796,17 @@ async def phase_neighbor_table(dry_run: bool) -> dict:
     from scripts.build_neighbor_table import main as build_neighbor_table
     rc = await build_neighbor_table()
     if rc != 0:
-        logger.error("[Phase 9] neighbour table build failed (rc=%s) — group sync will "
-                     "fall back to the centroid path", rc)
+        logger.error("[Phase 9] neighbour table build failed (rc=%s) — group sync will fall back to centroid", rc)
         stats["error"] = rc
         return stats
 
-    import os as _os
-    import redis.asyncio as aioredis
-    r = aioredis.from_url(_os.getenv("REDIS_URL", "redis://redis:6379"), decode_responses=True)
+    r = get_shared_redis()
     try:
         meta = await r.get("knn:v1:meta")
         if meta:
             stats.update(_json.loads(meta))
     finally:
-        await r.close()
+        await close_shared_redis(r)
     logger.info(f"[Phase 9] neighbour table rebuilt: {stats}")
     return stats
 
@@ -1079,16 +884,7 @@ async def phase_streaming_changes(dry_run: bool) -> dict:
         return stats
 
     try:
-        # UNA petición POR SERVICIO, no una común para todos. Medido el 2026-08-19: con
-        # el montón común, las 50 bajas que caben por pasada se las llevaban los tres
-        # servicios con más rotación (Netflix 9, SkyShowtime 9, HBO Max 8) y **Prime y
-        # Disney+ salían a CERO**, pese a tener 1.992 y 1.101 películas nuestras. El
-        # síntoma para el usuario era una fila "Se va pronto" que aparecía o no según qué
-        # servicios tuviera marcados, sin regla visible.
-        #
-        # Coste: 11 servicios × 2 tipos = 22 peticiones/día ≈ 660/mes de las 1000. Cabe,
-        # pero ya no sobra tanto, así que `STREAMING_PAGES_PER_TYPE` baja a 1: una página
-        # (25 cambios) POR SERVICIO es más de lo que antes se repartían entre todos.
+        # Query per service so high-churn providers don't starve lower-churn catalogs (1000 req/month cap).
         for pais in STREAMING_COUNTRIES:
             stats["paises"] += 1
             for tipo in ("new", "expiring"):

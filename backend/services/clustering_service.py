@@ -44,31 +44,12 @@ async def _enrich_movie_background(tmdb_id: int):
 RECENT_ANCHORS = 2
 RECENT_ANCHOR_DAYS = 90
 
-# The two jobs are split: the reserved slots above carry freshness, so the remaining
-# five carry the taste core and want a LONG half-life. Measured by time-travelling
-# the real profiles of users 210/212 (anchor set at D vs D+30, 12 windows), the
-# 30-day turnover of those five slots and their mean age:
-#   180d → 32% / 30d   365d → 24% / 70d   540d → 20% / 70d   1095d → 14% / 220d
-# At 540d the core is already 4/5 films from the last two months — In the Mood for
-# Love and Past Lives fall out of a profile they define. 1095d keeps them and still
-# follows a taste that shifts over years.
+# Long half-life preserves the all-time taste core across the 5 non-fresh slots.
 ANCHOR_HALF_LIFE_DAYS = 1095.0
 
 
 def select_anchors(scored, recent, n_anchors: int):
-    """Anchor set for Signal A: best-of-all-time, minus RECENT_ANCHORS slots given
-    to the newest anchor-eligible watches.
-
-    Without the reserved slots the anchor set is FROZEN: `base` tops out at 1.5
-    (5★ + liked) while a fresh 4.5★ scores 0.8, and the decay term reads
-    `created_at` — the IMPORT date for bulk-synced history, identical for hundreds
-    of rows. Measured on user 212 (939 ratings): five new watches moved nothing.
-    The ≥4.0-or-liked filter upstream is the quality gate; here recency orders.
-    ponytail: newest-first, not best-of-window — responsiveness is the point.
-
-    `scored` is [(score, Movie)] sorted desc, `recent` is [(watched_date, Movie)]
-    within the window. Empty `recent` → pure all-time ranking, as before.
-    """
+    """Best-of-all-time anchors, reserving up to RECENT_ANCHORS slots for newest watches."""
     fresh = [m for _, m in sorted(recent, key=lambda x: -x[0].timestamp())[:RECENT_ANCHORS]]
     fresh_ids = {m.tmdb_id for m in fresh}
     top = [m for _, m in scored if m.tmdb_id not in fresh_ids][: n_anchors - len(fresh)]
@@ -284,14 +265,7 @@ class ClusteringService:
             _strip_think, _get_model_chain, _REASONING_EFFORT,
             _parse_retry_after, _is_daily_limit,
         )
-        # Cascade across ENRICH_CHAIN (qwen3.6-27b → gpt-oss-120b → gpt-oss-20b) —
-        # each model has a SEPARATE TPM bucket, so a 429 on one tries the next
-        # instead of degrading. Labels are tiny (~500 tok) but the buckets are
-        # small (qwen3.6-27b ~8K TPM), so re-clustering many users back-to-back
-        # used to 429 and drop straight to a genre label. If the WHOLE chain is
-        # per-minute rate-limited, wait the suggested time ONCE and retry rather
-        # than degrade — genres is the true last resort (chain fully exhausted /
-        # daily limit). _strip_think guards <think> leaks.
+        # Cascade ENRICH_CHAIN (separate TPM buckets); wait once on full 429 before genre fallback.
         messages = [
             {
                 "role": "system",
@@ -572,26 +546,7 @@ class ClusteringService:
         page: int = 1,
         background_tasks = None
     ) -> List[Dict]:
-        """Multi-anchor consensus (G2 strategy) — Signal A backbone.
-
-        Picks top-N anchor films from the user's loved films, runs per-anchor
-        Qdrant similarity search, and merges results with Reciprocal Rank Fusion.
-        Films that are a neighbour of ≥2 anchors are RANKED FIRST — `CONSENSUS_MIN`
-        sorts, it does not filter: single-anchor films follow, none are dropped.
-        Measured 2026-08-06 at PER_ANCHOR_LIMIT=20: 19 of the 21 anchor pairs share
-        no film at all, so that consensus head is only 3-5 films and the list is in
-        practice a round-robin of the 7 neighbourhoods. Turning this into a real
-        filter would leave 3-5 candidates.
-
-        Rationale: for users with diverse tastes, a single geometric mean of
-        all rated vectors lands in a "nowhereland" of vector space. Multi-anchor
-        consensus surfaces films that sit at the intersection of multiple tastes
-        — empirically +9-10 VBS vs global-centroid baseline on both coherent
-        (user 212) and diverse (user 210) profiles. See scripts/experiment_signal_a.py.
-
-        Falls back to single-anchor RRF order (by neighbour proximity) if too few
-        consensus picks; falls back to global centroid if no anchors have vectors.
-        """
+        """Multi-anchor RRF (Signal A): consensus films (>=2 anchors) sort first; falls back to global centroid."""
         offset = (page - 1) * limit
         search_filters = filters or {}
 

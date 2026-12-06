@@ -4,16 +4,34 @@ from fastapi import HTTPException
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from models.database import Movie, UserRating
+from models.database import Movie, User, UserRating
 from models.schemas import FeedItem
 
 
-async def get_movie_by_tmdb_or_404(db: AsyncSession, tmdb_id: int) -> Movie:
+async def get_movie_by_tmdb_or_404(db: AsyncSession, tmdb_id: int, detail: str = "Movie not found") -> Movie:
     """Fetch a Movie by TMDB ID or raise HTTP 404."""
     movie = (await db.execute(select(Movie).where(Movie.tmdb_id == tmdb_id))).scalar_one_or_none()
     if not movie:
-        raise HTTPException(status_code=404, detail="Movie not found")
+        raise HTTPException(status_code=404, detail=detail)
     return movie
+
+
+async def get_user_or_404(db: AsyncSession, user_id: int) -> User:
+    """Fetch a User by ID or raise HTTP 404."""
+    user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    return user
+
+
+async def get_rated_tmdb_ids(db: AsyncSession, user_id: int) -> Set[int]:
+    """TMDB ID set of all films present in `user_id`'s UserRating rows."""
+    rows = await db.execute(
+        select(Movie.tmdb_id)
+        .join(UserRating, UserRating.movie_id == Movie.id)
+        .where(UserRating.user_id == user_id)
+    )
+    return set(rows.scalars().all())
 
 
 async def get_excluded_movie_ids(db: AsyncSession, user_id: int) -> Set[int]:

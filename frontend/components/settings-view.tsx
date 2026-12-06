@@ -288,7 +288,6 @@ export function SettingsView() {
                                                     queryClient.invalidateQueries({ queryKey: ["feed"] });
                                                 }}
                                                 registeredUsers={[currentUser]}
-                                                onUserCreated={() => {}}
                                                 activeSessionUserId={currentUser.id}
                                             />
                                         </div>

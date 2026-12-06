@@ -108,10 +108,7 @@ async def rellenar_claves_ausentes(qd: QdrantService, dry_run: bool, limit: int 
                 ausentes[k] += 1
                 if v is None:
                     sin_reparacion[k] += 1
-        # Sin los `None`: para Qdrant una clave ausente y una clave a null filtran
-        # igual, así que escribirlos no arregla nada y multiplica el trabajo — el
-        # primer ensayo daba 6.193 puntos "incompletos" de los que 5.878 lo eran
-        # sólo por un `mpaa_rating` que en Postgres tampoco existe.
+        # Skip None keys: Qdrant filters treat missing and null equivalently.
         hueco = {k: v for k, v in completo.items() if k not in tiene and v is not None}
         if not hueco:
             continue
@@ -119,11 +116,6 @@ async def rellenar_claves_ausentes(qd: QdrantService, dry_run: bool, limit: int 
             faltantes[k] += 1
         escritos += 1
         if not dry_run:
-            # `wait=True` y no `False`: medido el 2026-09-01, una pasada con
-            # fire-and-forget dejó **155 de 821** puntos sin escribir y aun así
-            # imprimió «Rellenados 821». Un reparador que no confirma sus
-            # escrituras miente en la dirección peor — la de dar por arreglado.
-            # La segunda pasada los cogió, pero nadie iba a mirar dos veces.
             await qd.client.set_payload(
                 collection_name=qd.COLLECTION_NAME, payload=hueco,
                 points=[m.tmdb_id], wait=True,
@@ -136,8 +128,6 @@ async def rellenar_claves_ausentes(qd: QdrantService, dry_run: bool, limit: int 
     for k, n in faltantes.most_common():
         print(f"   {k:24s} faltaba en {n:>5}")
 
-    # Las dos cifras SIEMPRE, incluso cuando la primera es 0: leer sólo aquélla
-    # es exactamente el fallo que este bloque existe para no repetir.
     print(f"\n{puntos_con_ausencias} puntos de {len(puntos)} con ALGUNA clave "
           f"ausente (reparable o no)")
     for k, n in ausentes.most_common():
@@ -190,23 +180,12 @@ async def main() -> int:
         chunk = movies[i:i + BATCH]
         for m in chunk:
             p = payload_for(m)
-            if p["countries"]:
-                stats["countries"] += 1
-            if p["spoken_languages"]:
-                stats["spoken_languages"] += 1
-            if p["mpaa_rating"]:
-                stats["mpaa_rating"] += 1
-            if p["oscar_wins"]:
-                stats["oscar_wins"] += 1
+            for k in stats:
+                if p[k]:
+                    stats[k] += 1
             if not args.dry_run:
-                # One call per point: set_payload takes a single payload dict, and
-                # these values differ per film. 20k small calls against a local
-                # Qdrant is a couple of minutes, and this runs once.
                 await qd.client.set_payload(
-                    collection_name=qd.COLLECTION_NAME,
-                    payload=p,
-                    points=[m.tmdb_id],
-                    wait=False,
+                    collection_name=qd.COLLECTION_NAME, payload=p, points=[m.tmdb_id], wait=False
                 )
             written += 1
         print(f"  {min(i + BATCH, len(movies)):>6}/{len(movies)}")

@@ -177,71 +177,25 @@ class DatabaseSeeder:
         result = await db.execute(select(Movie.tmdb_id))
         return set(result.scalars().all())
 
-    async def fetch_top_movies(self, existing_ids: set) -> List[Dict]:
-        """
-        Fetch top rated movies from TMDB until we find enough NEW movies to meet the limit.
-        """
-        candidates = []
-        page = 1
-        max_pages = 500 # Safety limit
-        new_found = 0
-        
-        pbar = tqdm(total=self.limit, desc="Finding NEW movies")
-        
-        while new_found < self.limit and page <= max_pages:
-            try:
-                # Fetch a page of top rated movies
-                results = await self.tmdb.discover_movies(
-                    sort_by="vote_count.desc", # Popular/Well-known first
-                    vote_count_min=50,
-                    page=page
-                )
-                
-                if not results:
-                    break
-                    
-                for movie in results:
-                    if movie["id"] not in existing_ids:
-                        candidates.append(movie)
-                        existing_ids.add(movie["id"]) # Prevent duplicates in same run
-                        new_found += 1
-                        pbar.update(1)
-                        
-                        if new_found >= self.limit:
-                            break
-                
-                page += 1
-                
-            except Exception as e:
-                logger.error(f"Error fetching page {page}: {e}")
-                break
-                
-        pbar.close()
-        return candidates
-
-    # Old process_movie method removed in favor of prepare_movie_batch_item
-
-    async def _discover_loop(
+    async def _paginate_candidates(
         self,
+        fetch_page,
         existing_ids: set,
-        discover_kwargs: Dict,
         desc: str,
         max_pages: int = 500,
+        item_filter=None,
     ) -> List[Dict]:
-        """
-        Generic discover-paginate loop. Pages through TMDB /discover with the given kwargs
-        until `self.limit` new (non-duplicate) movies are found or max_pages is reached.
-        """
-        candidates = []
+        """Paginate TMDB responses until `self.limit` unseen candidates are collected."""
+        candidates: List[Dict] = []
         page = 1
         pbar = tqdm(total=self.limit, desc=desc)
         while len(candidates) < self.limit and page <= max_pages:
             try:
-                results = await self.tmdb.discover_movies(page=page, **discover_kwargs)
+                results = await fetch_page(page)
                 if not results:
                     break
                 for movie in results:
-                    if movie["id"] not in existing_ids:
+                    if movie["id"] not in existing_ids and (item_filter is None or item_filter(movie)):
                         candidates.append(movie)
                         existing_ids.add(movie["id"])
                         pbar.update(1)
@@ -253,6 +207,31 @@ class DatabaseSeeder:
                 break
         pbar.close()
         return candidates
+
+    async def _discover_loop(
+        self,
+        existing_ids: set,
+        discover_kwargs: Dict,
+        desc: str,
+        max_pages: int = 500,
+        item_filter=None,
+    ) -> List[Dict]:
+        """Paginate TMDB /discover with fixed kwargs."""
+        return await self._paginate_candidates(
+            lambda p: self.tmdb.discover_movies(page=p, **discover_kwargs),
+            existing_ids,
+            desc,
+            max_pages=max_pages,
+            item_filter=item_filter,
+        )
+
+    async def fetch_top_movies(self, existing_ids: set) -> List[Dict]:
+        """Fetch popular/well-known movies from TMDB until `self.limit` new films are found."""
+        return await self._discover_loop(
+            existing_ids,
+            {"sort_by": "vote_count.desc", "vote_count_min": 50},
+            "Finding NEW movies",
+        )
 
     async def fetch_top_rated_movies(self, existing_ids: set) -> List[Dict]:
         """Critics' favorites: vote_average.desc with a high vote_count floor.
@@ -295,25 +274,12 @@ class DatabaseSeeder:
         )
 
     async def fetch_trending_movies(self, existing_ids: set) -> List[Dict]:
-        """What's hot this week. Uses /trending/movie/week (capped ~60-1000 by TMDB)."""
-        candidates = []
-        page = 1
-        pbar = tqdm(total=self.limit, desc="Finding NEW trending movies")
-        while len(candidates) < self.limit and page <= 50:
-            data = await self.tmdb._make_request(f"/trending/movie/week", {"page": page})
-            results = (data or {}).get("results", [])
-            if not results:
-                break
-            for movie in results:
-                if movie["id"] not in existing_ids:
-                    candidates.append(movie)
-                    existing_ids.add(movie["id"])
-                    pbar.update(1)
-                    if len(candidates) >= self.limit:
-                        break
-            page += 1
-        pbar.close()
-        return candidates
+        """What's hot this week via /trending/movie/week."""
+        async def _page(p: int):
+            data = await self.tmdb._make_request("/trending/movie/week", {"page": p})
+            return (data or {}).get("results", [])
+
+        return await self._paginate_candidates(_page, existing_ids, "Finding NEW trending movies", max_pages=50)
 
     async def fetch_by_company_movies(self, existing_ids: set) -> List[Dict]:
         """All movies from a TMDB production company. Sorted by vote_count.desc
@@ -494,95 +460,45 @@ class DatabaseSeeder:
         return candidates
 
     async def fetch_upcoming_movies(self, existing_ids: set) -> list:
-        """Fetch upcoming movies releasing in next 6 months."""
+        """Fetch upcoming movies releasing in the next 6 months."""
         from datetime import date, timedelta
         today = date.today().isoformat()
         future = (date.today() + timedelta(days=180)).isoformat()
-
-        candidates = []
-        page = 1
-
-        pbar = tqdm(total=self.limit, desc="Finding NEW upcoming movies")
-        while len(candidates) < self.limit and page <= 50:
-            try:
-                results = await self.tmdb.discover_movies(
-                    sort_by="popularity.desc",
-                    primary_release_date_gte=today,
-                    primary_release_date_lte=future,
-                    vote_count_min=None,  # upcoming films have 0 votes — no filter
-                    page=page,
-                )
-                for movie in (results or []):
-                    if movie["id"] not in existing_ids:
-                        if movie.get("popularity", 0) >= 5.0:
-                            candidates.append(movie)
-                            existing_ids.add(movie["id"])
-                            pbar.update(1)
-                            if len(candidates) >= self.limit:
-                                break
-                page += 1
-            except Exception as e:
-                logger.error(f"Error fetching upcoming page {page}: {e}")
-                break
-        pbar.close()
-        return candidates[:self.limit]
+        return (
+            await self._discover_loop(
+                existing_ids,
+                {
+                    "sort_by": "popularity.desc",
+                    "primary_release_date_gte": today,
+                    "primary_release_date_lte": future,
+                    "vote_count_min": None,
+                },
+                "Finding NEW upcoming movies",
+                max_pages=50,
+                item_filter=lambda m: m.get("popularity", 0) >= 5.0,
+            )
+        )[:self.limit]
 
     async def fetch_recent_movies(self, existing_ids: set) -> list:
-        """Estrenos de los últimos 90 días, por DOS caminos que no se solapan.
-
-        1. Mundial por `primary_release_date` — lo de siempre, con suelo de 20 votos.
-        2. **Estrenos en cine en `RECENT_REGION`** (`region` + `with_release_type=3` +
-           `release_date.*`), sin suelo de votos.
-
-        El segundo existe porque el primero es CIEGO a las películas extranjeras que
-        llegan tarde: `primary_release_date` es la fecha MUNDIAL, así que cuando una
-        película se estrena en cines españoles su fecha primaria puede tener 8-16 meses
-        y cae fuera de la ventana. Medido 2026-08-11 — de 18 títulos en cartelera ES que
-        faltaban en catálogo:
-
-            Jumbo     primaria 2025-03-31 → cines ES 2026-07-24
-            Kangaroo  primaria 2025-08-21 → cines ES 2026-08-12
-            Omaha     primaria 2025-11-22 → cines ES 2026-07-17
-
-        El camino 1 devolvía **0 nuevas** y el 2 devuelve **15** sobre la misma ventana
-        (La ventana abierta, Tres de más, Wham! 10 Days in...). Y sin suelo de votos a
-        propósito: un estreno de esta semana no ha tenido tiempo de acumular 20, que es
-        justo lo que tumbaba a 14 de esas 18. El filtro de calidad aquí es haber llegado
-        a una sala, no el recuento de votos.
-        """
+        """Releases from the last 90 days (global with 20-vote floor + local ES theatrical with no floor)."""
         from datetime import date, timedelta
         today = date.today().isoformat()
         past_90 = (date.today() - timedelta(days=90)).isoformat()
-
-        pasadas = [
+        passes = [
             dict(sort_by="primary_release_date.desc", primary_release_date_gte=past_90,
                  primary_release_date_lte=today, vote_count_min=20),
             dict(sort_by="primary_release_date.desc", region=RECENT_REGION,
                  with_release_type="3", release_date_gte=past_90,
                  release_date_lte=today, vote_count_min=0),
         ]
-
-        candidates = []
-        pbar = tqdm(total=self.limit, desc="Finding NEW recent movies")
-        for kwargs in pasadas:
-            page = 1
-            while len(candidates) < self.limit and page <= 50:
-                try:
-                    results = await self.tmdb.discover_movies(page=page, **kwargs)
-                    if not results:
-                        break
-                    for movie in results:
-                        if movie["id"] not in existing_ids:
-                            candidates.append(movie)
-                            existing_ids.add(movie["id"])
-                            pbar.update(1)
-                            if len(candidates) >= self.limit:
-                                break
-                    page += 1
-                except Exception as e:
-                    logger.error(f"Error fetching recent page {page}: {e}")
-                    break
-        pbar.close()
+        candidates: list = []
+        for kwargs in passes:
+            if len(candidates) >= self.limit:
+                break
+            batch = await self._discover_loop(
+                existing_ids, kwargs, "Finding NEW recent movies", max_pages=50,
+            )
+            candidates.extend(batch[: self.limit - len(candidates)])
         return candidates[:self.limit]
 
     async def fetch_for_current_strategy(self, existing_ids: set) -> List[Dict]:

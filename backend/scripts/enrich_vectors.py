@@ -167,12 +167,7 @@ async def enrich_vectors(missing_only: bool = True, limit: int = None):
     logger.info(f"Enrichment Complete. Updated {success_count} movies.")
 
 
-# El qwen se DERIVA de ENRICH_CHAIN: era la segunda fuente de verdad del ID y
-# CLAUDE.md afirmaba que `llm_models.py` es "el único fichero a tocar cuando un
-# modelo muere", cosa que no era cierta mientras este diccionario lo repitiera.
-# Los dos oss no se derivan porque su alias corto no sale del ID y llevan un año
-# sin cambiar; el que churnea es el qwen (3-32b → 3.6-27b → 3.8-27b en un año).
-from services.llm_models import ENRICH_CHAIN
+from services.llm_models import ENRICH_CHAIN, create_async_llm_client
 
 _QWEN = next(m for m in ENRICH_CHAIN if m.startswith("qwen/"))
 MODEL_ALIASES = {
@@ -182,10 +177,41 @@ MODEL_ALIASES = {
     _QWEN.split("/")[-1]:  _QWEN,
 }
 
-# When a restricted chain returns the legacy fallback (model_used=None) this
-# many times in a row, the day's quota for every model in the chain is almost
-# certainly exhausted — stop gracefully instead of churning thousands of films.
 STOP_AFTER_CONSECUTIVE_FALLBACKS = 8
+
+
+async def _apply_enriched_embedding(
+    movie: Movie,
+    description: str,
+    model_used: str,
+    embedding_service: EmbeddingService,
+    qdrant: QdrantService,
+    embed_lock: Optional[asyncio.Lock] = None,
+) -> None:
+    """Embed `description`, upsert vector to Qdrant, and update Movie enrichment columns."""
+    embed_args = {
+        "title": movie.title,
+        "overview": movie.overview,
+        "genres": movie.genres,
+        "keywords": movie.keywords or [],
+    }
+    if embed_lock is not None:
+        loop = asyncio.get_running_loop()
+        async with embed_lock:
+            vector = await loop.run_in_executor(
+                None, lambda: embedding_service.generate_embedding(embed_args, text_override=description)
+            )
+    else:
+        vector = embedding_service.generate_embedding(embed_args, text_override=description)
+    await qdrant.upsert_movie_vector(
+        movie_id=movie.tmdb_id,
+        vector=vector.tolist(),
+        metadata=qdrant_payload(movie, enriched=True),
+    )
+    movie.has_enriched_embedding = True
+    movie.enriched_by_model = model_used
+    movie.cinematic_description = description
+    movie.embedding_quality_score = None
 
 
 async def enrich_embeddings_via_groq(
@@ -210,41 +236,16 @@ async def enrich_embeddings_via_groq(
         MIN_OVERVIEW_CHARS,
     )
 
-    gemini_key = os.environ.get("GEMINI_API_KEY")
-    groq_key = os.environ.get("GROQ_API_KEY")
-
-    if groq_key:
-        logger.info("Starting LLM-Enriched Embedding Generation via Groq...")
-        # max_retries=0: our fallback chain handles retries, not the SDK
-        groq_client = AsyncOpenAI(
-            api_key=groq_key,
-            base_url="https://api.groq.com/openai/v1",
-            max_retries=0,
-            timeout=40.0,  # REL-4: bound calls (SDK default 600s) so a hung
-                           # request can't stall an unattended bulk run
-        )
-        # Groq's free tier binds on TOKENS, not requests. Measured live 2026-08-06 from
-        # the response headers: x-ratelimit-limit-tokens=8000 per minute, and one
-        # enrichment costs ~510 (388 prompt + 122 completion) → a ceiling of ~15 films/min.
-        # The old pacing was written against "~30 RPM" and runs 2-3x over the TOKEN budget.
-        # NOT observed failing — the enricher waits out per-minute 429s correctly, so the
-        # old value churned retries rather than losing films. This just stops relying on
-        # error handling for the normal path. 10 films + 30s ≈ 13/min; if a big backfill
-        # ever needs more throughput, the chain's three models have SEPARATE buckets.
-        batch_size = 10
-        batch_delay = 30.0
-    elif gemini_key:
-        logger.info("Starting LLM-Enriched Embedding Generation via Gemini Flash 2.5 (Groq not configured)...")
-        groq_client = AsyncOpenAI(
-            api_key=gemini_key,
-            base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-        )
-        # Gemini paid tier: 1000 RPM — use larger batches and shorter delays
-        batch_size = 30
-        batch_delay = 0.3
-    else:
+    groq_client = create_async_llm_client(timeout=40.0)
+    if not groq_client:
         logger.error("Neither GEMINI_API_KEY nor GROQ_API_KEY is set. Aborting.")
         return
+    if os.environ.get("GROQ_API_KEY"):
+        logger.info("Starting LLM-Enriched Embedding Generation via Groq...")
+        batch_size, batch_delay = 10, 30.0
+    else:
+        logger.info("Starting LLM-Enriched Embedding Generation via Gemini Flash 2.5 (Groq not configured)...")
+        batch_size, batch_delay = 30, 0.3
     qdrant = QdrantService()
     embedding_service = EmbeddingService()
 
@@ -341,36 +342,13 @@ async def enrich_embeddings_via_groq(
                         continue
                     consecutive_fallbacks = 0
 
-                    # Generate embedding from the LLM description
-                    vector = embedding_service.generate_embedding(
-                        {"title": movie.title, "overview": movie.overview, "genres": movie.genres, "keywords": movie.keywords or []},
-                        text_override=description,
-                    )
-
-                    # Upsert to Qdrant
                     try:
-                        payload = qdrant_payload(movie, enriched=True)
-
-                        await qdrant.upsert_movie_vector(
-                            movie_id=movie.tmdb_id,
-                            vector=vector.tolist(),
-                            metadata=payload
-                        )
+                        await _apply_enriched_embedding(movie, description, model_used, embedding_service, qdrant)
                     except Exception as e:
                         logger.error(f"Qdrant upsert failed for {movie.title}: {e}")
                         qdrant_errors += 1
                         continue
 
-                    # Track results
-                    movie.has_enriched_embedding = True
-                    movie.enriched_by_model = model_used
-                    movie.cinematic_description = description
-                    # Invalidate the stale quality score (it was computed against
-                    # the OLD vector). NULL == "needs audit": maintenance Phase 2
-                    # recomputes it against the new name-free reference. NULL is
-                    # treated as "allow through" by every runtime gate, which is
-                    # correct for a freshly-enriched film.
-                    movie.embedding_quality_score = None
                     successful_enrichments += 1
                     model_counts[model_used] = model_counts.get(model_used, 0) + 1
                     # Store first sample per model for quality comparison
@@ -532,25 +510,7 @@ async def enrich_embeddings_parallel(models: list[str], limit: int = None):
                         await asyncio.sleep(2)
                         continue
 
-                    loop = asyncio.get_running_loop()
-                    async with embed_lock:
-                        vector = await loop.run_in_executor(
-                            None,
-                            lambda: embedding_service.generate_embedding(
-                                {"title": movie.title, "overview": movie.overview,
-                                 "genres": movie.genres, "keywords": movie.keywords or []},
-                                text_override=desc,
-                            ),
-                        )
-                    await qdrant.upsert_movie_vector(
-                        # enriched=True: the row flag flips two lines below, AFTER the payload
-                        movie_id=movie.tmdb_id, vector=vector.tolist(), metadata=_qdrant_payload(movie, enriched=True)
-                    )
-
-                    movie.has_enriched_embedding = True
-                    movie.enriched_by_model = used
-                    movie.cinematic_description = desc
-                    movie.embedding_quality_score = None  # invalidate stale; Phase 2 re-audits
+                    await _apply_enriched_embedding(movie, desc, used, embedding_service, qdrant, embed_lock=embed_lock)
                     stats["success"] += 1
                     stats["by_model"][used] = stats["by_model"].get(used, 0) + 1
                     done += 1

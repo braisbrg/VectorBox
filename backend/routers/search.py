@@ -470,29 +470,32 @@ async def autocomplete_search(
             logger.warning("TMDB person lookup failed for %r: %s", person_name, e)
         director_card = {"name": person_name, "film_count": total or 0, "profile_path": profile_path}
 
+    def _to_item(tmdb_id: int, title: str, year: Optional[int], poster_path: Optional[str], overview: str, director: Optional[str]) -> Dict:
+        return {
+            "tmdb_id": tmdb_id,
+            "title": title,
+            "year": year,
+            "poster_path": poster_path,
+            "overview": overview,
+            "director": director,
+        }
+
     tmdb_out, director_out, seen = [], [], set()
     for m in tmdb_rows:
         seen.add(m["id"])
-        tmdb_out.append({
-            "tmdb_id": m["id"],
-            "title": m["title"],
-            "year": int(m["release_date"][:4]) if m.get("release_date") else None,
-            "poster_path": m.get("poster_path"),
-            "overview": m.get("overview", ""),
-            "director": directors_by_id.get(m["id"]),
-        })
+        tmdb_out.append(_to_item(
+            m["id"], m["title"],
+            int(m["release_date"][:4]) if m.get("release_date") else None,
+            m.get("poster_path"), m.get("overview", ""), directors_by_id.get(m["id"]),
+        ))
     for mv in director_rows:
         if mv.tmdb_id in seen or len(tmdb_out) + len(director_out) >= 12:
             continue
         seen.add(mv.tmdb_id)
-        director_out.append({
-            "tmdb_id": mv.tmdb_id,
-            "title": mv.title,
-            "year": mv.year,
-            "poster_path": mv.poster_path,
-            "overview": mv.overview or "",
-            "director": mv.directors[0] if mv.directors else None,
-        })
+        director_out.append(_to_item(
+            mv.tmdb_id, mv.title, mv.year, mv.poster_path, mv.overview or "",
+            mv.directors[0] if mv.directors else None,
+        ))
 
     films = (director_out + tmdb_out) if director_card else (tmdb_out + director_out)
     return {"director": director_card, "films": films}

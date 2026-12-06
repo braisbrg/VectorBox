@@ -15,9 +15,7 @@ from qdrant_client.models import PointStruct
 logger = logging.getLogger(__name__)
 
 
-# Narrow title regex — each alternative must NOT match real film titles. Avoid
-# generic words like "Special" / "Tour" / "Concert" alone (too many FPs).
-# Calibrated against the catalog probe (scripts/probe_non_film_heuristic.py).
+# Narrow title regex for unambiguous sports/wrestling events (avoid generic words).
 _NON_FILM_TITLE_RE = re.compile(
     r"(?i)\b(?:"
     r"UFC\s\d+"
@@ -47,28 +45,7 @@ def is_likely_non_film(
     directors: Optional[List[str]],
     overview: Optional[str],
 ) -> bool:
-    """Heuristic flag for "not really a film": UFC/AEW/wrestling events,
-    multi-hour cartoon recopilations, fight nights, etc.
-
-    The rule is calibrated to be **conservative** (high precision, accepting
-    we miss some). False positives would silently hide real indie films, which
-    is worse than letting one UFC event slip through.
-
-    Two independent gates — flag if EITHER triggers:
-
-      (a) Strict title whitelist (`_NON_FILM_TITLE_RE`) — for events whose
-          names are unambiguous regardless of metadata.
-
-      (b) Structural heuristic: `directors == []` is required (real films
-          almost always have ≥1 director in TMDB; events practically never)
-          AND at least 2 other "non-film" signals — thin overview, anomalous
-          runtime, or only-Action/empty genres.
-
-    Future films are exempt from (b) — they're TMDB-poor by construction
-    (announced but no metadata yet); Phase 1 fills them in as release date
-    approaches. We don't want to flag "Narnia 2027" just because TMDB
-    hasn't catalogued it yet.
-    """
+    """Conservative non-film heuristic (explicit event title regex, or missing directors + >=2 weak metadata signals; exempts unreleased films)."""
     # Gate (a): explicit title patterns
     if title and _NON_FILM_TITLE_RE.search(title):
         return True

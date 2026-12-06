@@ -7,7 +7,6 @@ import posixpath
 import zipfile
 from typing import Optional
 from fastapi import HTTPException, UploadFile
-from openai import AsyncOpenAI
 from sqlalchemy import desc, select
 from sqlalchemy.dialects.postgresql import insert
 
@@ -18,6 +17,7 @@ from services.cache_service import invalidate_user_cache
 from services.cinematic_enricher import generate_cinematic_description
 from services.clustering_service import ClusteringService
 from services.csv_parser import CSVParser
+from services.llm_models import create_async_llm_client  # re-exported for callers
 from services.movie_service import MovieService
 from services.scraper_service import ScraperService
 from utils.embedding_reference import build_embedding_reference_text
@@ -30,26 +30,6 @@ MAX_TOTAL_UNCOMPRESSED = 100 * 1024 * 1024
 
 _LETTERBOXD_LOCK = asyncio.Lock()
 _letterboxd: Optional[ScraperService] = None
-
-
-def create_async_llm_client() -> Optional[AsyncOpenAI]:
-    """Create bounded AsyncOpenAI client (Groq preferred, Gemini fallback)."""
-    groq_key = os.getenv("GROQ_API_KEY")
-    gemini_key = os.getenv("GEMINI_API_KEY")
-    if groq_key:
-        return AsyncOpenAI(
-            api_key=groq_key,
-            base_url="https://api.groq.com/openai/v1",
-            max_retries=0,
-            timeout=30.0,
-        )
-    if gemini_key:
-        return AsyncOpenAI(
-            api_key=gemini_key,
-            base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-            timeout=30.0,
-        )
-    return None
 
 
 def zip_rating_upsert(user_id: int, movie_id: int, movie_data: dict):

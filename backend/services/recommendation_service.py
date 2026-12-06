@@ -221,33 +221,36 @@ class RecommendationService:
         from utils.anti_vector import compute_anti_vector
         return await compute_anti_vector(user_id, self.db, self.qdrant)
 
-    async def _filter_by_anti_vector(
-        self, items: List[Tuple[Movie, str]], anti_vector: Optional[List[float]], drop_threshold: float = 0.75
-    ) -> Tuple[List[Tuple[Movie, str]], int]:
-        if not anti_vector or not items:
-            return items, 0
-        vectors_map = await self.qdrant.get_vectors_batch([m.tmdb_id for m, _ in items])
-        if not vectors_map:
-            return items, 0
+    async def _anti_vector_cosines(
+        self, tmdb_ids: List[int], anti_vector: Optional[List[float]]
+    ) -> Dict[int, float]:
+        """Compute cosine similarity of each tmdb_id against `anti_vector`."""
+        if not anti_vector or not tmdb_ids:
+            return {}
         anti_np = np.array(anti_vector)
         anti_norm = float(np.linalg.norm(anti_np))
         if anti_norm == 0:
-            return items, 0
-
-        kept: List[Tuple[Movie, str]] = []
-        dropped = 0
-        for movie, label in items:
-            vec = vectors_map.get(movie.tmdb_id)
+            return {}
+        vectors_map = await self.qdrant.get_vectors_batch(tmdb_ids)
+        cos_by_id: Dict[int, float] = {}
+        for tid in tmdb_ids:
+            vec = vectors_map.get(tid)
             if vec is None:
-                kept.append((movie, label))
                 continue
-            cand = np.array(vec)
-            denom = float(np.linalg.norm(cand)) * anti_norm
-            if denom > 0 and float(np.dot(cand, anti_np) / denom) > drop_threshold:
-                dropped += 1
-                continue
-            kept.append((movie, label))
-        return kept, dropped
+            cand_np = np.array(vec)
+            denom = float(np.linalg.norm(cand_np)) * anti_norm
+            if denom > 0:
+                cos_by_id[tid] = float(np.dot(cand_np, anti_np) / denom)
+        return cos_by_id
+
+    async def _filter_by_anti_vector(
+        self, items: List[Tuple[Movie, str]], anti_vector: Optional[List[float]], drop_threshold: float = 0.75
+    ) -> Tuple[List[Tuple[Movie, str]], int]:
+        cos_by_id = await self._anti_vector_cosines([m.tmdb_id for m, _ in items], anti_vector)
+        if not cos_by_id:
+            return items, 0
+        kept = [(m, lbl) for m, lbl in items if cos_by_id.get(m.tmdb_id, 0.0) <= drop_threshold]
+        return kept, len(items) - len(kept)
 
     async def _get_distinctive_user_genres(self, user_id: int) -> Set[str]:
         from utils.genre_utils import get_distinctive_user_genres
@@ -266,33 +269,21 @@ class RecommendationService:
 
         anti_vector = await self._get_anti_vector(user_id)
         if anti_vector and raw_recs:
-            anti_np = np.array(anti_vector)
-            anti_norm = float(np.linalg.norm(anti_np))
-            if anti_norm > 0:
-                head = raw_recs[:ANTI_VECTOR_BATCH_LIMIT]
-                tail = raw_recs[ANTI_VECTOR_BATCH_LIMIT:]
-                cand_vec_map = await self.qdrant.get_vectors_batch([r["movie_id"] for r in head])
-                cos_by_id = {}
-                for r in head:
-                    vec = cand_vec_map.get(r["movie_id"])
-                    if vec is None:
-                        continue
-                    cand_np = np.array(vec)
-                    cand_norm = float(np.linalg.norm(cand_np))
-                    if cand_norm > 0:
-                        cos_by_id[r["movie_id"]] = float(np.dot(cand_np, anti_np) / (cand_norm * anti_norm))
+            head = raw_recs[:ANTI_VECTOR_BATCH_LIMIT]
+            tail = raw_recs[ANTI_VECTOR_BATCH_LIMIT:]
+            cos_by_id = await self._anti_vector_cosines([r["movie_id"] for r in head], anti_vector)
+            if cos_by_id:
                 penalized = most_anti_similar(cos_by_id)
-                adjusted_head = sorted(
+                head = sorted(
                     (
                         {**r, "score": r.get("score", 1.0) * ANTI_VECTOR_DEMOTE_FACTOR}
-                        if r["movie_id"] in penalized
-                        else r
+                        if r["movie_id"] in penalized else r
                         for r in head
                     ),
                     key=lambda x: x.get("score", 0.0),
                     reverse=True,
                 )
-                raw_recs = adjusted_head + tail
+                raw_recs = head + tail
 
         tmdb_ids = [r["movie_id"] for r in raw_recs if r["movie_id"] not in exclude_ids]
         if not tmdb_ids:
@@ -620,6 +611,30 @@ class RecommendationService:
             for item in final_list
         ]
 
+    async def _hydrate_person_items(
+        self,
+        movies_with_names: List[Tuple[Movie, str]],
+        provider_service: Optional[ProviderService],
+        country: str,
+        contrib_type: str,
+        contrib_key: str,
+        label_prefix: str,
+        seen_ids: Set[int],
+    ) -> List[FeedItem]:
+        providers_map = (
+            await provider_service.get_providers_batch([m.id for m, _ in movies_with_names], country)
+            if provider_service else {}
+        )
+        items: List[FeedItem] = []
+        for m, name in movies_with_names:
+            items.append(_build_feed_item(
+                m,
+                [p["provider_name"] for p in providers_map.get(m.id, [])],
+                [{"type": contrib_type, "label": f"{label_prefix}: {name}", contrib_key: name}],
+            ))
+            seen_ids.add(m.tmdb_id)
+        return items
+
     @safe_execution(fallback_return=FeedSection(id="auteur", title="From Your Favorite Directors", items=[]))
     async def get_auteur_section(
         self, user_id: int, country: str, seen_ids: Set[int],
@@ -679,7 +694,6 @@ class RecommendationService:
         if not all_items:
             return FeedSection(id="auteur", title="From Your Favorite Directors", items=[])
 
-        unique_movies = all_items[:21]
         if len(directors_used) == 1:
             title = f"Because You Love {directors_used[0]}"
         elif len(directors_used) == 2:
@@ -689,19 +703,9 @@ class RecommendationService:
         else:
             title = "From Your Favorite Directors"
 
-        providers_map = (
-            await provider_service.get_providers_batch([m.id for m, _ in unique_movies], country)
-            if provider_service
-            else {}
+        items = await self._hydrate_person_items(
+            all_items[:21], provider_service, country, "auteur", "director", "Director you follow", seen_ids
         )
-        items = []
-        for m, director_name in unique_movies:
-            items.append(_build_feed_item(
-                m,
-                [p["provider_name"] for p in providers_map.get(m.id, [])],
-                [{"type": "auteur", "label": f"Director you follow: {director_name}", "director": director_name}],
-            ))
-            seen_ids.add(m.tmdb_id)
         return FeedSection(id="auteur", title=title, items=items)
 
     @safe_execution(fallback_return=FeedSection(id="cult_actor", title="Cast Picks", items=[]))
@@ -721,7 +725,6 @@ class RecommendationService:
         ranked_actors = sorted(actor_scores.items(), key=lambda x: x[1], reverse=True)
         top_actors = [name for name, _ in ranked_actors[:3]]
         excluded_internal = await get_excluded_movie_ids(self.db, user_id)
-
         all_items: List[Tuple[Movie, str]] = []
         seen_local: Set[int] = set()
 
@@ -764,20 +767,9 @@ class RecommendationService:
         if not all_items:
             return FeedSection(id="cult_actor", title="Cast Picks", items=[])
 
-        unique_movies = all_items[:9]
-        providers_map = (
-            await provider_service.get_providers_batch([m.id for m, _ in unique_movies], country)
-            if provider_service
-            else {}
+        items = await self._hydrate_person_items(
+            all_items[:9], provider_service, country, "cult_actor", "actor", "Actor you follow", seen_ids
         )
-        items = []
-        for m, matched_actor in unique_movies:
-            items.append(_build_feed_item(
-                m,
-                [p["provider_name"] for p in providers_map.get(m.id, [])],
-                [{"type": "cult_actor", "label": f"Actor you follow: {matched_actor}", "actor": matched_actor}],
-            ))
-            seen_ids.add(m.tmdb_id)
         return FeedSection(id="cult_actor", title="Cast Picks", items=items)
 
     async def close(self):

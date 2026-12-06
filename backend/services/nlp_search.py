@@ -16,11 +16,6 @@ from telemetry import get_tracer
 _tracer = get_tracer("nlp_search")
 
 
-# "de mi lista" / "from my watchlist": se detecta con TEXTO, no con un campo del
-# parser. Cada campo opcional que se añade al esquema es un campo que el modelo
-# rellena a veces sin que nadie lo pida — `original_language` se inventaba 6 de 10
-# (ver CLAUDE.md) — y aquí una alucinación no degrada el resultado: lo vacía, porque
-# recorta el universo al 4% del catálogo. Encima cuesta cero tokens y se prueba sin Groq.
 _WATCHLIST_RE = re.compile(
     r"\b(?:de|en|from|in|on)\s+(?:mi|my)\s+"
     r"(?:lista(?:\s+de\s+pendientes)?|watchlist|pendientes|list|watch\s*list)\b",
@@ -29,14 +24,7 @@ _WATCHLIST_RE = re.compile(
 
 
 def detectar_watchlist(query: str) -> tuple[str, bool]:
-    """(consulta sin la frase, si pedía la watchlist).
-
-    La frase se QUITA: el texto acaba embebido, y "de mi lista" no describe ninguna
-    película — dejarla dentro mete tokens de lista en un vector que debe ser tema puro.
-
-    Si al quitarla no queda nada, la consulta era SÓLO el ámbito y no hay tema que
-    buscar: se devuelve intacta y sin marcar, porque para eso está el conmutador.
-    """
+    """Return `(query_without_phrase, watchlist_requested)`, leaving watchlist-only queries intact."""
     limpia, n = _WATCHLIST_RE.subn(" ", query)
     if not n:
         return query, False
@@ -45,15 +33,7 @@ def detectar_watchlist(query: str) -> tuple[str, bool]:
 
 
 async def _traced_create(client, *, model: str, span_name: str, **kwargs):
-    """One Groq call, traced.
-
-    The parse is the slowest leg of a Magic Box search — ~1.1s on a good day, 16s
-    back when the SDK retried a 429 before the chain could fall through — and it
-    appeared in no trace at all. Wrapped as a helper rather than around the
-    existing try/except so the fallback logic keeps its shape: each attempt gets
-    its own span, so a trace SHOWS the chain falling through instead of implying
-    the primary was merely slow.
-    """
+    """Execute one traced LLM completion call per fallback attempt."""
     with _tracer.start_as_current_span(span_name) as span:
         span.set_attribute("llm.model", model)
         try:
@@ -63,10 +43,7 @@ async def _traced_create(client, *, model: str, span_name: str, **kwargs):
             span.set_attribute("llm.error", type(e).__name__)
             raise
 
-# LLM sometimes emits a language NAME ("Spanish") instead of the ISO 639-1 code
-# the catalogue stores ("es") — that mismatch silently zero-results the query
-# (observed live on "cine quinqui"). Map the common names; drop unknown names
-# rather than pass a value that can only over-filter to nothing.
+
 _LANG_NAME_TO_ISO = {
     "spanish": "es", "castilian": "es", "english": "en", "french": "fr",
     "german": "de", "italian": "it", "portuguese": "pt", "japanese": "ja",
@@ -84,32 +61,15 @@ def normalize_language(value: Optional[str]) -> Optional[str]:
     if not value:
         return None
     s = value.strip().lower()
-    if len(s) == 2:
-        return s
-    return _LANG_NAME_TO_ISO.get(s)  # unknown → None (drop the over-filter)
+    return s if len(s) == 2 else _LANG_NAME_TO_ISO.get(s)
 
 
-# Words that make an `original_language` filter legitimate: the user named a
-# language, a nationality or a region. Anything else and the field is the model
-# improvising — measured 2026-07-26, "algo lento y triste sobre el duelo, sin
-# sustos" (which names no language at all) came back with original_language="es"
-# in 6 of 10 identical calls, collapsing the answer to Spanish-language cinema.
-# The model's own `reasoning` never justified it, and the same query in English
-# never triggered it, so it is noise rather than a rule about query language.
-# Strip accents so "japonés" and "japones" are the same cue.
 _ACCENTS = str.maketrans("áàäâéèëêíìïîóòöôúùüûñç", "aaaaeeeeiiiioooouuuunc")
 
-# Review 2026-07-28 found two holes in the first version of this list:
-#   · It had nationality adjectives ("coreano") and language names ("korean")
-#     but NO country names — "cine de Corea del Sur" lost its legitimate filter.
-#   · It matched by substring, so "Chinatown" contained "china" and wrongly
-#     kept a hallucinated filter. Exact words fix that ("indiana" ≠ "india");
-#     the few deliberate prefixes live in _LANG_CUE_STEMS below.
 _LANG_CUE_WORDS = frozenset(
     w.translate(_ACCENTS) for w in (
         list(_LANG_NAME_TO_ISO)
         + [
-            # ES language / nationality forms
             "español", "española", "castellano", "inglés", "inglesa", "francés",
             "francesa", "alemán", "alemana", "italiano", "italiana", "portugués",
             "portuguesa", "japonés", "japonesa", "coreano", "coreana", "chino",
@@ -119,14 +79,12 @@ _LANG_CUE_WORDS = frozenset(
             "tailandés", "catalán", "catalana", "vasco", "vasca", "euskera",
             "gallego", "gallega", "latino", "latina", "mexicano", "mexicana",
             "argentino", "argentina", "brasileño", "brasileña",
-            # country names, ES + EN — the gap the review caught
             "españa", "francia", "japón", "corea", "italia", "alemania", "rusia",
             "india", "méxico", "brasil", "suecia", "dinamarca", "polonia",
             "turquía", "grecia", "irán", "tailandia", "portugal", "holanda",
             "france", "japan", "korea", "italy", "germany", "spain", "russia",
             "mexico", "brazil", "sweden", "denmark", "norway", "poland",
             "turkey", "greece", "iran", "thailand", "netherlands", "britain",
-            # regions / broad markers, ES + EN
             "europeo", "europea", "european", "europe", "asiático", "asian",
             "asia", "nórdico", "nórdica", "nordic", "scandinavian", "escandinavo",
             "escandinava", "hollywood", "bollywood", "idioma", "language",
@@ -135,115 +93,61 @@ _LANG_CUE_WORDS = frozenset(
     )
 )
 
-# Prefixes that legitimately need substring semantics ("subtituladas",
-# "doblada", "extranjeras", "latinoamericano"…). Kept short on purpose.
 _LANG_CUE_STEMS = ("subtitul", "doblad", "extranjer", "latinoamerican", "iberoamerican", "habla hispana")
-
 _WORD_RE = re.compile(r"[a-zñç]+")
 
 
 def _query_names_a_language(query: str) -> bool:
-    """True when the query itself mentions a language, nationality or region.
-
-    Whole words, not substrings ("Chinatown" must not count as "china"), but
-    with plural stripping — "japoneses"/"koreans" must still match "japonés"/
-    "korean". The length guards keep the stripping from firing on short words.
-    """
+    """True when the query explicitly mentions a language, nationality, or region."""
     q = query.lower().translate(_ACCENTS)
     if any(s in q for s in _LANG_CUE_STEMS):
         return True
-    for w in _WORD_RE.findall(q):
-        # Strip a plural only when the word actually carries the suffix —
-        # blind w[:-2] turned "indiana" into "india" and matched a country.
-        if (w in _LANG_CUE_WORDS
-                or (w.endswith("s") and w[:-1] in _LANG_CUE_WORDS)     # coreanos → coreano
-                or (w.endswith("es") and w[:-2] in _LANG_CUE_WORDS)):  # japoneses → japonés
-            return True
-    return False
+    return any(
+        w in _LANG_CUE_WORDS
+        or (w.endswith("s") and w[:-1] in _LANG_CUE_WORDS)
+        or (w.endswith("es") and w[:-2] in _LANG_CUE_WORDS)
+        for w in _WORD_RE.findall(q)
+    )
 
 
 def guard_language_filter(intent: "MovieSearchIntent", query: str) -> "MovieSearchIntent":
-    """Drop `original_language` unless the query actually asked for one.
-
-    A rule beats a probability here: the LLM decides *when* the field applies,
-    and its Field(...) description only ever told it *how* to format the value.
-    Rather than hope a prompt tweak sticks across model swaps, the caller — which
-    is the only place that still has the raw query — makes the call deterministic.
-    """
+    """Drop `original_language` unless the query explicitly names a language/country/region."""
     if intent.original_language and not _query_names_a_language(query):
-        logger.info(
-            "Dropping unrequested original_language=%r (query names no language): %r",
-            intent.original_language, query,
-        )
+        logger.info("Dropping unrequested original_language=%r: %r", intent.original_language, query)
         intent.original_language = None
     return intent
 
 
 def ensure_semantic_query(intent: "MovieSearchIntent", query: str) -> "MovieSearchIntent":
-    """Never let an empty `semantic_query` reach the embedder.
-
-    Found 2026-07-28 with "algo que terminemos mis padres y yo sin discutir":
-    the model returned a well-formed intent whose `semantic_query` was an empty
-    string. It satisfies the schema (the field is `str`, not `str | None`), so
-    nothing complained until `generate_embedding` raised
-    "No text available for embedding generation" and the whole request 500'd.
-
-    The repair is obvious once seen: `semantic_query` is meant to be an
-    *expansion* of what the user typed, so the user's own words are always a
-    valid floor. A weaker query beats a crash, and the crash was reachable from
-    plain user input.
-    """
+    """Fall back to raw query if the parser left `semantic_query` empty."""
     if not (intent.semantic_query or "").strip():
-        logger.warning("Empty semantic_query from the parser; falling back to the raw query: %r", query)
+        logger.warning("Empty semantic_query from parser; falling back to raw query: %r", query)
         intent.semantic_query = query
     return intent
 
 
-# Words that mean "give me good ones" without naming a number or a source.
 _QUALITY_CUES = tuple(w.translate(_ACCENTS) for w in (
     "bien valorad", "mejor valorad", "aclamad", "obra maestra", "obras maestras",
     "imprescindible", "lo mejor", "las mejores", "los mejores", "peliculazo",
     "acclaimed", "well rated", "well-rated", "highly rated", "critically",
     "masterpiece", "the best", "top rated", "top-rated", "must see", "must-see",
 ))
-
 QUALITY_REQUEST_MIN_VBS = 75
 
 
 def ensure_quality_filter(intent: "MovieSearchIntent", query: str) -> "MovieSearchIntent":
-    """Give a vague quality request an actual quality filter.
-
-    Third field to need a deterministic guard rather than a prompt, and the
-    reason is the same each time: a description is a probability. Measured on
-    "peliculas muy bien valoradas" — first the parser set min_rating=8.0, the top
-    ~2% of TMDB, which ANDed with everything else and cut the answer to three
-    films; after the description was tightened it set NOTHING, and the query fell
-    through to the confidence gate and returned zero. Neither is an answer.
-
-    So the rule: if the user asked for quality in words and the parser produced no
-    quality filter of any kind, apply the catalogue's own score. VBS is the right
-    one because it is already blended and shrunk, so it widens towards good films
-    instead of collapsing to a handful.
-    """
+    """Apply `min_vectorbox_score` floor when the user asks for quality without a numeric filter."""
     asked = any(c in query.lower().translate(_ACCENTS) for c in _QUALITY_CUES)
     already = any((
         intent.min_vectorbox_score, intent.min_rating, intent.min_imdb_rating,
         intent.min_metacritic, intent.min_oscar_wins,
     ))
     if asked and not already:
-        logger.info("Quality asked for but no filter set; applying min_vectorbox_score=%d: %r",
-                    QUALITY_REQUEST_MIN_VBS, query)
+        logger.info("Quality asked for without filter; applying min_vectorbox_score=%d: %r", QUALITY_REQUEST_MIN_VBS, query)
         intent.min_vectorbox_score = QUALITY_REQUEST_MIN_VBS
     return intent
 
 
-# Phrases that name an AUDIENCE. Deliberately narrow: every one of these says
-# who is in the room, and none of them can be read as a subject. "para ver un
-# domingo" is an occasion and must not match, which is why the cues carry their
-# preposition ("para ver con") instead of the bare verb.
-#
-# Fourth field this session to need a rule behind its description, for the same
-# reason as the other three: a description is a probability, a guard is a rule.
 _AUDIENCE_CUES = tuple(w.translate(_ACCENTS) for w in (
     "para ver con", "para toda la familia", "en familia", "con niños", "con los niños",
     "con mis hijos", "con los peques", "que guste a", "padres e hijos", "para niños",
@@ -251,14 +155,12 @@ _AUDIENCE_CUES = tuple(w.translate(_ACCENTS) for w in (
     "with my kids", "with the kids", "for kids", "parents and kids", "kid friendly",
     "kid-friendly",
 ))
-
-# "familiar" / "family" alone is ambiguous — "una peli familiar" is an audience,
-# "un drama familiar" is a subject. Only fire on the bare noun phrase.
 _AUDIENCE_EXACT = tuple(w.translate(_ACCENTS) for w in (
     "una peli familiar", "una pelicula familiar", "peliculas familiares",
     "pelis familiares", "cine familiar", "a family movie", "a family film",
     "family movies", "family films",
 ))
+AUDIENCE_CUE_GENRES = ["Family", "Animation"]
 
 
 def names_an_audience(query: str) -> bool:
@@ -266,133 +168,54 @@ def names_an_audience(query: str) -> bool:
     return any(c in q for c in _AUDIENCE_CUES) or any(c in q for c in _AUDIENCE_EXACT)
 
 
-# Every cue above is a family/kids phrase, so when the CUE is what fired we know
-# which genres the request means and can say so. Without them the audience branch
-# has nothing to select on and returns arbitrary high-scoring films: measured
-# 2026-07-29, "a movie parents and kids will both enjoy" came back with Athlete A
-# (a documentary about abuse in gymnastics) and The Spirit of the Beehive at a
-# mean VBS of 85. High scores, dressed as a family selection — the same
-# confidently-wrong failure this branch exists to fix.
-AUDIENCE_CUE_GENRES = ["Family", "Animation"]
-
-
 def ensure_audience_request(intent: "MovieSearchIntent", query: str) -> "MovieSearchIntent":
-    """Flag an audience request the parser read as a theme.
-
-    Only ever sets the flag, never clears it: the cue list is a floor on
-    recall, not a definition. The model sees phrasings no list will cover.
-    """
+    """Mark audience requests and default to Family/Animation when no genres were extracted."""
     if not names_an_audience(query):
         return intent
     if not intent.audience_request:
-        logger.info("Audience request detected by cue, parser said theme: %r", query)
         intent.audience_request = True
     if not intent.include_genres:
         intent.include_genres = list(AUDIENCE_CUE_GENRES)
     return intent
 
 
-# Decade and year markers: "1970s", "70's", "'70s", "años 70", a bare "1974".
-# Deliberately NOT "retro", "vintage" or "classic" — those describe an aesthetic
-# a film description can actually contain, and stripping them would remove theme.
 _ERA_TOKEN = re.compile(
-    r"\b(?:"
-    # "de los 70", "años 90" — the Spanish prefix already marks this as an era,
-    # so no plural 's' is required (Spanish does not use one).
-    r"(?:de\s+los\s+|a[nñ]os\s+)(?:19|20)?\d0"
-    # "1970s", "70s", "70's" — bare, so the plural is what marks it.
-    r"|(?:19|20)?\d0\s*['’]?s"
-    # A literal year.
-    r"|(?:19|20)\d{2}"
-    r")\b",
+    r"\b(?:(?:de\s+los\s+|a[nñ]os\s+)(?:19|20)?\d0|(?:19|20)?\d0\s*['’]?s|(?:19|20)\d{2})\b",
     re.IGNORECASE,
 )
 
 
 def strip_era_from_semantic_query(intent: "MovieSearchIntent") -> "MovieSearchIntent":
-    """Remove era tokens from `semantic_query` once `year_min`/`year_max` hold them.
-
-    Third guard for the same failure as `guard_language_filter`: the field
-    description forbids era ("NEVER include ... era, country, language") and the
-    model emits it anyway. A prompt is a probability; this is the rule.
-
-    Measured 2026-07-30 on "atracos con mucho estilo, cine de los 70", same
-    1970-79 filter in every run — only the semantic text differs:
-
-      ES as parsed   "…crime, cool, retro, 1970s, slick, gangster, action"
-                     Odds and Evens, Trouble Man, Shaft, Sweet Sweetback
-      minus era      "…crime, cool, slick, gangster, action"
-                     Trouble Man, The Driver, The Sting, Super Fly
-      EN as parsed   "heist, caper, robbery, stylish, slick, sophisticated…"
-                     The Driver, The Sting, First Great Train Robbery, Un Flic
-
-    Era words cost twice. They are already a hard filter, so in the vector they
-    only dilute the subject — and because they match every film of the decade
-    they RAISE mean cosine while lowering relevance. The contaminated run scored
-    0.619 confidence against the clean run's 0.464, which is also why no
-    confidence threshold can police this (see the measurements in
-    services/showcase_service.py above MIN_RESULTS).
-
-    Only fires when the era survives as a filter, so no information is lost; if
-    stripping would empty the field, the original text stays.
-    """
+    """Remove era tokens from `semantic_query` once `year_min`/`year_max` capture them."""
     if not (intent.year_min or intent.year_max):
         return intent
     original = intent.semantic_query or ""
-    stripped = _ERA_TOKEN.sub("", original)
-    # Tidy the separators the removal leaves behind: ", ," and dangling commas.
-    stripped = re.sub(r"\s*,\s*(?=,)", "", stripped)
-    stripped = re.sub(r"\s{2,}", " ", stripped).strip(" ,")
+    stripped = re.sub(r"\s{2,}", " ", re.sub(r"\s*,\s*(?=,)", "", _ERA_TOKEN.sub("", original))).strip(" ,")
     if stripped and stripped != original:
-        logger.info("[Era guard] %r -> %r", original, stripped)
         intent.semantic_query = stripped
     return intent
 
 
-# ── caché del parse ──────────────────────────────────────────────────────────
-#
-# El parse es ~1,5 s de una consulta de 2,2 s, y cuesta ~2000 tokens del techo de
-# 8000 POR MINUTO que tiene el plan gratuito de Groq: cuatro búsquedas seguidas
-# lo agotan, y eso ya ha tumbado auditorías y calentados enteros. Cachearlo
-# convierte cada repetición en cero tokens y ~50 ms, independientemente de qué
-# porcentaje de consultas se repita — el beneficio sobre el rate limit es cierto
-# aunque el hit rate sea bajo.
-#
-# Efecto secundario deseable: el parser NO es determinista. La misma frase da
-# intents distintos entre llamadas (medido: "atracos… de los 70" emitió `1970s`
-# en el semantic_query dos veces de nueve). Cachear hace que una consulta repetida
-# dé el mismo resultado, que es lo que un usuario espera al recargar.
-#
-# La versión va en la clave para que un cambio del esquema de MovieSearchIntent
-# invalide todo de golpe en vez de deserializar basura.
 PARSE_CACHE_VERSION = "v1"
 PARSE_CACHE_TTL = 60 * 60 * 24 * 7
 
 
 def parse_cache_key(query: str) -> str:
     normalized = " ".join((query or "").lower().split())
-    digest = hashlib.sha1(normalized.encode("utf-8")).hexdigest()[:16]
-    return f"parse:{PARSE_CACHE_VERSION}:{digest}"
+    return f"parse:{PARSE_CACHE_VERSION}:{hashlib.sha1(normalized.encode('utf-8')).hexdigest()[:16]}"
 
 
 async def parse_user_intent_cached(redis, query: str) -> "MovieSearchIntent":
-    """`parse_user_intent` con memoria. Sin redis, se comporta igual que él.
-
-    Un parse DEGRADADO no se cachea nunca: es la respuesta de "no había modelo",
-    no un análisis de la frase, y congelarlo durante una semana convertiría un
-    corte de Groq de treinta segundos en una semana de respuestas pobres.
-    """
+    """Cached wrapper around `parse_user_intent`; never caches degraded fallback parses."""
     if redis is None:
         return await parse_user_intent(query)
-
     key = parse_cache_key(query)
     try:
         raw = await redis.get(key)
         if raw:
             return MovieSearchIntent.model_validate_json(raw)
-    except Exception as e:      # una caché rota degrada a parsear, no a fallar
+    except Exception as e:
         logger.warning("Parse cache read failed for %r: %s", query, e)
-
     intent = await parse_user_intent(query)
     if not parse_failed(intent):
         try:
@@ -403,22 +226,12 @@ async def parse_user_intent_cached(redis, query: str) -> "MovieSearchIntent":
 
 
 def finalize_intent(intent: "MovieSearchIntent", query: str) -> "MovieSearchIntent":
-    """Every deterministic repair the parser's output needs, in one place."""
-    intent = guard_language_filter(intent, query)
-    intent = strip_era_from_semantic_query(intent)
-    intent = ensure_semantic_query(intent, query)
-    intent = ensure_quality_filter(intent, query)
-    return ensure_audience_request(intent, query)
+    """Run all deterministic post-parse guards."""
+    for fn in (guard_language_filter, ensure_semantic_query, ensure_quality_filter, ensure_audience_request):
+        intent = fn(intent, query)
+    return strip_era_from_semantic_query(intent)
 
 
-# The three ways this module gives up, as one predicate. An intent carrying any
-# of these is NOT an analysis of the query: every field is a default and
-# `semantic_query` is the raw text. Callers must not read meaning into what it
-# does not say — in particular, a low similarity score on an unparsed query says
-# nothing about whether the question was answerable.
-#
-# Groq's free tier caps at 8000 tokens per MINUTE and a parse costs ~2000, so
-# this is not a rare outage path: four searches in quick succession reach it.
 PARSE_FAILURE_PREFIXES = ("No LLM available", "All models failed", "LLM unavailable")
 
 
@@ -679,19 +492,10 @@ def get_llm_client():
     cache_key = (groq_key, gemini_key)
     if _llm_client is not None and _llm_client_key == cache_key:
         return _llm_client
-    # max_retries=0 is load-bearing, not tuning. The SDK default is 2, and on a
-    # 429 it sleeps 14-16s and retries the SAME model before the exception ever
-    # reaches the PARSER_CHAIN fallback below — which exists precisely because
-    # "each model has a SEPARATE TPM bucket, so a per-minute 429 on one cascades
-    # to the next" (llm_models.py). With the SDK retrying first, that cascade
-    # never ran: measured 2026-07-26, a burst of 10 identical parses went from
-    # ~1.4s cold to a 16.4s median, with `Retrying request ... in 15 seconds`
-    # in the logs. scripts/backfill_descriptions.py already set this; the
-    # interactive path never inherited it.
     if groq_key:
         client = AsyncOpenAI(
-            base_url="https://api.groq.com/openai/v1",
             api_key=groq_key,
+            base_url="https://api.groq.com/openai/v1",
             timeout=30.0,
             max_retries=0,
         )
@@ -699,7 +503,7 @@ def get_llm_client():
         client = AsyncOpenAI(
             api_key=gemini_key,
             base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-            timeout=30.0,  # REL-4: bound LLM calls (SDK default is 600s)
+            timeout=30.0,
             max_retries=0,
         )
     else:
@@ -723,14 +527,25 @@ async def close_llm_client() -> None:
 
 # 3. Core Functions
 
+async def _invoke_intent_model(client, model: str, span_name: str, messages: list):
+    return await _traced_create(
+        client,
+        model=model,
+        span_name=span_name,
+        response_model=MovieSearchIntent,
+        messages=messages,
+        temperature=0,
+        extra_body={"reasoning_effort": REASONING_EFFORT[model]} if model in REASONING_EFFORT else None,
+        max_retries=1,
+    )
+
+
 async def parse_user_intent(user_query: str) -> MovieSearchIntent:
     """Tier-1 intent parser using `PARSER_CHAIN` with deterministic post-repair."""
     user_query = _normalize_typos(user_query)
     client = get_llm_client()
     if not client:
-        return finalize_intent(
-            MovieSearchIntent(semantic_query=user_query, reasoning="No LLM available"), user_query
-        )
+        return finalize_intent(MovieSearchIntent(semantic_query=user_query, reasoning="No LLM available"), user_query)
 
     system_prompt = """You are an expert film archivist. Translate natural language into structured database filters.
 
@@ -755,25 +570,22 @@ async def parse_user_intent(user_query: str) -> MovieSearchIntent:
     ]
 
     # Separate Groq TPM buckets allow immediate fallback without SDK backoff (max_retries=0 on client).
-    models = (PARSER_CHAIN[0], PARSER_CHAIN[1]) if os.environ.get("GROQ_API_KEY") else ("gemini-2.5-flash",)
-    for idx, model in enumerate(models):
-        try:
-            raw = await _traced_create(
-                client,
-                model=model,
-                span_name="llm.parse_intent" if idx == 0 else "llm.parse_intent.fallback",
-                response_model=MovieSearchIntent,
-                messages=messages,
-                temperature=0,
-                extra_body={"reasoning_effort": REASONING_EFFORT[model]} if model in REASONING_EFFORT else None,
-                max_retries=1,
-            )
-            return finalize_intent(raw, user_query)
-        except Exception as e:
-            logger.warning("%s failed: %s", "Primary model" if idx == 0 else "Fallback model", e)
+    primary = PARSER_CHAIN[0] if os.environ.get("GROQ_API_KEY") else "gemini-2.5-flash"
+    try:
+        return finalize_intent(await _invoke_intent_model(client, primary, "llm.parse_intent", messages), user_query)
+    except Exception as e:
+        logger.warning("Primary model failed: %s", e)
 
-    reasoning = "All models failed" if len(models) > 1 else "LLM unavailable"
-    return finalize_intent(MovieSearchIntent(semantic_query=user_query, reasoning=reasoning), user_query)
+    if os.environ.get("GROQ_API_KEY"):
+        try:
+            return finalize_intent(await _invoke_intent_model(client, PARSER_CHAIN[1], "llm.parse_intent.fallback", messages), user_query)
+        except Exception as e2:
+            logger.error("Fallback model also failed: %s", e2)
+            return finalize_intent(MovieSearchIntent(semantic_query=user_query, reasoning="All models failed"), user_query)
+
+    return finalize_intent(
+        MovieSearchIntent(semantic_query=user_query, reasoning="LLM unavailable"), user_query
+    )
 
 async def search_with_reasoning(user_query: str, candidates: List[dict]) -> List[ReasonedMovie]:
     """
@@ -821,17 +633,7 @@ async def search_with_reasoning(user_query: str, candidates: List[dict]) -> List
             # gpt-oss-120b is a reasoning model (replaced 70B 2026-06-29) — min
             # effort keeps the structured rerank clean. None for gemini.
             extra_body={"reasoning_effort": "low"} if model.startswith("openai/") else None,
-            # One attempt. instructor defaults to 3, and this call carries the
-            # whole 20-candidate context (~2000 tokens), so a failure costs ~7500
-            # of Groq's 8000-token MINUTE budget and starves the next user's
-            # parse. Observed 2026-07-29: when the model answers with prose
-            # instead of calling the tool it does so identically all three times,
-            # so the retries buy nothing and the fallback below — keep the
-            # ranking we already have — is a perfectly good answer.
-            #
-            # Same defect as the parser's client-level max_retries, different
-            # layer: that one is the OpenAI SDK retrying transport, this one is
-            # instructor retrying validation.
+            # Single attempt: instructor retries would burn the 8k TPM budget when a model returns prose.
             max_retries=1,
         )
         return response.selected_items

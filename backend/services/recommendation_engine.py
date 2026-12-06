@@ -56,39 +56,18 @@ async def _ingest_movie_background(tmdb_id: int) -> None:
             await movie_service.close()
 
 def available_on(provider_ids, country: str):
-    """EXISTS: the film is on a subscription in `country` on any of `provider_ids`.
-
-    `@>` over the JSONB array, one OR per provider — a user picks 2-5 services, so
-    the OR list is short. No index: 14.589 ES rows scan in ~4 ms, and adding a GIN
-    for that would cost more to maintain than it saves.
-    """
+    """EXISTS: the film is on a subscription in `country` on any of `provider_ids` (no staleness TTL)."""
     return (
         select(1)
         .where(MovieAvailability.movie_id == Movie.id)
         .where(MovieAvailability.country_code == country)
-        # SIN cota de frescura, y es deliberado — se probó y se revirtió el
-        # 2026-09-01. Acotar a CACHE_DURATION_DAYS (7) dejaba el feed de ES en
-        # **7 películas de 6.038**: toda la disponibilidad de ES es UN volcado de
-        # hace ~15-21 días y nadie la refresca, así que la cota no filtraba lo
-        # rancio, lo borraba todo. Coste por TTL, medido: 7d→7, 14d→64, 21d→6.038.
-        # Una cota aquí sólo es segura si algo refresca la tabla con esa cadencia;
-        # mientras no lo haya, vaciaría la fila sola y en silencio según envejece.
-        # El daño que evitaría es 49 filas afirmando de más — mucho menor. Ver
-        # BACKLOG: lo que hay que arreglar es el refresco, no la lectura.
-        .where(or_(*[MovieAvailability.providers.contains([{"provider_id": int(p)}])
-                     for p in provider_ids]))
+        .where(or_(*[MovieAvailability.providers.contains([{"provider_id": int(p)}]) for p in provider_ids]))
         .exists()
     )
 
 
 def in_watchlist(user_id: int):
-    """EXISTS: la película está en la watchlist del usuario y sin ver.
-
-    El filtro más selectivo del rail (4% del catálogo), y por eso el que peor
-    aguantaría un post-filtro. Aquí decide QUÉ elige cada fila, no qué se le quita
-    después: "joyas ocultas DE MI LISTA" en vez de "joyas ocultas, menos las que no
-    estén en mi lista", que casi siempre se quedaba en cero.
-    """
+    """EXISTS: the film is unwatched on `user_id`'s watchlist."""
     return (
         select(1)
         .where(UserRating.movie_id == Movie.id)
@@ -126,38 +105,17 @@ def apply_rail_filters(q, filters: Optional[Dict]):
     return q.where(*clauses) if clauses else q
 
 
-# How far down the affinity ranking the auteur / cult-actor rows may walk when a
-# filter is active. Unfiltered they stop at people 4-10, which is plenty; under a
-# filter the measured worst case reached #16 (Fritz Lang for user 210 at
-# <100 min) and the films were still ones that user demonstrably likes.
 FILTERED_PERSON_FALLBACK_DEPTH = 15
 PERSON_FALLBACK_DEPTH = 7
 
-# Minimum quality requirements for any movie to appear in recommendations.
-# Honoured by every discovery surface (feed engine, Magic Box, onboarding
-# carousel) and intentionally NOT consulted by user-chosen surfaces
-# (watchlist, watched history, direct movie lookup, title autocomplete) —
-# so flagged non-films / nicheless films stay accessible if the user added
-# them deliberately.
+# Discovery quality gate (TV Movie deliberately NOT excluded; valid cinema exists there).
 _MOVIE_QUALITY_GATE = [
     Movie.vote_count >= 10,
     Movie.year.isnot(None),
     Movie.vectorbox_score.isnot(None),
     Movie.is_excluded.is_(False),
-    # TMDB `adult` titles. The catalogue is curated so these shouldn't exist
-    # (post_change_smoke asserts count 0), but ANY signed-in user can push a
-    # row into the shared catalogue via POST /movies/{id}/rate → ingest, and
-    # the random/wildcard rows serve the whole catalogue at func.random() to
-    # every other user. Curation is not an access control — filter here too.
     Movie.is_adult.is_(False),
 ]
-
-# Umbral de cortometraje — definición de la Academia (<= 40 min, créditos
-# incluidos). Deliberadamente NO se filtra por el género `TV Movie` de TMDB:
-# las 211 entradas que lo llevan son cine legítimo (Duel de Spielberg, el
-# Decálogo de Kieślowski, Saraband de Bergman, The Fog of War) y el Q ya las
-# separa solo — van de 12.5 (The Star Wars Holiday Special) a 91.3. El catálogo
-# entero viene de Letterboxd, que ya excluye las series de su universo.
 SHORT_FILM_MAX_RUNTIME = 40
 
 
@@ -199,19 +157,8 @@ def movie_quality_gate(include_shorts: bool = False) -> list:
         )
     ]
 
-# Because You Watched quality floor. VBS — NOT a vote-count floor — is the right
-# lever here (measured 2026-07-06). A vote-count floor is a popularity proxy that
-# cuts the BEST obscure matches (Edward Yang's Taipei Story, Rohmer, Ghibli shorts
-# — cos 0.74-0.79, VBS 61-72) while VBS already sorts quality: the real junk in the
-# raw neighbours is VBS=None phantom entries (removed by movie_quality_gate) and
-# low-VBS popular films (Twilight VBS 30 < 55). VBS's Bayesian shrinkage means a
-# low-vote film that still scores high has genuinely strong ratings. 55→60 trims
-# the weak tail (El verano 55.0, Mirrored Mind 57.7, Carrie Pilby 57.1) while
-# keeping the obscure-but-excellent matches a vote floor would have killed.
+# BYW quality floor (VBS >= 60 trims weak tail without cutting obscure arthouse) and anti-vector penalty.
 BYW_MIN_VBS = 60
-# Cuánto se penaliza al decil más parecido al anti-vector. 0.6 era el factor
-# del tramo suave de BYW y se conserva: lo que cambió el 2026-09-01 es QUIÉN
-# entra, no cuánto se le baja.
 BYW_ANTI_VECTOR_DEMOTE_FACTOR = 0.6
 
 # Global evocative themes rotating independently of user clusters
@@ -333,21 +280,7 @@ def _get_signal_c_thresholds(user_movie_count: int) -> dict:
 
 def _score_anchor_candidate(rating, watched_date, now, watch_count: int = 1,
                             neutral_decay: float = 0.5) -> float:
-    """
-    Combine rating quality with recency decay and rewatch boost.
-    Half-life: 730 days. No floor — decay is unbounded so recent high-rated films
-    correctly beat old liked-only films even when all history is 2-5 years old.
-    Handles rating=None (liked-only movies) by defaulting to 3.5.
-
-    `neutral_decay` es lo que vale una fila SIN `watched_date`. Era un `days_ago = 730`
-    fijo, o sea 0.5 clavado, y eso **castiga el dato ausente**: medido el 2026-08-11 sobre
-    user 212, después de que reimportar su ZIP dejara al 51% de su biblioteca sin fecha,
-    Fight Club con un 5.0 puntuaba **0.500** mientras Spider-Man: Brand New Day con un 4.5
-    reciente sacaba **0.895**. BYW anclaba en lo último visto por goleada, y devolvía seis
-    películas de Spider-Man. El llamador pasa ahora la MEDIANA del decay de las filas
-    fechadas del propio usuario, que se calibra sola y baja con el tiempo igual que el
-    resto — misma corrección que en `clustering_service` (ver su bloque de `neutro`).
-    """
+    """Combine rating quality, 730d recency decay (neutral_decay when undated), and rewatch boost."""
     from datetime import timezone
     effective_rating = rating if rating is not None else 3.5
 
@@ -356,29 +289,23 @@ def _score_anchor_candidate(rating, watched_date, now, watch_count: int = 1,
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
 
-    if watched_date:
-        decay = 0.5 ** (max(0, (now - watched_date).days) / 730)
-    else:
-        decay = neutral_decay
+    decay = 0.5 ** (max(0, (now - watched_date).days) / 730) if watched_date else neutral_decay
     rewatch_boost = min(1.0 + (watch_count - 1) * 0.15, 1.4)
     return (effective_rating / 5.0) * decay * rewatch_boost
 
 
-# Hidden Gems: how known is too known, and how wide the affinity pool is.
-# 100k IMDb votes measured best of 50k/100k/200k — 50k narrows the universe so
-# hard that different users start sharing the row again (overlap 5.0/10 vs 1.3).
 SIGNAL_C_MAX_VOTES = 100_000
-SIGNAL_C_POOL = 600  # over-fetch: the vote ceiling is applied after this pool
-
-# On Your Radar: how many slots go to "what is coming" before "what is coming
-# for you" takes over. 5 makes the row read like the old popularity-only one;
-# 2 and 3 measure the same, 3 keeps a fuller headline.
+SIGNAL_C_POOL = 600
 RADAR_HEADLINES = 3
-
-# Prior de década para las filas de mood (niche_picks). Suavizado: cuanto más alto,
-# más suave. 4.0 medido el 2026-08-11 — ver el bloque en get_niche_picks_section.
 NICHE_ERA_ALPHA = 4.0
 
+
+
+def _cosine_sim(vec, center_norm: np.ndarray) -> float:
+    """Cosine similarity against a pre-normalized unit vector."""
+    v = np.asarray(vec, dtype=np.float32)
+    denom = float(np.linalg.norm(v))
+    return float(np.dot(v, center_norm) / denom) if denom > 0 else 0.0
 
 
 def _apply_exoticism_boost(score: float, original_language: str) -> float:
@@ -703,14 +630,11 @@ class RecommendationEngine:
                 scores_map = {res["movie_id"]: res["score"] for res in similar_results}
                 if anti_vector_np is not None:
                     cand_ids = [tid for tid in target_ids if tid in movie_map]
-                    if cand_ids:
+                    anti_norm = float(np.linalg.norm(anti_vector_np))
+                    if cand_ids and anti_norm > 0:
                         cand_vecs = await qdrant.get_vectors_batch(cand_ids)
-                        anti_norm = float(np.linalg.norm(anti_vector_np))
-                        cos_by_id = {
-                            tid: float(np.dot(np.array(vec), anti_vector_np) / (np.linalg.norm(np.array(vec)) * anti_norm))
-                            for tid, vec in cand_vecs.items()
-                            if anti_norm > 0 and np.linalg.norm(np.array(vec)) > 0
-                        }
+                        anti_unit = anti_vector_np / anti_norm
+                        cos_by_id = {tid: _cosine_sim(vec, anti_unit) for tid, vec in cand_vecs.items()}
                         for tid in most_anti_similar(cos_by_id):
                             scores_map[tid] = scores_map.get(tid, 0) * BYW_ANTI_VECTOR_DEMOTE_FACTOR
 
@@ -884,18 +808,7 @@ class RecommendationEngine:
         if not filtered:
             return FeedSection(id="niche_picks", title=theme["title"], items=[])
 
-        # Prior de década. Esta fila es género + calidad y NO mira al usuario, así que
-        # ordenar por VBS devuelve el canon de ese género — y el cine antiguo del catálogo
-        # está filtrado por supervivencia (VBS medio 66.0 pre-1975 contra 57.2 del moderno).
-        # Resultado medido el 2026-08-11 en `Comfort Watch` de user 212: **45% anterior a
-        # 1975** cuando su biblioteca es el **1%**. Chaplin, Keaton y Wilder para alguien
-        # cuyo gusto empieza en los 2000.
-        #
-        # peso = (cuota del usuario en esa década + ALFA) / (1 + ALFA). Nunca elimina, baja.
-        # ALFA=4.0 medido contra cuatro perfiles de época construidos a propósito: corrige
-        # al de gusto moderno (40%→5% pre-75) y **le da MÁS clásico al que ama el clásico**
-        # (40%→80%). La coherencia con la biblioteca sube en los cuatro. Con ALFA≤1 el prior
-        # domina y borra el cine antiguo del todo, que es cambiar un extremo por otro.
+        # Decade prior: survival bias inflates pre-1975 VBS averages; smooth with user's liked-decade share.
         decadas = await db.execute(
             select(Movie.year)
             .join(UserRating, UserRating.movie_id == Movie.id)
@@ -967,20 +880,12 @@ class RecommendationEngine:
             # far less hub-prone than the mean of a whole library.
             global_center = await self._user_center_vector(user_id, db)
 
-            # Affinity-ordered pool. The old pool was `ORDER BY vectorbox_score
-            # DESC LIMIT 200` over ~1.4-3.8k eligible films: the top 200 by score
-            # are almost the same 200 for everyone, so three different users
-            # shared 2.7 of their 10 gems and the row read as a canon list.
-            # Ordering the pool by proximity to the user's centre instead drops
-            # that overlap to 1.3/10 (measured 2026-08-04, MMR included) at a
-            # cost of ~3 VBS points. Quality still decides the RANKING (0.7/0.3);
-            # it just no longer decides who is allowed in the room.
+            # Order the candidate pool by affinity to user's taste center so quality doesn't surface an identical canon.
             affinity_ids: List[int] = []
             if global_center is not None:
                 try:
                     hits = await self.qdrant.search_similar(
-                        query_vector=(global_center.tolist() if hasattr(global_center, "tolist")
-                                      else list(global_center)),
+                        query_vector=(global_center.tolist() if hasattr(global_center, "tolist") else list(global_center)),
                         limit=SIGNAL_C_POOL,
                         filters={
                             "min_vectorbox_score": thresholds["min_score"],
@@ -988,99 +893,59 @@ class RecommendationEngine:
                             **({"exclude_tmdb_ids": list(seen_ids)} if seen_ids else {}),
                         },
                     )
-                    affinity_ids = [int((h.get("metadata") or {}).get("tmdb_id") or h["movie_id"])
-                                    for h in hits]
+                    affinity_ids = [int((h.get("metadata") or {}).get("tmdb_id") or h["movie_id"]) for h in hits]
                 except Exception as e:
                     logger.warning(f"[Signal C] affinity pool failed, falling back to score order: {e}")
 
-            # F8: rail constraints applied in-query (wide 200-pool, no starvation).
-            _flt = _movie_filter_clauses(filters)
-
-            result = await db.execute(
+            base_gems_q = (
                 select(Movie)
                 .where(*movie_quality_gate(include_shorts))
-                # Enriched-vector gate: hidden gems is a "trust us" quality claim —
-                # never surface films whose vector/description is still legacy-recipe
                 .where(Movie.has_enriched_embedding.is_(True))
                 .where(Movie.vectorbox_score >= thresholds["min_score"])
-                # Fame ceiling on IMDb votes, NOT the old `popularity <= 30-40`.
-                # TMDB popularity decays with time: only 150 of 20.339 catalogue
-                # films exceed 30 and the p99 is 25.5, so that cap excluded ~0.7%
-                # and let Rear Window (568k votes, popularity 11) sit in a row
-                # called Hidden Gems. Vote count is what "how known is this"
-                # actually means. Measured: median of the row drops from ~137-196k
-                # votes to ~35-54k, VBS 94.9 -> ~90.
                 .where(Movie.imdb_vote_count <= SIGNAL_C_MAX_VOTES)
                 .where(Movie.vote_count >= thresholds["min_votes"])
                 .where(Movie.id.notin_(excluded_internal_ids) if excluded_internal_ids else True)
-                .where(*_flt)
-                .where(Movie.tmdb_id.in_(affinity_ids) if affinity_ids else True)
+                .where(*_movie_filter_clauses(filters))
                 .order_by(desc(Movie.vectorbox_score))
-                .limit(200 if not affinity_ids else SIGNAL_C_POOL)
             )
-            candidates = result.scalars().all()
+
+            candidates = (
+                await db.execute(
+                    base_gems_q
+                    .where(Movie.tmdb_id.in_(affinity_ids) if affinity_ids else True)
+                    .limit(SIGNAL_C_POOL if affinity_ids else 200)
+                )
+            ).scalars().all()
             if affinity_ids:
-                # Keep the AFFINITY order, not the score order — sorting the pool
-                # by score again would put the same canon back at the front and
-                # undo the whole change (measured: overlap stayed at 2.3/10
-                # instead of dropping to 1.3 until this line was fixed).
+                # Preserve affinity ordering rather than re-sorting by VBS.
                 rank_of = {tid: i for i, tid in enumerate(affinity_ids)}
                 candidates = sorted(candidates, key=lambda m: rank_of.get(m.tmdb_id, 10**6))[:200]
-                # Post-filter survival: the vote ceiling and the rail filters are
-                # applied AFTER the affinity pool, so log what got through. A pool
-                # that starves here silently is the failure this note exists for.
-                logger.info(f"[Signal C] affinity pool {len(affinity_ids)} -> {len(candidates)} "
-                            f"survived the vote ceiling and rail filters")
+                logger.info(f"[Signal C] affinity pool {len(affinity_ids)} -> {len(candidates)} survived filters")
                 if len(candidates) < 20:
                     logger.warning("[Signal C] affinity pool starved; widening to score order")
-                    candidates = (await db.execute(
-                        select(Movie)
-                        .where(*movie_quality_gate(include_shorts))
-                        .where(Movie.has_enriched_embedding.is_(True))
-                        .where(Movie.vectorbox_score >= thresholds["min_score"])
-                        .where(Movie.imdb_vote_count <= SIGNAL_C_MAX_VOTES)
-                        .where(Movie.vote_count >= thresholds["min_votes"])
-                        .where(Movie.id.notin_(excluded_internal_ids) if excluded_internal_ids else True)
-                        .where(*_flt)
-                        .order_by(desc(Movie.vectorbox_score))
-                        .limit(200)
-                    )).scalars().all()
-            
+                    candidates = (await db.execute(base_gems_q.limit(200))).scalars().all()
+
             if not candidates:
                 span.set_attribute("result_count", 0)
                 return FeedSection(id="hidden_gems", title="Hidden Gems", items=[])
 
-            # Step 3 moved up to 2a — the centre now also orders the pool.
+            candidate_vectors_map = await self.qdrant.get_vectors_batch([m.tmdb_id for m in candidates])
+            center_norm = (
+                global_center / (float(np.linalg.norm(global_center)) or 1.0)
+                if global_center is not None else None
+            )
 
-            # Step 4: Fetch candidate vectors in batch and score
-            candidate_tmdb_ids = [m.tmdb_id for m in candidates]
-            candidate_vectors_map = await self.qdrant.get_vectors_batch(candidate_tmdb_ids)
-            
             mmr_candidates = []
             for movie in candidates:
-                # Base score from VectorBox quality (scaled 0-1)
-                quality_score = (movie.vectorbox_score / 100.0)
-                
-                # Similarity signal (if available) - default 0.5 to not penalize
-                similarity_score = 0.5
-                if global_center is not None:
-                    vec = candidate_vectors_map.get(movie.tmdb_id)
-                    if vec is not None:
-                        vec_np = np.array(vec)
-                        # Cosine similarity (assuming normalized vectors)
-                        similarity_score = float(np.dot(vec_np, global_center) / (np.linalg.norm(vec_np) * np.linalg.norm(global_center)))
-                
-                # Combine Score: 70% Quality + 30% Profile Similarity
+                quality_score = movie.vectorbox_score / 100.0
+                vec = candidate_vectors_map.get(movie.tmdb_id) if center_norm is not None else None
+                similarity_score = _cosine_sim(vec, center_norm) if vec is not None else 0.5
                 combined_score = (quality_score * 0.7) + (similarity_score * 0.3)
-                
-                # Apply Exoticism Boost (implemented helper)
-                boosted_score = _apply_exoticism_boost(combined_score, movie.original_language)
-                
                 mmr_candidates.append({
                     "movie_id": movie.id,
                     "tmdb_id": movie.tmdb_id,
-                    "score": boosted_score,
-                    "movie": movie
+                    "score": _apply_exoticism_boost(combined_score, movie.original_language),
+                    "movie": movie,
                 })
             
             # Re-sort by boosted score
@@ -1173,6 +1038,44 @@ class RecommendationEngine:
             items=items
         )
 
+    async def _random_discovery_section(
+        self,
+        user_id: int,
+        db: AsyncSession,
+        tmdb: TMDBClient,
+        seen_ids: Set[int],
+        country: str,
+        *,
+        provider_service: ProviderService = None,
+        filters: Dict = None,
+        include_shorts: bool = False,
+        section_id: str,
+        title: str,
+        clauses: list,
+        fetch_limit: int,
+        contrib_type: str,
+        contrib_label: str,
+    ) -> Optional[FeedSection]:
+        """Shared random-sampled discovery section builder."""
+        excluded_internal_ids = await get_excluded_movie_ids(db, user_id)
+        q = apply_rail_filters(
+            select(Movie).where(*movie_quality_gate(include_shorts)).where(*clauses),
+            filters,
+        )
+        if excluded_internal_ids:
+            q = q.where(Movie.id.notin_(excluded_internal_ids))
+        candidates = (await db.execute(q.order_by(func.random()).limit(fetch_limit))).scalars().all()
+        sample = [m for m in candidates if m.tmdb_id not in seen_ids][:10]
+        if not sample:
+            return None
+        items = await hydrate_feed_items(
+            self, sample, country, tmdb,
+            provider_service=provider_service,
+            contributors_fn=lambda _: [{"type": contrib_type, "label": contrib_label}],
+            seen_ids=seen_ids,
+        )
+        return FeedSection(id=section_id, title=title, items=items)
+
     async def get_wildcard_section(
         self,
         user_id: int,
@@ -1184,53 +1087,23 @@ class RecommendationEngine:
         filters: Dict = None,
         include_shorts: bool = False,
     ) -> Optional[FeedSection]:
-        """Wildcard Section: Outside Your Comfort Zone.
-
-        Excludes the user's top-3 most-loved genres (rating-weighted). The old
-        path took the OR-union of dominant_genres across the 3 biggest clusters,
-        which routinely covered 6-8 genres and over-restricted the pool (user 212
-        was down to 161 candidates; with top-3 the pool is 542 — 3.4×).
-        """
+        """Wildcard Section: Outside Your Comfort Zone (excludes top-3 rating-weighted genres)."""
         from services.clustering_service import ClusteringService
         prefs = await ClusteringService.get_user_genre_preferences(user_id, db)
-        excluded_genres = {g for g, _ in prefs[:3]}
-
+        excluded_genres = [g for g, _ in prefs[:3]]
         if not excluded_genres:
             return None
-
-        excluded_internal_ids = await get_excluded_movie_ids(db, user_id)
-
-        excluded_array = list(excluded_genres)
-        q = apply_rail_filters(
-            select(Movie)
-            .where(*movie_quality_gate(include_shorts))
-            .where(Movie.vectorbox_score >= 45)
-            .where(Movie.vote_average > 7.0)
-            .where(Movie.vote_count > 100)
-            .where(~Movie.genres.overlap(excluded_array)),
-            filters,
-        )
-        if excluded_internal_ids:
-            q = q.where(Movie.id.notin_(excluded_internal_ids))
-        q = q.order_by(func.random()).limit(50)
-        result = await db.execute(q)
-        wildcard_candidates = [m for m in result.scalars().all() if m.tmdb_id not in seen_ids]
-
-        if not wildcard_candidates:
-            return None
-
-        sample = wildcard_candidates[:10]
-        items = await hydrate_feed_items(
-            self, sample, country, tmdb,
-            provider_service=provider_service,
-            contributors_fn=lambda _: [{"type": "vibe", "label": "Outside your comfort zone"}],
-            seen_ids=seen_ids,
-        )
-
-        return FeedSection(
-            id="wildcard",
-            title="Outside Your Comfort Zone",
-            items=items
+        return await self._random_discovery_section(
+            user_id, db, tmdb, seen_ids, country,
+            provider_service=provider_service, filters=filters, include_shorts=include_shorts,
+            section_id="wildcard", title="Outside Your Comfort Zone",
+            clauses=[
+                Movie.vectorbox_score >= 45,
+                Movie.vote_average > 7.0,
+                Movie.vote_count > 100,
+                ~Movie.genres.overlap(excluded_genres),
+            ],
+            fetch_limit=50, contrib_type="vibe", contrib_label="Outside your comfort zone",
         )
 
     async def get_random_recommendations_section(
@@ -1244,43 +1117,13 @@ class RecommendationEngine:
         filters: Dict = None,
         include_shorts: bool = False,
     ) -> Optional[FeedSection]:
-        """Random Picks"""
-        excluded_internal_ids = await get_excluded_movie_ids(db, user_id)
-
-        # Fetches 30 to show ~12 — the thinnest margin of any metadata row, and
-        # it showed: 2.2 of 12 survived a min_vectorbox_score=80 post-filter.
-        q = apply_rail_filters(
-            select(Movie)
-            .where(*movie_quality_gate(include_shorts))
-            .where(Movie.vectorbox_score.between(1, 99)),
-            filters,
-        )
-        if excluded_internal_ids:
-            q = q.where(Movie.id.notin_(excluded_internal_ids))
-        q = q.order_by(func.random()).limit(30)
-        result = await db.execute(q)
-        candidates = result.scalars().all()
-
-        unseen_candidates = [m for m in candidates if m.tmdb_id not in seen_ids]
-
-        if not unseen_candidates:
-            return None
-
-        sample = unseen_candidates[:10]
-        items = await hydrate_feed_items(
-            self, sample, country, tmdb,
-            provider_service=provider_service,
-            contributors_fn=lambda _: [{"type": "crowd", "label": "High quality discovery"}],
-            seen_ids=seen_ids,
-        )
-
-        return FeedSection(
-            id="random_picks", 
-            # "Top" no: la fila tira de todo el catálogo sobre la puerta de calidad
-            # (VBS 1-99 medido: media 61, mínimo 46). Prometer "top" y servir el
-            # montón entero desgasta la marca a cambio de una palabra.
-            title="Random Picks",
-            items=items
+        """Random Picks."""
+        return await self._random_discovery_section(
+            user_id, db, tmdb, seen_ids, country,
+            provider_service=provider_service, filters=filters, include_shorts=include_shorts,
+            section_id="random_picks", title="Random Picks",
+            clauses=[Movie.vectorbox_score.between(1, 99)],
+            fetch_limit=30, contrib_type="crowd", contrib_label="High quality discovery",
         )
 
     async def get_popular_on_letterboxd_section(
@@ -1330,29 +1173,17 @@ class RecommendationEngine:
 
         excluded_tmdb_ids = await get_excluded_tmdb_ids(db, user_id)
 
-        # Batch-fetch providers (no N+1)
-        if provider_service and fetched_movies:
-            internal_ids = [m.id for m in fetched_movies]
-            providers_map = await provider_service.get_providers_batch(internal_ids, country)
-        else:
-            providers_map = {}
-        
-        items = []
-        for tmdb_id in popular_ids:
-            if tmdb_id in excluded_tmdb_ids:
-                continue
-            movie = movies_map.get(tmdb_id)
-            if movie:
-                p_data = providers_map.get(movie.id, [])
-                flat_providers = [p["provider_name"] for p in p_data]
-                item = await self.create_feed_item(
-                    movie, None, country, tmdb,
-                    streaming_providers=flat_providers
-                )
-                scraped_lb = rating_by_tmdb.get(tmdb_id)
-                if scraped_lb:
-                    item.letterboxd_rating = scraped_lb
-                items.append(item)
+        items = await hydrate_feed_items(
+            self,
+            [movies_map[tid] for tid in popular_ids if tid not in excluded_tmdb_ids and tid in movies_map],
+            country,
+            tmdb,
+            provider_service=provider_service,
+        )
+        for item in items:
+            scraped_lb = rating_by_tmdb.get(item.id)
+            if scraped_lb:
+                item.letterboxd_rating = scraped_lb
                 
         if not items:
             return None
@@ -1394,39 +1225,9 @@ class RecommendationEngine:
         filters: Dict = None,
         include_shorts: bool = False,
     ) -> Optional[FeedSection]:
-        """Lo que se va del streaming en los próximos días.
-
-        Es la única fila del feed con caducidad real: el resto recomienda algo que
-        seguirá ahí mañana, ésta dice "te quedan cuatro días".
-
-        **Sólo aparece si el usuario tiene servicios elegidos**, y no es una preferencia
-        de interfaz: es la única forma de que la fila no mienta. Medido el 2026-08-17,
-        de las 21 películas que se iban, **CERO estaban en un solo servicio** — 11 en
-        dos, y Space Jam en SIETE. Sin saber qué tienes contratado, "se va" significa
-        "se va de uno de los varios sitios donde vive", que no es urgente para nadie.
-        Con tu selección sí se puede responder: se va **de los tuyos** y no te queda en
-        ningún otro de los tuyos. Que siga en Prime es irrelevante si no tienes Prime.
-
-        **Ordenar sólo por fecha no valía**, y se vio al mirar la salida: de 12 huecos
-        sólo 3 eran urgentes de verdad (hoy, mañana, 2 días) y los otros 9 se iban en
-        películas a 18-28 días, dejando fuera del corte a Riders of Justice (VBS 81) y
-        Elena (75) que se iban en la misma ventana. La urgencia manda mientras es
-        urgente; pasada una semana, "se va" es sólo una etiqueta y decide la calidad.
-        De ahí cabeza por FECHA (≤ URGENTE_DIAS) y cola por VBS — el mismo reparto
-        cabeza/cola que usa `get_upcoming_section`, allí con afinidad. Si la cola sale
-        genérica, el siguiente paso es afinidad como allí; VBS es lo que ya está
-        cargado y no cuesta una lectura más.
-
-        Los datos los ingiere la fase 11 del orquestador desde MovieOfTheNight. Su
-        ventana es corta: medido el 2026-08-17, con la ingesta parada cinco días las
-        candidatas con calidad habían caído de 41 a 3 — no se rompió nada, es que
-        habían caducado. Si la fase 11 no corre a diario, esta fila se apaga sola,
-        que es el comportamiento correcto: mejor sin fila que con fechas mentirosas.
-        """
+        """Expiring titles from user's chosen services (requires selected provider_ids so 'leaving' means truly losing access)."""
         from models.database import StreamingChange
         from services.streaming_availability_client import nombre_servicio, SERVICE_TO_TMDB_PROVIDER
-        # Diferido: `recommendation_service` importa de este módulo, así que arriba
-        # sería circular. El umbral vive allí y sólo allí (CLAUDE.md).
         from services.recommendation_service import MIN_QUALITY_SCORE
 
         pedidos = set((filters or {}).get("provider_ids") or [])
@@ -1435,57 +1236,35 @@ class RecommendationEngine:
 
         ahora = datetime.now(timezone.utc)
         proximas = (
-            select(Movie, StreamingChange.service, StreamingChange.effective_at,
-                   MovieAvailability.providers)
+            select(Movie, StreamingChange.service, StreamingChange.effective_at, MovieAvailability.providers)
             .join(StreamingChange, StreamingChange.tmdb_id == Movie.tmdb_id)
-            .outerjoin(MovieAvailability,
-                       (MovieAvailability.movie_id == Movie.id)
-                       & (MovieAvailability.country_code == (country or "ES").upper()))
+            .outerjoin(
+                MovieAvailability,
+                (MovieAvailability.movie_id == Movie.id)
+                & (MovieAvailability.country_code == (country or "ES").upper()),
+            )
             .where(StreamingChange.change_type == "expiring")
             .where(StreamingChange.country_code == (country or "ES").lower())
             .where(StreamingChange.effective_at > ahora)
             .where(*movie_quality_gate(include_shorts))
             .where(Movie.vectorbox_score >= MIN_QUALITY_SCORE)
             .where(Movie.tmdb_id.notin_(seen_ids) if seen_ids else True)
+            .where(StreamingChange.service.in_([s for s, pid in SERVICE_TO_TMDB_PROVIDER.items() if pid in pedidos]))
             .order_by(StreamingChange.effective_at.asc())
         )
-        # Se va de UNO DE LOS TUYOS: mirar de qué servicio sale, no en cuál está.
-        # Si eliges un servicio del que no tenemos datos (Movistar), la lista sale
-        # vacía y la fila se oculta — es la respuesta honesta, no un fallo.
-        proximas = proximas.where(StreamingChange.service.in_(
-            [s for s, pid in SERVICE_TO_TMDB_PROVIDER.items() if pid in pedidos]
-        ))
-        # `provider_ids` NO se le pasa a apply_rail_filters aquí. Dos motivos, y el
-        # segundo rompía: (1) sobra — el criterio de esta fila no es "está en tus
-        # servicios" sino "se va de uno tuyo y no te queda en otro", que se resuelve
-        # abajo; (2) su EXISTS va contra `movie_availability`, que esta consulta ya
-        # une, y SQLAlchemy auto-correlaciona la subconsulta contra la unión externa
-        # dejándola sin FROM ("returned no FROM clauses due to auto-correlation").
+        # Skip provider_ids in apply_rail_filters: MovieAvailability is already outer-joined above and EXISTS would auto-correlate.
         otros_filtros = {k: v for k, v in (filters or {}).items() if k != "provider_ids"}
         filas = (await db.execute(apply_rail_filters(proximas, otros_filtros or None))).all()
 
-        # Una película puede salir de dos servicios el mismo mes: se queda la fecha
-        # más próxima, que es la que aprieta.
         vistas: Set[int] = set()
         unicas = []
         for movie, service, effective_at, provs in filas:
             if movie.tmdb_id in vistas:
                 continue
-            # ...y si TE queda en otro servicio TUYO, no se va: se muda. `provs` es la
-            # disponibilidad actual, o sea que incluye el que abandona — se descuenta.
             que_deja = SERVICE_TO_TMDB_PROVIDER.get(service)
             en_tmdb = {p.get("provider_id") for p in (provs or [])}
-            # El catálogo `prime` de MovieOfTheNight INCLUYE los Amazon Channels (AMC,
-            # MGM, Lionsgate...), que son suscripciones de pago aparte dentro de Prime.
-            # TMDB los cuenta como proveedores distintos, y tiene razón: con Prime a
-            # secas no puedes verlas. Sin este cruce, "se va de Prime" se anunciaba
-            # sobre películas que el usuario no podía ver — medido 2026-08-19 con
-            # Frantic y Payback, que MotN daba como Prime y sólo están en AMC Channels
-            # y Tivify. Se exige que TMDB confirme el servicio que la abandona.
-            if que_deja not in en_tmdb:
-                continue
-            # ...y si TE queda en otro servicio TUYO, no se va: se muda.
-            if (en_tmdb & pedidos) - {que_deja}:
+            # Require TMDB confirmation of the leaving provider (filters out Prime Channels false positives) and ensure not on another user service.
+            if que_deja not in en_tmdb or (en_tmdb & pedidos) - {que_deja}:
                 continue
             vistas.add(movie.tmdb_id)
             unicas.append((movie, service, effective_at))
@@ -1601,16 +1380,12 @@ class RecommendationEngine:
             if center is not None:
                 vecs = await self.qdrant.get_vectors_batch([m.tmdb_id for m in tail])
                 if vecs:
-                    cn = center / (np.linalg.norm(center) or 1.0)
-
-                    def affinity(movie):
-                        v = vecs.get(movie.tmdb_id)
-                        if v is None:
-                            return -1.0
-                        v = np.asarray(v, dtype=np.float32)
-                        return float(np.dot(v, cn) / (np.linalg.norm(v) or 1.0))
-
-                    tail = sorted(tail, key=affinity, reverse=True)
+                    cn = center / (float(np.linalg.norm(center)) or 1.0)
+                    tail = sorted(
+                        tail,
+                        key=lambda m: _cosine_sim(vecs[m.tmdb_id], cn) if m.tmdb_id in vecs else -1.0,
+                        reverse=True,
+                    )
         candidates = [m for m in (headlines + tail)[:20] if m.tmdb_id not in seen_ids]
 
         def _upcoming_contrib(movie):

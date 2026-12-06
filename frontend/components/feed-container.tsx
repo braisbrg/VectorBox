@@ -326,7 +326,6 @@ export function FeedContainer({
                         registeredUsers={registeredUsers || [{ id: userId, username: "" }]}
                         activeSessionUserId={userId}
                         onUploadSuccess={() => window.location.reload()}
-                        onUserCreated={() => {}}
                     />
                 </div>
             </div>

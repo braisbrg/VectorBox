@@ -156,27 +156,8 @@ async def get_feed(
         if streaming_providers:
             provider_ids = [int(x) for x in streaming_providers.split(",") if x.strip()]
         
-        # Decision (2026-05-17): users with sub-clustering ratings (e.g. just
-        # migrated from a guest with 3 rated films, or a fresh ZIP that's
-        # still enriching in background) should NOT see "data incomplete".
-        # The feed pipeline already gracefully degrades — personalized
-        # sections (BYW, Picked For You, Cult Actor) return None when their
-        # input signals are too sparse, and we filter those out client-side.
-        # Non-personalized sections (Hidden Gems, Niche Picks, Upcoming,
-        # Random Picks, Popular on Letterboxd) work fine without clusters.
-        # Old "data incomplete" gate forced a ZIP/onboarding wall on every
-        # sub-threshold user — same friction as the guest cap we already
-        # removed.
-
-        # Services are now injected
         feed_service = FeedService(qdrant=qdrant, embedding_service=embedding)
-        
-        # `scope=watchlist` ya no monta un feed aparte: es un FILTRO sobre el feed de
-        # siempre (2026-08-17). El de antes eran tres ORDER BY sueltos, así que se
-        # perdía el motor entero — y "Top Rated in Your Watchlist" ordenaba por una
-        # columna nullable sin `.nullslast()`, o sea que abría con las 17 películas SIN
-        # puntuar de u212. Ahora "joyas ocultas" o "tus directores" salen de tu lista.
-        # Delegate parallel execution to the service
+        # `scope=watchlist` applies watchlist as a filter on the full feed rather than separate ORDER BYs.
         return await feed_service.get_main_feed(
             user_id=user_id,
             country_code=country_code,
@@ -489,6 +470,18 @@ async def get_hidden_gems_row(
         raise HTTPException(status_code=500, detail="Failed to generate hidden gems")
 
 
+async def _execute_flag_upsert(
+    db: AsyncSession,
+    background_tasks: BackgroundTasks,
+    user_id: int,
+    stmt,
+) -> None:
+    """Execute an atomic UserRating upsert and schedule background feed cache invalidation."""
+    await db.execute(stmt)
+    await db.commit()
+    background_tasks.add_task(_invalidate_user_feed_cache, user_id)
+
+
 @router.post("/reject/{tmdb_id}")
 @limiter.limit("60/minute")
 async def reject_movie(
@@ -498,36 +491,15 @@ async def reject_movie(
     current_user: TokenResponse = Depends(get_current_or_anonymous_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Mark a movie as 'Not Interested'. Upserts UserRating with is_rejected=True.
-
-    Cache invalidation runs as a background task — same pattern as
-    mark_watched: keep the response fast so rapid-fire clicks don't
-    stack the SCAN+DELETE inside the request path.
-    """
-    user_id = current_user.user_id
+    """Mark a movie as 'Not Interested'."""
     movie = await get_movie_by_tmdb_or_404(db, tmdb_id)
-
-    # CONC-1 parity with /onboarding/rate: atomic INSERT … ON CONFLICT so two
-    # concurrent rejects (double-click) can't both pass a "not exists" check
-    # and collide on the user/movie unique index → 500. On conflict only
-    # is_rejected flips; the rest of the row is preserved.
-    await db.execute(
-        pg_insert(UserRating)
-        .values(
-            user_id=user_id,
-            movie_id=movie.id,
-            is_rejected=True,
-            is_watched=False,
-        )
-        .on_conflict_do_update(
-            index_elements=[UserRating.user_id, UserRating.movie_id],
-            set_={"is_rejected": True},
-        )
+    stmt = pg_insert(UserRating).values(
+        user_id=current_user.user_id, movie_id=movie.id, is_rejected=True, is_watched=False
+    ).on_conflict_do_update(
+        index_elements=[UserRating.user_id, UserRating.movie_id],
+        set_={"is_rejected": True},
     )
-    await db.commit()
-
-    background_tasks.add_task(_invalidate_user_feed_cache, user_id)
-
+    await _execute_flag_upsert(db, background_tasks, current_user.user_id, stmt)
     return {"status": "ok", "tmdb_id": tmdb_id, "rejected": True}
 
 
@@ -537,27 +509,17 @@ async def get_rejected_movies(
     db: AsyncSession = Depends(get_db),
 ):
     """List all movies the user has marked as 'Not Interested'."""
-    user_id = current_user.user_id
-
-    result = await db.execute(
-        select(Movie.tmdb_id, Movie.title, Movie.year, Movie.poster_path)
-        .join(UserRating, Movie.id == UserRating.movie_id)
-        .where(
-            UserRating.user_id == user_id,
-            UserRating.is_rejected.is_(True),
+    rows = (
+        await db.execute(
+            select(Movie.tmdb_id, Movie.title, Movie.year, Movie.poster_path)
+            .join(UserRating, Movie.id == UserRating.movie_id)
+            .where(UserRating.user_id == current_user.user_id, UserRating.is_rejected.is_(True))
+            .order_by(UserRating.created_at.desc())
         )
-        .order_by(UserRating.created_at.desc())
-    )
-    rows = result.all()
-
+    ).all()
     return [
-        {
-            "tmdb_id": row.tmdb_id,
-            "title": row.title,
-            "year": row.year,
-            "poster_path": row.poster_path,
-        }
-        for row in rows
+        {"tmdb_id": r.tmdb_id, "title": r.title, "year": r.year, "poster_path": r.poster_path}
+        for r in rows
     ]
 
 
@@ -572,23 +534,14 @@ async def unreject_movie(
     """Undo a 'Not Interested' rejection."""
     user_id = current_user.user_id
     movie = await get_movie_by_tmdb_or_404(db, tmdb_id)
-
-    existing_result = await db.execute(
-        select(UserRating).where(
-            UserRating.user_id == user_id,
-            UserRating.movie_id == movie.id,
-        )
-    )
-    existing = existing_result.scalar_one_or_none()
-
+    existing = (
+        await db.execute(select(UserRating).where(UserRating.user_id == user_id, UserRating.movie_id == movie.id))
+    ).scalar_one_or_none()
     if not existing or not existing.is_rejected:
         raise HTTPException(status_code=404, detail="Movie is not rejected")
-
     existing.is_rejected = False
     await db.commit()
-
     await _invalidate_user_feed_cache(user_id)
-
     return {"status": "ok", "tmdb_id": tmdb_id, "rejected": False}
 
 
@@ -601,39 +554,15 @@ async def mark_watched(
     current_user: TokenResponse = Depends(get_current_or_anonymous_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Mark a movie as watched from the web (no date or rewatch info available).
-
-    Cache invalidation runs as a background task so the response returns
-    immediately. Otherwise rapid-fire clicks ("watched 3 films in a row")
-    were stacking the SCAN+DELETE inside the request path; each next click
-    waited for the previous one to finish, and the feed refetch the
-    frontend triggered after each click could land before the next commit
-    propagated → user saw the just-watched film reappear in the feed.
-    """
-    user_id = current_user.user_id
+    """Mark a movie as watched from the web (watch_count=0 sentinel preserves existing watch_count on conflict)."""
     movie = await get_movie_by_tmdb_or_404(db, tmdb_id)
-
-    # CONC-1 parity with /onboarding/rate: atomic upsert. On conflict only
-    # is_watched flips — an existing row keeps its real watch_count; the
-    # insert path uses watch_count=0 ("marked from web" sentinel, see
-    # _web_watches_query).
-    await db.execute(
-        pg_insert(UserRating)
-        .values(
-            user_id=user_id,
-            movie_id=movie.id,
-            is_watched=True,
-            watch_count=0,
-        )
-        .on_conflict_do_update(
-            index_elements=[UserRating.user_id, UserRating.movie_id],
-            set_={"is_watched": True},
-        )
+    stmt = pg_insert(UserRating).values(
+        user_id=current_user.user_id, movie_id=movie.id, is_watched=True, watch_count=0
+    ).on_conflict_do_update(
+        index_elements=[UserRating.user_id, UserRating.movie_id],
+        set_={"is_watched": True},
     )
-    await db.commit()
-
-    background_tasks.add_task(_invalidate_user_feed_cache, user_id)
-
+    await _execute_flag_upsert(db, background_tasks, current_user.user_id, stmt)
     return {"status": "ok", "tmdb_id": tmdb_id, "watched": True}
 
 

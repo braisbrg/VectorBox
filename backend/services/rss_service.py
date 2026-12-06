@@ -228,21 +228,25 @@ class RSSService:
                     return
             await self.movie_service.enrich_movie(m)
 
-        # N+1 FIX: Pre-fetch all existing UserRatings for this user in one query.
-        # The loop below previously fired one SELECT per item; now it's a single batch.
-        # We collect all internal movie IDs we already know about from our batch lookups.
-        _known_movie_ids: set[int] = set()
-        for m in movies_by_tmdb.values():
-            _known_movie_ids.add(m.id)
-        for m in movies_by_uri.values():
-            _known_movie_ids.add(m.id)
+        async def _attach_uri_and_enrich(m: Movie, uri: str) -> None:
+            if not m.letterboxd_uri:
+                m.letterboxd_uri = uri
+                try:
+                    await self.db.commit()
+                except Exception as e:
+                    await self.db.rollback()
+                    logger.error(f"DB commit failed updating letterboxd_uri: {e}")
+                    raise
+            await _maybe_enrich(m)
+
+        known_movie_ids = {m.id for m in (*movies_by_tmdb.values(), *movies_by_uri.values())}
 
         existing_ratings_by_movie_id: Dict[int, "UserRating"] = {}
-        if _known_movie_ids:
+        if known_movie_ids:
             _er_result = await self.db.execute(
                 select(UserRating).where(
                     UserRating.user_id == user_id,
-                    UserRating.movie_id.in_(list(_known_movie_ids))
+                    UserRating.movie_id.in_(list(known_movie_ids))
                 )
             )
             existing_ratings_by_movie_id = {ur.movie_id: ur for ur in _er_result.scalars().all()}
@@ -252,32 +256,20 @@ class RSSService:
             try:
                 movie = None
 
-                # 1. Try matching by TMDB ID (Most accurate)
+                # 1. Try matching by TMDB ID (most accurate)
                 if item.get('tmdb_id'):
                     movie = movies_by_tmdb.get(item['tmdb_id'])
-
                     if movie:
-                        # Update URI if missing
-                        if not movie.letterboxd_uri:
-                            movie.letterboxd_uri = item['uri']
-                            try:
-                                await self.db.commit()
-                            except Exception as e:
-                                await self.db.rollback()
-                                logger.error(f"DB commit failed updating letterboxd_uri: {e}")
-                                raise
-                    if movie:
-                        await _maybe_enrich(movie)
+                        await _attach_uri_and_enrich(movie, item['uri'])
 
                 # 2. Fallback: Try matching by Letterboxd URI
                 if not movie:
                     movie = movies_by_uri.get(item['uri'])
-
                     if movie:
-                         logger.info(f"Found movie by URI: {movie.title}")
-                         await _maybe_enrich(movie)
+                        logger.info(f"Found movie by URI: {movie.title}")
+                        await _maybe_enrich(movie)
 
-                # 3. Fallback: Try Title + Year (Only if no TMDB ID was provided)
+                # 3. Fallback: Try Title + Year (only if no TMDB ID was provided)
                 if not movie and item['year'] and not item.get('tmdb_id'):
                     stmt = select(Movie).where(
                         Movie.title == item['title'],
@@ -287,16 +279,7 @@ class RSSService:
                     movie = result.scalar_one_or_none()
                     if movie:
                         logger.info(f"Found movie by Title+Year: {movie.title}")
-                        # Update URI if missing
-                        if not movie.letterboxd_uri:
-                            movie.letterboxd_uri = item['uri']
-                            try:
-                                await self.db.commit()
-                            except Exception as e:
-                                await self.db.rollback()
-                                logger.error(f"DB commit failed updating letterboxd_uri: {e}")
-                                raise
-                        await _maybe_enrich(movie)
+                        await _attach_uri_and_enrich(movie, item['uri'])
                 
                 # 4. If movie doesn't exist, fetch from TMDB and create it
                 if not movie:
@@ -697,15 +680,7 @@ class RSSService:
         runtime = {r[0]: (r[2] or 0.0) for r in meta}
         directors_of = {r[0]: (r[3] or []) for r in meta}
 
-        # Filtros de sesión EN ORIGEN, igual que las filas anchas del feed
-        # (`feed_service._apply_filters`: "the 3 wide rows filter AT SOURCE").
-        # Aquí no hay consulta a Qdrant a la que colgar un filtro de payload —los
-        # candidatos salen de la tabla de vecinos precalculada— así que el origen es
-        # este pool, y `exclude` es la puerta que ya existía para entrar.
-        #
-        # La diferencia importa: post-filtrando, la fusión gastaba sus 50 puestos en
-        # películas que luego se caían y "2010+ y Q>=80 y menos de 90 min" sobrevivía
-        # 0 de 50. Excluyendo antes, esos 50 puestos son 50 películas elegibles.
+        # Apply session filters at source before fusion so top slots stay eligible.
         no_elegibles: set = set()
         sf = session_filters or {}
         if sf:

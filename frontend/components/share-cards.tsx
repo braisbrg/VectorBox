@@ -292,6 +292,18 @@ export function drawBadges(ctx: CanvasRenderingContext2D, x: number, y: number, 
     }
 }
 
+function truncateCanvasText(ctx: CanvasRenderingContext2D, text: string, maxW: number): string {
+    let t = text;
+    while (ctx.measureText(t).width > maxW && t.length > 3) t = t.slice(0, -1);
+    return t === text ? t : t.slice(0, -1) + "…";
+}
+
+function drawSectionLabel(ctx: CanvasRenderingContext2D, label: string, x: number, y: number) {
+    ctx.font = `24px ${resolveDisplayFont()}`;
+    ctx.fillStyle = "#777";
+    ctx.fillText(label, x, y);
+}
+
 function drawFilmStrip(ctx: CanvasRenderingContext2D, x: number, y: number, films: CardFilm[], pw: number, P: string, images: ImageMap) {
     const ph = pw * 1.5;
     films.forEach((f, i) => {
@@ -311,13 +323,9 @@ function drawFilmStrip(ctx: CanvasRenderingContext2D, x: number, y: number, film
         ctx.font = `bold 20px ${resolveDisplayFont()}`;
         ctx.textAlign = "center";
         ctx.fillText(`${f.m}%`, fx + pw / 2, y + ph - 9);
-        // title under the poster
         ctx.fillStyle = "#bbb";
         ctx.font = `18px 'IBM Plex Mono', monospace`;
-        let t = f.title;
-        while (ctx.measureText(t).width > pw && t.length > 3) t = t.slice(0, -1);
-        if (t !== f.title) t = t.slice(0, -1) + "…";
-        ctx.fillText(t, fx + pw / 2, y + ph + 28);
+        ctx.fillText(truncateCanvasText(ctx, f.title, pw), fx + pw / 2, y + ph + 28);
         ctx.textAlign = "left";
     });
 }
@@ -426,14 +434,10 @@ function drawGroupCard(cv: HTMLCanvasElement, d: GroupCardData, fmt: Fmt, P: str
             px += chipW + 14;
         });
         if (d.overlap.length) {
-            ctx.font = `24px ${resolveDisplayFont()}`;
-            ctx.fillStyle = "#777";
-            ctx.fillText("YOU ALL GRAVITATE TO", pad, 1260);
+            drawSectionLabel(ctx, "YOU ALL GRAVITATE TO", pad, 1260);
             drawBadges(ctx, pad, 1320, W - pad * 2, d.overlap, P);
         }
-        ctx.font = `24px ${resolveDisplayFont()}`;
-        ctx.fillStyle = "#777";
-        ctx.fillText("FILMS YOU'LL ALL LOVE", pad, 1420);
+        drawSectionLabel(ctx, "FILMS YOU'LL ALL LOVE", pad, 1420);
         drawFilmStrip(ctx, pad, 1450, d.films, (W - pad * 2 - 4 * 20) / 5, P, images);
     } else {
         drawConstellation(ctx, 300, 460, 190, 160, d.members, P);
@@ -451,13 +455,9 @@ function drawGroupCard(cv: HTMLCanvasElement, d: GroupCardData, fmt: Fmt, P: str
             ctx.textAlign = "left";
             py += 58;
         });
-        // capped poster size + centered so the strip clears the footer (was overlapping)
-        ctx.font = `24px ${resolveDisplayFont()}`;
-        ctx.fillStyle = "#777";
-        ctx.fillText("FILMS YOU'LL ALL LOVE", pad, 716);
+        drawSectionLabel(ctx, "FILMS YOU'LL ALL LOVE", pad, 716);
         const pw = 110;
-        const total = 5 * pw + 4 * 20;
-        drawFilmStrip(ctx, (W - total) / 2, 740, d.films.slice(0, 5), pw, P, images);
+        drawFilmStrip(ctx, (W - (5 * pw + 4 * 20)) / 2, 740, d.films.slice(0, 5), pw, P, images);
     }
     drawFooter(ctx, W, H, "match your group →");
 }
@@ -474,14 +474,10 @@ function drawPairCard(cv: HTMLCanvasElement, d: PairCardData, fmt: Fmt, P: strin
         drawPairLink(ctx, W / 2, 480, 300, d.a, d.b, P);
         drawBigPct(ctx, W / 2, 850, P, d.match, "taste match");
         if (d.overlap.length) {
-            ctx.font = `24px ${resolveDisplayFont()}`;
-            ctx.fillStyle = "#777";
-            ctx.fillText("WHERE YOU OVERLAP", pad, 990);
+            drawSectionLabel(ctx, "WHERE YOU OVERLAP", pad, 990);
             drawBadges(ctx, pad, 1050, W - pad * 2, d.overlap, P);
         }
-        ctx.font = `24px ${resolveDisplayFont()}`;
-        ctx.fillStyle = "#777";
-        ctx.fillText("YOU BOTH LOVE", pad, 1160);
+        drawSectionLabel(ctx, "YOU BOTH LOVE", pad, 1160);
         drawFilmStrip(ctx, pad, 1190, d.shared, (W - pad * 2 - 3 * 20) / 4, P, images);
         if (d.bridge) {
             const by = 1620;
@@ -497,7 +493,6 @@ function drawPairCard(cv: HTMLCanvasElement, d: PairCardData, fmt: Fmt, P: strin
             ctx.font = `20px 'IBM Plex Mono', monospace`;
             ctx.fillText(`${d.bridge.from}'s strongest pick that still fits ${other} — a nudge toward ${d.bridge.from}'s taste`, pad + 96, by + 108);
         } else {
-            // no meaningful taste gap → nothing to bridge; fill the slot instead of leaving it blank
             ctx.textAlign = "center";
             ctx.fillStyle = "#666";
             ctx.font = `24px 'IBM Plex Mono', monospace`;
@@ -515,9 +510,7 @@ function drawPairCard(cv: HTMLCanvasElement, d: PairCardData, fmt: Fmt, P: strin
             ctx.fillText(`${d.bridge.from} → ${other} · bridge film`, 770, 490);
             ctx.fillStyle = "#ccc";
             ctx.font = `24px 'IBM Plex Mono', monospace`;
-            let t = d.bridge.t;
-            while (ctx.measureText(t).width > 320 && t.length > 3) t = t.slice(0, -1);
-            ctx.fillText(t, 770, 526);
+            ctx.fillText(truncateCanvasText(ctx, d.bridge.t, 320), 770, 526);
             ctx.textAlign = "left";
         } else {
             ctx.fillStyle = "#666";
@@ -527,10 +520,7 @@ function drawPairCard(cv: HTMLCanvasElement, d: PairCardData, fmt: Fmt, P: strin
             ctx.fillText("your tastes already overlap", 770, 526);
             ctx.textAlign = "left";
         }
-        // capped poster size + centered so the strip clears the footer (was overlapping)
-        ctx.font = `24px ${resolveDisplayFont()}`;
-        ctx.fillStyle = "#777";
-        ctx.fillText("YOU BOTH LOVE", pad, 636);
+        drawSectionLabel(ctx, "YOU BOTH LOVE", pad, 636);
         const pw = 120;
         const total = 4 * pw + 3 * 20;
         drawFilmStrip(ctx, (W - total) / 2, 660, d.shared, pw, P, images);

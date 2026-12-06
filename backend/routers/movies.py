@@ -20,15 +20,14 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 class RateMovieRequest(BaseModel):
-    # None means "leave it as it is". The flags defaulted to False, and the watchlist
-    # button sends only `is_watchlist`, so every press also erased the film's like.
+    # None preserves existing fields (e.g. watchlist toggle won't wipe is_liked).
     rating: Optional[confloat(ge=0, le=5)] = None
     is_watchlist: Optional[bool] = None
     is_liked: Optional[bool] = None
 
 
 def web_rating_upsert(user_id: int, movie_id: int, payload: RateMovieRequest):
-    """The statement behind POST /movies/{id}/rate: only what the caller sent changes."""
+    """Upsert UserRating from POST /movies/{id}/rate; watch_count=0 marks app-origin rows."""
     return insert(UserRating).values(
         user_id=user_id,
         movie_id=movie_id,
@@ -36,11 +35,7 @@ def web_rating_upsert(user_id: int, movie_id: int, payload: RateMovieRequest):
         is_watchlist=bool(payload.is_watchlist),
         is_liked=bool(payload.is_liked),
         is_watched=payload.rating is not None,
-        # No date: rating today is not watching today, and NULL is the honest answer.
-        watched_date=None,
-        # 0 marks a row made in the app. With the default 1 it passed for a Letterboxd
-        # row, so the next ZIP import deleted it as "absent from the export" and the
-        # next full watchlist scrape took it off the list.
+        watched_date=None,  # rating != watch date
         watch_count=0,
         created_at=datetime.now(timezone.utc),
     ).on_conflict_do_update(
@@ -51,20 +46,12 @@ def web_rating_upsert(user_id: int, movie_id: int, payload: RateMovieRequest):
                              else UserRating.is_watchlist),
             'is_liked': payload.is_liked if payload.is_liked is not None else UserRating.is_liked,
             'is_watched': True if payload.rating is not None else UserRating.is_watched,
-            # watched_date is not here on purpose: this branch stamped now() on every
-            # re-rating, over a real diary date, after the insert branch stopped doing it.
         },
     )
 
-async def _user_state(db: AsyncSession, movie_id: int, user_id) -> Optional[dict]:
-    """Qué ha decidido ya este usuario sobre esta película.
 
-    Existe porque la ficha ofrecía "seen" y "pass" en películas YA vistas. En el
-    feed no podía pasar —se excluyen en servidor— pero la ficha completa es
-    alcanzable para cualquier película, y hay 2.912 filas vistas entre 13
-    usuarios: no es un caso raro. Marcar como vista algo ya visto no es una
-    acción, y "pass" sobre una vista es una contradicción.
-    """
+async def _user_state(db: AsyncSession, movie_id: int, user_id) -> Optional[dict]:
+    """Return user's prior decisions on this movie, or None for anonymous requests."""
     if not user_id:
         return None
     row = (await db.execute(
@@ -85,37 +72,56 @@ async def _user_state(db: AsyncSession, movie_id: int, user_id) -> Optional[dict
     }
 
 
+def _serialize_movie_detail(
+    tmdb_id: int, *, title: Optional[str], year: Optional[int], runtime: Optional[int],
+    genres: list, overview: str, poster_url: Optional[str], backdrop_path: Optional[str],
+    directors: list, cast: list, tagline: Optional[str], title_es: Optional[str],
+    overview_es: Optional[str], vote_average: Optional[float], vote_count: Optional[int],
+    vectorbox_score: Optional[float] = None, imdb_rating: Optional[float] = None,
+    metacritic_rating: Optional[float] = None, imdb_vote_count: Optional[int] = None,
+    streaming_providers: list | None = None, user_state: Optional[dict] = None,
+) -> dict:
+    return {
+        "tmdb_id": tmdb_id,
+        "title": title,
+        "year": year,
+        "runtime": runtime,
+        "genres": genres,
+        "overview": overview,
+        "poster_url": poster_url,
+        "backdrop_path": backdrop_path,
+        "directors": directors,
+        "cast": cast,
+        "tagline": tagline,
+        "match_score": None,
+        "vectorbox_score": vectorbox_score,
+        "imdb_rating": imdb_rating,
+        "metacritic_rating": metacritic_rating,
+        "vote_average": vote_average,
+        "vote_count": vote_count,
+        "imdb_vote_count": imdb_vote_count,
+        "title_es": title_es,
+        "overview_es": overview_es,
+        "streaming_providers": streaming_providers or [],
+        "user_state": user_state,
+    }
+
+
 @router.get("/{tmdb_id}")
 @limiter.limit("60/minute")
 async def get_movie_details(
-    # slowapi needs the starlette Request named `request` (F0 lesson).
-    # This route is intentionally public (guest dossier), so the rate limit is
-    # the ONLY control: a DB miss costs a TMDB call and a DB hit costs a
-    # get_watch_providers call + a provider upsert, both driven by an
-    # enumerable tmdb_id.
+    # Public guest dossier; rate limit bounds enumerable TMDB/provider calls.
     request: Request,
     tmdb_id: int,
-    # ISO 3166-1 alpha-2. Was a free-form str, which multiplied provider-cache
-    # cardinality per film for anyone who felt like it.
     country: constr(min_length=2, max_length=2, pattern=r"^[A-Za-z]{2}$") = "ES",
     db: AsyncSession = Depends(get_db),
     tmdb: TMDBClient = Depends(get_tmdb_client),
-    # Opcional: la ruta es pública a propósito (ficha para invitados). Con sesión
-    # se añade `user_state`, sin ella viaja a null y la UI ofrece las acciones.
     current_user: Optional[TokenResponse] = Depends(get_optional_current_user),
 ):
-    """
-    Fetch complete movie metadata by TMDB ID.
-    Prioritizes local DB for VectorBox scores and rich metadata.
-    """
+    """Fetch complete movie metadata by TMDB ID, prioritizing local DB."""
     try:
-        # 1. Try local DB
-        stmt = select(Movie).where(Movie.tmdb_id == tmdb_id)
-        result = await db.execute(stmt)
-        movie = result.scalars().first()
-
+        movie = (await db.execute(select(Movie).where(Movie.tmdb_id == tmdb_id))).scalars().first()
         if movie:
-            # availability chips for the dossier + quick-look (prototype "availability · {CC}")
             streaming_providers: list[str] = []
             try:
                 from services.provider_service import ProviderService
@@ -123,86 +129,39 @@ async def get_movie_details(
                 streaming_providers = [p["provider_name"] for p in p_data]
             except Exception:
                 logger.warning(f"Provider lookup failed for movie {tmdb_id}", exc_info=True)
-            return {
-                "tmdb_id": movie.tmdb_id,
-                "title": movie.title,
-                "year": movie.year,
-                "runtime": movie.runtime,
-                "genres": movie.genres or [],
-                "overview": movie.overview,
-                "poster_url": movie.poster_path, # FeedItem expects poster_url
-                "backdrop_path": movie.backdrop_path,
-                "directors": movie.directors or [],
-                "cast": movie.cast or [],
-                "tagline": movie.tagline,
-                # La calidad ya viaja en `vectorbox_score`; esto no es un parecido.
-                "match_score": None,
-                "vectorbox_score": movie.vectorbox_score,
-                "imdb_rating": movie.imdb_rating,
-                "metacritic_rating": movie.metacritic_rating,
-                # TMDB tiene nota en el 100% del catálogo y no se enseñaba en ningún
-                # sitio (medido 2026-08-18: 21.374/21.374, frente al 91% de IMDb y el
-                # 53% de Metacritic). Los recuentos viajan con ellas porque una nota
-                # sin muestra no se puede leer: un 8,4 con 12 votos y otro con 18.000
-                # se pintaban idénticos, y es justo la diferencia que corrige el VBS.
-                "vote_average": movie.vote_average,
-                "vote_count": movie.vote_count,
-                "imdb_vote_count": movie.imdb_vote_count,
-                "title_es": movie.title_es,
-                "overview_es": movie.overview_es,
-                "streaming_providers": streaming_providers,
-                "user_state": await _user_state(
-                    db, movie.id, current_user.user_id if current_user else None),
-            }
-            
-        # 2. Fallback to TMDB
+            return _serialize_movie_detail(
+                movie.tmdb_id,
+                title=movie.title, year=movie.year, runtime=movie.runtime,
+                genres=movie.genres or [], overview=movie.overview,
+                poster_url=movie.poster_path, backdrop_path=movie.backdrop_path,
+                directors=movie.directors or [], cast=movie.cast or [], tagline=movie.tagline,
+                title_es=movie.title_es, overview_es=movie.overview_es,
+                vote_average=movie.vote_average, vote_count=movie.vote_count,
+                vectorbox_score=movie.vectorbox_score, imdb_rating=movie.imdb_rating,
+                metacritic_rating=movie.metacritic_rating, imdb_vote_count=movie.imdb_vote_count,
+                streaming_providers=streaming_providers,
+                user_state=await _user_state(db, movie.id, current_user.user_id if current_user else None),
+            )
+
         logger.info(f"Movie {tmdb_id} not in local DB. Fetching from TMDB.")
         details = await tmdb.get_movie_details(tmdb_id)
         if not details:
             raise HTTPException(status_code=404, detail="Movie not found in external provider.")
-            
-        # Mismas claves que la rama de arriba, y por un motivo concreto: esta
-        # devolvía NUEVE de los veintiún campos, así que una película que no está
-        # en el catálogo se abría sin backdrop, sin director, sin reparto y sin
-        # tagline. La ficha se renderizaba "vacía" y sólo parecía arreglarse al
-        # recargar, porque para entonces algo la había ingerido.
-        #
-        # `get_movie_details` ya pide `append_to_response=credits,translations`,
-        # así que directores, reparto y títulos en español estaban ahí sin usar.
-        # Lo único que de verdad no existe todavía es lo que calculamos nosotros
-        # (VBS) o lo que viene de OMDb: eso va a None, que es la verdad.
-        return {
-            "tmdb_id": tmdb_id,
-            "title": details.get("title"),
-            "year": int(details["release_date"][:4]) if details.get("release_date") else None,
-            "runtime": details.get("runtime"),
-            "genres": [g["name"] for g in details.get("genres", [])],
-            "overview": details.get("overview", ""),
-            "poster_url": details.get("poster_path"),
-            "backdrop_path": details.get("backdrop_path"),
-            "directors": details.get("directors") or [],
-            "cast": details.get("cast") or [],
-            "tagline": details.get("tagline"),
-            "title_es": details.get("title_es"),
-            "overview_es": details.get("overview_es"),
-            "streaming_providers": [],
-            "imdb_rating": None,
-            "metacritic_rating": None,
-            # TMDB sí las trae aquí — es su propia respuesta. Sólo van a None las que
-            # calculamos nosotros (VBS) o vienen de OMDb.
-            "vote_average": details.get("vote_average"),
-            "vote_count": details.get("vote_count"),
-            "imdb_vote_count": None,
-            "match_score": None,
-            "vectorbox_score": None,
-            # Sin fila en el catálogo no puede haber decisión previa sobre ella.
-            "user_state": None,
-        }
-        
+
+        return _serialize_movie_detail(
+            tmdb_id,
+            title=details.get("title"),
+            year=int(details["release_date"][:4]) if details.get("release_date") else None,
+            runtime=details.get("runtime"),
+            genres=[g["name"] for g in details.get("genres", [])],
+            overview=details.get("overview", ""),
+            poster_url=details.get("poster_path"), backdrop_path=details.get("backdrop_path"),
+            directors=details.get("directors") or [], cast=details.get("cast") or [],
+            tagline=details.get("tagline"), title_es=details.get("title_es"),
+            overview_es=details.get("overview_es"),
+            vote_average=details.get("vote_average"), vote_count=details.get("vote_count"),
+        )
     except HTTPException:
-        # Un 404 deliberado ("no existe en TMDB") viajaba por el `except Exception`
-        # de abajo y salía como 500: el guard funcionaba y luego se reportaba a sí
-        # mismo como avería nuestra. Mismo arreglo que ya lleva routers/search.py.
         raise
     except Exception as e:
         logger.error(f"Failed to fetch movie details for {tmdb_id}: {e}")
@@ -212,7 +171,6 @@ async def get_movie_details(
 @router.post("/{tmdb_id}/rate")
 @limiter.limit("60/minute")
 async def rate_movie(
-    # slowapi needs the starlette Request named `request` (see rss.py group/vibe).
     request: Request,
     tmdb_id: int,
     payload: RateMovieRequest,
@@ -220,32 +178,15 @@ async def rate_movie(
     current_user: TokenResponse = Depends(get_current_user),
     tmdb: TMDBClient = Depends(get_tmdb_client)
 ):
-    """
-    Rate a movie, add to watchlist, or like it.
-    Updates the 'profile_dirty' flag in Redis for LLM profile summary regeneration.
-    """
+    """Rate a movie, add to watchlist, or like it."""
+    movie_service = MovieService(db, tmdb=tmdb)
     try:
-        # 1. Ensure movie exists in local DB.
-        # Use MovieService.get_or_create_movie so the new row goes through the
-        # canonical MovieFactory path (TMDB + OMDb + Qdrant). This populates
-        # imdb_id, imdb_rating, metacritic_rating, vectorbox_score, keywords,
-        # directors, cast, tagline, mpaa_rating, awards, oscar_wins, etc. —
-        # otherwise Phase 1 of maintenance_orchestrator would skip the row
-        # forever (it filters by imdb_id IS NOT NULL).
-        movie_service = MovieService(db, tmdb=tmdb)
         movie = await movie_service.get_or_create_movie(tmdb_id)
         if not movie:
             raise HTTPException(status_code=404, detail="Movie not found in TMDB.")
-        
-        # 2. Upsert UserRating
-        # Note: Index elements must match the unique constraint (idx_user_movie)
+
         await db.execute(web_rating_upsert(current_user.user_id, movie.id, payload))
         await db.commit()
-
-        # F-37: keep onboarding_completed in sync. The carousel endpoint sets
-        # this flag at ≥15 ratings, but this route used to skip it — users
-        # who built up their library via /movies/{id}/rate stayed flagged as
-        # in-onboarding forever.
         await maybe_complete_onboarding(current_user.user_id, db)
 
         return {"status": "success", "message": "Rating updated."}
@@ -256,3 +197,5 @@ async def rate_movie(
         logger.error(f"Failed to rate movie {tmdb_id}: {e}")
         await db.rollback()
         raise HTTPException(status_code=500, detail="Failed to update rating")
+    finally:
+        await movie_service.close()

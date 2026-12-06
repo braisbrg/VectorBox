@@ -6,7 +6,6 @@ import logging
 import argparse
 from sqlalchemy import text
 import redis.asyncio as redis
-from openai import AsyncOpenAI
 # Fix paths for imports
 current_dir = os.path.dirname(os.path.abspath(__file__))
 backend_dir = os.path.dirname(current_dir)
@@ -14,8 +13,9 @@ sys.path.append(backend_dir)
 
 from config import AsyncSessionLocal
 from models.database import UserCluster, User, UserRating
-from services.cache_service import scan_and_delete
+from services.cache_service import close_shared_redis, get_shared_redis, scan_and_delete
 from services.clustering_service import ClusteringService
+from services.llm_models import create_async_llm_client
 from services.qdrant_service import QdrantService
 from sqlalchemy import select
 
@@ -66,39 +66,23 @@ async def reset_profiles(force: bool = False, recluster: bool = True):
         return
 
     # 2. Clear Redis Cache
-    redis_url = os.getenv("REDIS_URL", "redis://redis:6379")
     try:
-        r = redis.from_url(redis_url, encoding="utf-8", decode_responses=True)
-        # Broad invalidation of recommendation-related keys (SCAN, never KEYS)
+        r = get_shared_redis()
         deleted = 0
         for token in ("feed", "section", "signal", "profile", "fastapi-cache"):
             deleted += await scan_and_delete(r, f"*{token}*")
-        if deleted:
-            logger.info(f"✅ Invalidated {deleted} Redis cache keys (feed/section/signal/profile/fastapi-cache).")
-        else:
-            logger.info("ℹ️ No relevant Redis cache keys found to clear.")
-        await r.close()
+        logger.info(
+            f"✅ Invalidated {deleted} Redis cache keys." if deleted else "ℹ️ No relevant Redis cache keys found to clear."
+        )
+        await close_shared_redis(r)
     except Exception as e:
         logger.error(f"❌ Failed to clear Redis: {e}")
-        # Don't fail the whole script if Redis fails, DB is more important here
 
     logger.info("🎉 User Profile Reset Complete!")
 
     if recluster:
         logger.info("Starting Re-clustering for all users with ratings...")
-        if os.getenv("GROQ_API_KEY"):
-            groq_client = AsyncOpenAI(
-                api_key=os.getenv("GROQ_API_KEY"),
-                base_url="https://api.groq.com/openai/v1",
-                max_retries=0,
-            )
-        elif os.getenv("GEMINI_API_KEY"):
-            groq_client = AsyncOpenAI(
-                api_key=os.getenv("GEMINI_API_KEY"),
-                base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-            )
-        else:
-            groq_client = None
+        groq_client = create_async_llm_client()
     
         qdrant = QdrantService()
         clustering = ClusteringService(qdrant=qdrant)

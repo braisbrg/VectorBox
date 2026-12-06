@@ -24,18 +24,7 @@ from typing import Optional
 logger = logging.getLogger(__name__)
 
 
-# Fuzzy-match gate thresholds for the watchlist-scrape fallback. Conservative
-# because a false positive lands the wrong film in a user's watchlist (see the
-# 2026-05-10 user-212 phantom "Samuel and the Light" incident).
-#
-# Two-tier acceptance — the higher tier exists so legitimate ultra-indie
-# cinema (cine galego/español de festival, 1-5 TMDB votes) is not rejected
-# along with the phantoms. Phantoms always fail title similarity because
-# the scraped title doesn't match the TMDB top-1.
-#
-# All four thresholds are env-tunable (F-34) so operators can dial recall vs
-# precision without a redeploy. Defaults are the values validated against
-# user 212's 552-row watchlist audit on 2026-05-15.
+# Two-tier fuzzy watchlist-scrape thresholds (env-tunable via F-34).
 _FUZZY_TITLE_RATIO_STRICT = float(os.getenv("WATCHLIST_FUZZY_TITLE_STRICT", "0.95"))
 _FUZZY_TITLE_RATIO_MIN = float(os.getenv("WATCHLIST_FUZZY_TITLE_MIN", "0.85"))
 _FUZZY_VOTE_COUNT_MIN = int(os.getenv("WATCHLIST_FUZZY_VOTE_MIN", "20"))
@@ -55,22 +44,7 @@ def _accept_fuzzy_match(
     scraped_year: Optional[int],
     slug: str,
 ) -> bool:
-    """Two-tier acceptance gate for the TMDB top-1 fuzzy hit. Logs the verdict
-    either way so future watchlist false positives are traceable.
-
-    Order of checks: year match first (cheapest reject), then scraped_title
-    present (gate cannot run without it), then title-similarity tier decides
-    whether vote_count matters.
-
-    Tier A — strict title match (ratio ≥ 0.95) bypasses vote_count.
-        Covers legitimate ultra-indie cinema (1-vote festival entries,
-        Galician/Spanish indies, etc.) where the title matches near-exactly
-        but the film has too few TMDB votes for the standard gate.
-
-    Tier B — weak title match (0.85 ≤ ratio < 0.95) still requires
-        vote_count ≥ 20. Catches phantoms where TMDB's relevance ranker
-        promoted an unrelated low-vote film to the top.
-    """
+    """Two-tier fuzzy gate for TMDB top-1: year tolerance -> title present -> Tier A (>=0.95) or Tier B (>=0.85 & votes>=20)."""
     cand_title = candidate.get("title") or ""
     cand_orig = candidate.get("original_title") or ""
     cand_release = candidate.get("release_date") or ""
@@ -497,9 +471,7 @@ async def get_group_recommendations(
         payload.usernames, sources=payload.sources, focus=payload.focus,
         limit=200 if hay_filtros else 50,
         # En ORIGEN, como las filas anchas del feed: la fusión excluye lo no elegible
-        # antes de rankear, así que sus puestos se llenan con películas que pasan el
-        # filtro. Los proveedores no viajan aquí porque no son un campo de la ficha
-        # —hay que preguntarle a TMDB— y siguen siendo post-filtro, igual que en el feed.
+        # Year/score/runtime filter at source before fusion; providers stay a post-filter.
         session_filters={
             "year_min": payload.year_min,
             "year_max": payload.year_max,
@@ -587,33 +559,18 @@ async def get_group_recommendations(
     wanted_providers = {p.strip().lower() for p in (payload.providers or []) if p.strip()}
 
     def _passes_local(movie) -> bool:
-        """Todo lo que se decide con la fila de Postgres. Ni una llamada de red.
-
-        Va aparte de `_build` y ANTES que él porque `_build` pide proveedores a TMDB
-        por película: con estos filtros dentro, ampliar el pool para que no se agote
-        multiplicaba las llamadas a TMDB por diez. Filtrando primero por lo barato,
-        el pool grande cuesta una consulta a Postgres y las llamadas caras se hacen
-        sólo sobre las que ya han sobrevivido.
-        """
-        # No unreleased films in a "watch tonight together" list (user 2026-07-05).
-        # is_upcoming alone missed in-production films with NO dates at all
-        # (Merrily We Roll Along: year=None, runtime=0, is_upcoming=False) —
-        # require a past-or-present year AND a real runtime.
+        """Apply cheap Postgres-only filters before per-film TMDB provider lookups."""
+        # Require a released past-or-present year and real runtime for "watch tonight".
         from datetime import date as _date
         if movie.is_upcoming or not movie.year or movie.year > _date.today().year or not movie.runtime:
             return False
-        # Session runtime cap — unknown runtimes are dropped too ("we have 90
-        # minutes" is a hard constraint, an unknown 3h film breaks the promise)
         if payload.max_runtime and movie.runtime > payload.max_runtime:
             return False
-        # Rango de años. El año ya está garantizado no nulo por la guarda de arriba.
         if payload.year_min and movie.year < payload.year_min:
             return False
         if payload.year_max and movie.year > payload.year_max:
             return False
-        # Suelo de calidad. Sin VBS NO pasa, al revés que el runtime desconocido:
-        # "algo bueno" es una promesa que una película sin puntuar no puede cumplir,
-        # y colarlas convertiría el filtro en ruido.
+        # Require non-null VBS >= min_score when requested.
         if payload.min_score is not None and (
             movie.vectorbox_score is None or movie.vectorbox_score < payload.min_score
         ):
@@ -654,12 +611,7 @@ async def get_group_recommendations(
             ]
         }
 
-    # Primero los filtros locales sobre TODO el pool, después las llamadas a TMDB
-    # sólo sobre lo que sobrevivió. El orden es lo que hace asumible pedir 200
-    # candidatos en vez de 50: la supervivencia de "2010+ y Q>=80 y menos de 90 min"
-    # era 0 de 50 y pasa a haber material de verdad (medido con
-    # scripts/audit_group_filters.py — un post-filtro sobre una búsqueda acotada se
-    # queda sin nada EN SILENCIO, que es la trampa que ya costó un barrido aquí).
+    # Filter locally across the candidate pool first, then fetch TMDB providers only for survivors.
     supervivientes = [
         res for res in scored_results
         if res['tmdb_id'] in movie_map and _passes_local(movie_map[res['tmdb_id']])
