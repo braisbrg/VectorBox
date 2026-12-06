@@ -23,28 +23,6 @@ class RootResponse(BaseModel):
     docs: str
 
 
-class MovieMetadata(BaseModel):
-    """TMDB movie metadata"""
-    tmdb_id: int
-    title: constr(max_length=500)
-    original_title: Optional[constr(max_length=500)] = None
-    year: Optional[conint(ge=1800, le=2100)] = None
-    runtime: Optional[conint(ge=0, le=1000)] = None
-    genres: List[str] = []
-    overview: Optional[str] = None
-    poster_path: Optional[str] = None
-    backdrop_path: Optional[str] = None
-    vote_average: Optional[confloat(ge=0, le=10)] = None
-    
-    # Phase 12 Fields
-    vectorbox_score: Optional[float] = None
-    imdb_rating: Optional[float] = None
-    metacritic_rating: Optional[int] = None
-    release_dates: Optional[Dict[str, str]] = None
-    title_es: Optional[str] = None
-    overview_es: Optional[str] = None
-
-
 class CSVUploadResponse(BaseModel):
     """Response for CSV upload"""
     status: str
@@ -53,16 +31,6 @@ class CSVUploadResponse(BaseModel):
     movies_enriched: int
     errors: List[str] = []
     task_id: Optional[str] = None
-
-
-class ClusterInfo(BaseModel):
-    """User taste cluster information"""
-    cluster_id: int
-    label: str
-    movie_count: int
-    avg_rating: float
-    dominant_genres: List[str]
-    sample_movies: List[MovieMetadata]
 
 
 class FilteredSearchRequest(BaseModel):
@@ -82,15 +50,6 @@ class FilteredSearchRequest(BaseModel):
     # el conmutador vive en el mismo panel que los sliders y el ánimo, y sin él una
     # consulta con ánimo perdería la lista en silencio.
     watchlist: bool = False
-
-
-class RecommendationResponse(BaseModel):
-    """Movie recommendation with similarity score"""
-    movie: MovieMetadata
-    similarity_score: confloat(ge=0, le=100)
-    streaming_available: bool
-    streaming_providers: List[str] = []
-    contributors: List[Dict] = [] # For "Why Recommended"
 
 
 class UserResponse(BaseModel):

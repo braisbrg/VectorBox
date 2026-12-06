@@ -627,42 +627,6 @@ class TMDBClient:
             logger.error(f"TMDB discover failed: {e}")
             return []
     
-    async def get_trending_movies(self, time_window: str = "week", limit: int = 20) -> List[Dict]:
-        """
-        Get trending movies from TMDB.
-        
-        Args:
-            time_window: "day" or "week"
-            limit: Maximum number of movies to return
-            
-        Returns:
-            List of movie dictionaries with id, title, etc.
-        """
-        cache_key = f"tmdb:trending:{time_window}"
-        r = await self._get_redis()
-        
-        cached = await r.get(cache_key)
-        if cached:
-            results = orjson.loads(cached)
-            return results[:limit]
-        
-        all_results = []
-        pages_needed = (limit // 20) + 1  # TMDB returns 20 per page
-        
-        for page in range(1, min(pages_needed + 1, 4)):  # Max 3 pages (60 movies)
-            data = await self._make_request(f"/trending/movie/{time_window}", {"page": page})
-            
-            if data and data.get("results"):
-                all_results.extend(data["results"])
-            else:
-                break
-        
-        if all_results:
-            # Cache for 6 hours (trending changes frequently)
-            await r.setex(cache_key, timedelta(hours=6), orjson.dumps(all_results))
-        
-        return all_results[:limit]
-    
     async def aclose(self):
         """Canonical alias for close() (full Redis + httpx cleanup)."""
         await self.close()

@@ -14,8 +14,6 @@ export interface MovieCardProps {
     posterPath?: string | null;
     year?: number;
     runtime?: number;
-    rating?: number;
-    matchScore?: number | null;
     vectorbox_score?: number;
     title_es?: string;
     onInspect?: (id: number, contributors?: Contributor[]) => void;
@@ -24,7 +22,6 @@ export interface MovieCardProps {
     priority?: boolean;
     className?: string;
     contributors?: Contributor[];
-    letterboxd_rating?: number;
     href?: string;
     isRejecting?: boolean;
     isMarkingWatched?: boolean;
@@ -52,8 +49,6 @@ export function MovieCard({
     posterPath,
     year,
     runtime,
-    rating,
-    matchScore,
     vectorbox_score,
     title_es,
     onInspect,
@@ -61,7 +56,6 @@ export function MovieCard({
     onMarkWatched,
     priority = false,
     className = "",
-    letterboxd_rating,
     href,
     isRejecting = false,
     isMarkingWatched = false,

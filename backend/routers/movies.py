@@ -8,13 +8,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.dialects.postgresql import insert
 from datetime import datetime, timezone
 
-from config import get_db, REDIS_URL
+from config import get_db
 from models.database import Movie, UserRating
 from dependencies import get_tmdb_client, get_current_user, get_optional_current_user
 from services.tmdb_client import TMDBClient
 from services.movie_service import MovieService
 from services.onboarding_service import maybe_complete_onboarding
-from services.profile_cache import set_profile_dirty
 from models.schemas import TokenResponse
 
 router = APIRouter()
@@ -249,10 +248,7 @@ async def rate_movie(
         # in-onboarding forever.
         await maybe_complete_onboarding(current_user.user_id, db)
 
-        # 3. Mark profile as dirty in Redis
-        await set_profile_dirty(current_user.user_id, REDIS_URL)
-
-        return {"status": "success", "message": "Rating updated and profile marked dirty."}
+        return {"status": "success", "message": "Rating updated."}
 
     except HTTPException:
         raise

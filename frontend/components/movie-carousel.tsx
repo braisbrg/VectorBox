@@ -2,8 +2,7 @@
 
 import { m, AnimatePresence } from "framer-motion";
 import Image from "next/image";
-import { getTMDBImageUrl, getLetterboxdUrl, getWildcardRecommendation, getRandomRecommendation, getHiddenGemsRecommendation, rejectMovie, markWatched, rerollCluster } from "@/lib/api";
-import type { Contributor } from "@/types/feed";
+import { getTMDBImageUrl, getLetterboxdUrl, getWildcardRecommendation, getRandomRecommendation, getHiddenGemsRecommendation, rejectMovie, markWatched, rerollCluster, type FeedItem } from "@/lib/api";
 import { RefreshCw, ChevronLeft, ChevronRight, ChevronDown } from "lucide-react";
 import { useRef, useState, useEffect, useCallback } from "react";
 import { MovieCard } from "@/components/ui/movie-card";
@@ -11,27 +10,6 @@ import { cn } from "@/lib/utils";
 import { useLanguage } from "@/components/language-provider";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { scheduleFeedInvalidation } from "@/lib/feed-invalidation";
-
-interface FeedItem {
-    id: number;
-    title: string;
-    title_es?: string;
-    poster_url?: string;
-    match_score: number | null;
-    streaming_providers: string[];
-    year?: number;
-    runtime?: number;
-    letterboxd_uri?: string;
-    rating?: number;
-    overview?: string;
-    contributors?: Contributor[];
-    // Phase 12 Fields
-    vectorbox_score?: number;
-    imdb_rating?: number;
-    metacritic_rating?: number;
-
-    letterboxd_rating?: number;
-}
 
 interface MovieCarouselProps {
     title: string;
@@ -42,7 +20,7 @@ interface MovieCarouselProps {
     titlePrefix?: React.ReactNode;
     forceVectorBoxScore?: boolean;
     priority?: boolean;
-    onInspect?: (movie: import("@/lib/api").FeedItem, sectionId?: string) => void;
+    onInspect?: (movie: FeedItem, sectionId?: string) => void;
     onReject?: (id: number) => void;
     /** Film shown in the desktop hero — hidden from this row ≥lg only (mobile has no hero). */
     heroId?: number;
@@ -296,15 +274,12 @@ export function MovieCarousel({ title, items, userId, sectionId, type, titlePref
                                 title={movie.title}
                                 title_es={movie.title_es}
                                 posterPath={movie.poster_url}
-                                matchScore={movie.match_score}
-                                rating={movie.rating}
                                 year={movie.year}
                                 runtime={movie.runtime}
                                 contributors={movie.contributors}
                                 href={getLetterboxdUrl(movie.id)}
                                 priority={priority && idx < 4}
                                 vectorbox_score={movie.vectorbox_score}
-                                letterboxd_rating={movie.letterboxd_rating}
                                 hudRight={sectionId === "popular_letterboxd" && movie.letterboxd_rating != null ? `★ ${movie.letterboxd_rating.toFixed(1)}` : undefined}
                                 onInspect={() => onInspect?.(movie, sectionId)}
                                 onReject={isUpcomingRow ? undefined : handleReject}

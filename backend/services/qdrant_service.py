@@ -691,23 +691,6 @@ class QdrantService:
             logger.error(traceback.format_exc())
             return []
 
-    async def search_similar_movies(self, movie_id: int, limit: int = 20) -> List[Dict]:
-        """
-        Find similar movies by ID
-        1. Get vector for movie_id
-        2. Search similar vectors
-        """
-        vector = await self.get_vector(movie_id)
-        if not vector:
-            logger.warning(f"No vector found for movie {movie_id}")
-            return []
-        
-        return await self.search_similar(
-            query_vector=vector,
-            limit=limit,
-            score_threshold=0.4  # Higher threshold for direct similarity
-        )
-    
     @staticmethod
     def _dense_of(vector):
         """The dense vector, whatever shape Qdrant hands back.
@@ -761,13 +744,3 @@ class QdrantService:
         except Exception as e:
             logger.error(f"Failed to batch-retrieve vectors for {len(movie_ids)} movies: {e}")
             return {}
-
-    async def delete_movie(self, movie_id: int):
-        """Delete movie vector"""
-        try:
-            await self.client.delete(
-                collection_name=self.COLLECTION_NAME,
-                points_selector=[movie_id]
-            )
-        except Exception as e:
-            logger.error(f"Failed to delete movie {movie_id}: {e}")

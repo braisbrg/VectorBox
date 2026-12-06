@@ -14,7 +14,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2, RefreshCw, Undo2 } from "lucide-react";
 import { useLanguage } from "@/components/language-provider";
 import { LanguageToggle } from "@/components/language-toggle";
-import { useSettings } from "@/lib/hooks";
 import { APP_VERSION } from "@/lib/version";
 import { syncRSS, VectorboxUser, getRejectedMovies, unrejectMovie, getTMDBImageUrl, USER_SESSION_KEY, api } from "@/lib/api";
 import { UploadZone } from "@/components/upload-zone";
@@ -72,7 +71,10 @@ function Section({ title, note, children }: { title: string; note?: string; chil
 
 export function SettingsView() {
     const { t } = useLanguage();
-    const { mounted } = useSettings();
+    const [mounted, setMounted] = useState(false);
+    useEffect(() => {
+        setMounted(true);
+    }, []);
     const [tab, setTab] = useState<Tab>("account");
     const [letterboxdUsername, setLetterboxdUsername] = useState<string | null>(null);
     const [currentUser, setCurrentUser] = useState<VectorboxUser | null>(null);

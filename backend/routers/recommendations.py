@@ -10,8 +10,6 @@ from config import get_db, AsyncSessionLocal
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from models.database import UserRating, Movie, UserCluster
 from models.schemas import (
-    MovieMetadata,
-    ClusterInfo,
     FeedResponse,
     FeedSection,
     FeedItem,
@@ -99,67 +97,6 @@ async def filtered_feed(
         traceback.print_exc()
         logger.error(f"Filtered feed generation failed: {e}")
         raise HTTPException(status_code=500, detail="Failed to generate filtered feed")
-
-
-@router.get("/clusters/{user_id}", response_model=List[ClusterInfo])
-async def get_user_clusters(
-    user_id: int,
-    current_user: TokenResponse = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db)
-):
-    """
-    Get user's taste clusters (moods)
-    """
-    # IDOR Check
-    if current_user.user_id != user_id:
-         raise HTTPException(status_code=403, detail="Access Denied")
-
-    result = await db.execute(
-        select(UserCluster).where(UserCluster.user_id == user_id)
-    )
-    clusters = result.scalars().all()
-    
-    if not clusters:
-        raise HTTPException(
-            status_code=404,
-            detail="No clusters found. Please upload your Letterboxd data first."
-        )
-    
-    # Build response with sample movies
-    cluster_infos = []
-    for cluster in clusters:
-        # Get sample movies
-        sample_movies = []
-        if cluster.sample_movie_ids:
-            result = await db.execute(
-                select(Movie).where(Movie.id.in_(cluster.sample_movie_ids[:3]))
-            )
-            movies = result.scalars().all()
-            
-            for movie in movies:
-                sample_movies.append(MovieMetadata(
-                    tmdb_id=movie.tmdb_id,
-                    title=movie.title,
-                    original_title=movie.original_title,
-                    year=movie.year,
-                    runtime=movie.runtime,
-                    genres=movie.genres or [],
-                    overview=movie.overview,
-                    poster_path=movie.poster_path,
-                    backdrop_path=movie.backdrop_path,
-                    vote_average=movie.vote_average
-                ))
-        
-        cluster_infos.append(ClusterInfo(
-            cluster_id=cluster.cluster_id,
-            label=cluster.cluster_label,
-            movie_count=cluster.movie_count,
-            avg_rating=cluster.avg_rating,
-            dominant_genres=cluster.dominant_genres or [],
-            sample_movies=sample_movies
-        ))
-    
-    return cluster_infos
 
 
 def _why_library_query(user_id: int, tmdb_id: int):

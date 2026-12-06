@@ -462,12 +462,7 @@ async def _run_sync_background(
 
             # Imp 10: Invalidate feed cache after sync completes
             await _invalidate_feed_cache(user_id)
-            
-            # Invalidate profile summary cache for LLM regeneration
-            from services.profile_cache import invalidate_profile_summary
-            from config import REDIS_URL
-            await invalidate_profile_summary(user_id, REDIS_URL)
-            
+
             logger.info(
                 f"Background sync complete for user_id={user_id}. "
                 f"Watchlist added: {watchlist_added}, demoted by reconcile: {watchlist_removed}"

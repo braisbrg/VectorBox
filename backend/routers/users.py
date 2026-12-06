@@ -10,7 +10,7 @@ from sqlalchemy import select, desc, func, delete, or_
 from sqlalchemy.exc import IntegrityError
 import logging
 
-from config import get_db, REDIS_URL
+from config import get_db
 from dependencies import get_current_user, get_http_client, verify_user_ownership
 from limiter import limiter
 from models.database import User, UserRating, Movie, UserCluster
@@ -222,20 +222,12 @@ async def get_my_profile(
         )
     ).scalars().all()
 
-    # LLM profile summary — cached only, never generated inline.
-    signature = None
-    try:
-        from services.profile_cache import get_cached_profile_summary
-        signature = await get_cached_profile_summary(user_id, REDIS_URL)
-    except Exception as e:
-        logger.warning(f"Profile summary fetch failed for user {user_id}: {e}")
-
     return {
         "username": user.username,
         "letterboxd_username": user.letterboxd_username,
         "member_since": user.created_at.strftime("%b %Y").lower() if user.created_at else None,
         "tier": tier,
-        "signature": signature,
+        "signature": None,
         "stats": {
             "films": films,
             "clusters": len(clusters),
@@ -672,63 +664,4 @@ async def link_letterboxd(
         "user_id": user.id,
         "username": user.username,
         "letterboxd_username": letterboxd_username,
-    }
-
-
-@router.get("/{username}/activity")
-async def get_user_activity(
-    username: str,
-    db: AsyncSession = Depends(get_db),
-    current_user: TokenResponse = Depends(get_current_user)
-):
-    """
-    Get user's last watched and last rated movies.
-    H-1: Only the profile owner can access their activity.
-    """
-    from models.database import UserRating, Movie
-    
-    # H-1: Ownership check — users can only view their own activity
-    if username != current_user.username:
-        raise HTTPException(status_code=403, detail="Access denied: cannot view another user's activity")
-    
-    # Get User ID
-    stmt = select(User).where(User.username == username)
-    result = await db.execute(stmt)
-    user = result.scalar_one_or_none()
-    
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-        
-    # Last Watched
-    watched_stmt = select(Movie).join(UserRating).where(
-        UserRating.user_id == user.id,
-        UserRating.is_watched.is_(True)
-    # Sin `nulls_last` esto devuelve una peli SIN fecha como "la ultima que viste":
-    # 1.735 de 4.119 filas no la tienen (medido 2026-08-18).
-    ).order_by(UserRating.watched_date.desc().nulls_last()).limit(1)
-    
-    watched_result = await db.execute(watched_stmt)
-    last_watched = watched_result.scalar_one_or_none()
-    
-    # Last Rated (Explicit rating > 0)
-    rated_stmt = select(Movie).join(UserRating).where(
-        UserRating.user_id == user.id,
-        UserRating.rating.isnot(None),
-        UserRating.rating > 0
-    ).order_by(UserRating.watched_date.desc().nulls_last()).limit(1)
-    
-    rated_result = await db.execute(rated_stmt)
-    last_rated = rated_result.scalar_one_or_none()
-    
-    return {
-        "last_watched": {
-            "title": last_watched.title,
-            "year": last_watched.year,
-            "poster_path": last_watched.poster_path
-        } if last_watched else None,
-        "last_rated": {
-            "title": last_rated.title,
-            "year": last_rated.year,
-            "poster_path": last_rated.poster_path
-        } if last_rated else None
     }

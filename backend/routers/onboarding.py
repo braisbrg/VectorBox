@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.dialects.postgresql import ARRAY, array, insert as pg_insert
 from sqlalchemy import String, cast
 
-from config import get_db, REDIS_URL, AsyncSessionLocal, IS_PRODUCTION, ANON_SESSION_MAX_AGE
+from config import get_db, AsyncSessionLocal, IS_PRODUCTION, ANON_SESSION_MAX_AGE
 from dependencies import (
     get_current_user,
     get_current_or_anonymous_user,
@@ -41,7 +41,6 @@ from models.schemas import TokenResponse
 from services import metrics
 from routers.search import _match_expression, _normalize_needle
 from services.recommendation_engine import movie_quality_gate
-from services.profile_cache import set_profile_dirty
 from services.qdrant_service import QdrantService
 from services.onboarding_service import ONBOARDING_THRESHOLD
 
@@ -617,9 +616,6 @@ async def rate_movie(
 
         background_tasks.add_task(_run_clustering, user_id)
 
-    # Invalidate profile cache
-    await set_profile_dirty(user_id, REDIS_URL)
-
     return {
         "status": "ok",
         "tmdb_id": body.tmdb_id,
@@ -673,7 +669,6 @@ async def unrate_movie(
     count = await remove_carousel_rating(db, current_user.user_id, tmdb_id)
     await db.commit()
     background_tasks.add_task(_invalidate_after_rate, current_user.user_id)
-    await set_profile_dirty(current_user.user_id, REDIS_URL)
     return {"status": "ok", "tmdb_id": tmdb_id, "ratings_count": count}
 
 
