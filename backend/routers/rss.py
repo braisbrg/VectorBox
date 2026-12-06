@@ -220,19 +220,78 @@ def _scrape_was_complete(films_seen: int, lb_total: "int | None") -> bool:
     return lb_total is None or films_seen >= lb_total
 
 
+async def _upsert_watchlist_entry(db: AsyncSession, user_id: int, movie_id: int, lb_rank: int) -> int:
+    existing = (
+        await db.execute(select(UserRating).where(UserRating.user_id == user_id, UserRating.movie_id == movie_id))
+    ).scalars().first()
+    if existing:
+        existing.watchlist_rank = lb_rank
+        if not existing.is_watchlist:
+            existing.is_watchlist = True
+            return 1
+        return 0
+    db.add(UserRating(user_id=user_id, movie_id=movie_id, is_watchlist=True, watchlist_rank=lb_rank))
+    return 1
+
+
+async def _reconcile_watchlist_removals(
+    db: AsyncSession,
+    user_id: int,
+    *,
+    full_scrape: bool,
+    lb_rank: int,
+    lb_total: Optional[int],
+    resolved_movie_ids: set[int],
+    unresolved: list,
+) -> int:
+    """Demote rows missing from Letterboxd only when a complete full scrape ran."""
+    if not full_scrape:
+        return 0
+    if not _scrape_was_complete(lb_rank, lb_total):
+        logger.warning(
+            f"[watchlist-reconcile] user_id={user_id} scrape came back SHORT "
+            f"({lb_rank}/{lb_total} films — blocked or rate-limited mid-list); skipping reconcile"
+        )
+        return 0
+    if not resolved_movie_ids:
+        return 0
+    from sqlalchemy import update as sql_update
+
+    untouched = await untouched_rows(db, user_id, resolved_movie_ids, watchlist_only=True)
+    stale = stale_movie_ids(untouched, unresolved)
+    if stale:
+        await db.execute(
+            sql_update(UserRating)
+            .where(UserRating.user_id == user_id, UserRating.movie_id.in_(stale))
+            .values(is_watchlist=False)
+        )
+        logger.info(f"[watchlist-reconcile] user_id={user_id} demoted {len(stale)} removed watchlist rows")
+    return len(stale)
+
+
+async def _resolve_watchlist_tmdb_id(item: dict, scraper: ScraperService, tmdb: TMDBClient) -> Optional[int]:
+    film_slug, film_year, film_title = item["film_slug"], item.get("year"), item.get("title")
+    tmdb_id = await scraper.get_tmdb_id(film_slug)
+    if tmdb_id:
+        return tmdb_id
+    params = {"query": film_title or film_slug.replace("-", " ")}
+    if film_year:
+        params["year"] = film_year
+    tmdb_results = await tmdb._make_request("/search/movie", params)
+    results = (tmdb_results or {}).get("results") or []
+    candidate = results[0] if results else None
+    tmdb_id = candidate["id"] if candidate and _accept_fuzzy_match(candidate, film_title, film_year, film_slug) else None
+    await scraper.set_resolved_tmdb_id(film_slug, tmdb_id)
+    return tmdb_id
+
+
 async def _run_sync_background(
     user_id: int, letterboxd_profile: str, tmdb: TMDBClient, force_reconcile: bool = False
 ) -> None:
-    """Background task — owns its own session. Never re-raises.
-
-    Watchlist sync is INCREMENTAL by default: scrape newest-first page by page and
-    early-exit at the first fully-already-synced page — but only if page 1's
-    `data-num-entries` says the list hasn't shrunk since last sync
-    (`_watchlist_settled`). If it has, we scrape the whole list so the F-31 reconcile
-    can find what left. The weekly `force_reconcile` is the backstop for a removal
-    masked by an equal addition, which keeps the total flat.
-    """
+    """Background task — owns its own session. Never re-raises."""
     from config import AsyncSessionLocal
+    from services.cache_service import get_shared_redis
+
     async with AsyncSessionLocal() as db:
         try:
             rss_service = RSSService(db, tmdb=tmdb)
@@ -241,234 +300,100 @@ async def _run_sync_background(
             scraper = ScraperService()
             movie_service = MovieService(db, tmdb=tmdb)
             watchlist_added = 0
-
-            # Removal-detection baseline (Redis): Letterboxd's own watchlist total
-            # from the previous sync. Compared LB-total vs LB-total, so our
-            # resolvable/irresolvable offset (series etc.) never enters the maths.
-            from services.cache_service import get_shared_redis
             rds = get_shared_redis()
             lb_total: "int | None" = None
 
             try:
-                last_lb_count = None
                 try:
                     _raw = await rds.get(f"rss:wl_lb_count:{user_id}")
                     last_lb_count = int(_raw) if _raw is not None else None
                 except Exception:
                     last_lb_count = None
 
-                # B-37 incremental watchlist sync: scrape newest-first PAGE BY PAGE
-                # and STOP at the first page whose films are ALL already in this
-                # user's watchlist (the "already-synced" boundary — the list is
-                # date-added-descending, so new films only ever appear at the top)
-                # — but only if _watchlist_settled cleared it off page 1's total.
-                # Cuts a typical re-sync from ~22 pages to 1-2 and only resolves
-                # NEW films.
                 known_rows = await db.execute(
                     select(Movie.tmdb_id)
                     .join(UserRating, UserRating.movie_id == Movie.id)
                     .where(UserRating.user_id == user_id, UserRating.is_watchlist.is_(True))
                 )
                 known_tmdb_ids = {r[0] for r in known_rows.all()}
-
-                # Resolved tmdb→movie ids seen this run (for the F-31 removal reconcile).
                 resolved_movie_ids: set[int] = set()
-                full_scrape = True  # False if we early-exit → skip the removal reconcile
-                may_early_exit = False  # decided once, off page 1's total (see _watchlist_settled)
-                MAX_WATCHLIST_PAGES = 50
-
-                # Posición en la lista de Letterboxd, contada sobre TODO lo que la
-                # página trae — también lo que no resuelve a TMDB (las series), o
-                # las posiciones se desplazarían respecto a lo que el usuario ve.
-                #
-                # ponytail: un sync incremental sólo re-estampa las páginas que
-                # visita. Tras añadir N películas, lo que queda por debajo del corte
-                # arrastra su posición vieja (desfase N) hasta el siguiente scrape
-                # completo, así que un par de filas pueden cruzarse justo en la
-                # frontera. Se corrige solo; si algún día molesta, la salida es
-                # sumar N a lo no visitado en vez de esperar al scrape completo.
+                full_scrape = True
+                may_early_exit = False
                 lb_rank = 0
-                unresolved: list = []  # films the list shows that found no match this time
+                unresolved: list = []
 
-                for page in range(1, MAX_WATCHLIST_PAGES + 1):
+                for page in range(1, 51):
                     page_films, has_more, page_total = await scraper._scrape_listing_page(
                         letterboxd_profile, "watchlist", page
                     )
                     if page == 1:
-                        # data-num-entries — Letterboxd's own watchlist total, page 1 only.
-                        # It answers the early-exit question on its own, so decide here
-                        # and carry a bool instead of re-asking at every boundary.
                         lb_total = page_total
                         may_early_exit = not force_reconcile and _watchlist_settled(last_lb_count, lb_total)
-                        if not may_early_exit:
-                            logger.info(
-                                f"[watchlist-sync] user_id={user_id} full scrape "
-                                f"({'forced' if force_reconcile else f'lb_total={lb_total} < baseline {last_lb_count}'})"
-                            )
                     if not page_films:
-                        break  # natural end (empty/404) — full_scrape stays True
+                        break
 
                     page_tmdb_ids: list[int] = []
                     for item in page_films:
                         lb_rank += 1
                         film_slug = item["film_slug"]
-                        film_year = item.get("year")
-                        film_title = item.get("title")  # preserves accents/punct
-
-                        tmdb_id = await scraper.get_tmdb_id(film_slug)  # slug cache (30d) → cheap on re-sync
-                        if tmdb_id:
-                            logger.info(
-                                f"[watchlist-resolve] PAGE slug={film_slug!r} tmdb_id={tmdb_id} title={film_title!r}"
-                            )
-                        else:
-                            # Fuzzy fallback — query with the richer scraped title when available.
-                            query = film_title or film_slug.replace("-", " ")
-                            params = {"query": query}
-                            if film_year:
-                                params["year"] = film_year
-                            logger.info(
-                                f"[watchlist-resolve] PAGE_MISS slug={film_slug!r} trying fuzzy "
-                                f"query={query!r} year={film_year}"
-                            )
-                            tmdb_results = await tmdb._make_request("/search/movie", params)
-                            candidate = None
-                            if tmdb_results and tmdb_results.get("results"):
-                                candidate = tmdb_results["results"][0]
-                            tmdb_id = (
-                                candidate["id"]
-                                if candidate and _accept_fuzzy_match(candidate, film_title, film_year, film_slug)
-                                else None
-                            )
-                            # Cache result (positive 30d / MISS 7d) so the next sync skips the search.
-                            await scraper.set_resolved_tmdb_id(film_slug, tmdb_id)
-
+                        tmdb_id = await _resolve_watchlist_tmdb_id(item, scraper, tmdb)
                         film_uri = f"https://letterboxd.com/film/{film_slug}/"
-                        named = {"title": film_title or film_slug.replace("-", " "),
-                                 "year": film_year, "letterboxd_uri": film_uri}
+                        named = {
+                            "title": item.get("title") or film_slug.replace("-", " "),
+                            "year": item.get("year"),
+                            "letterboxd_uri": film_uri,
+                        }
                         if not tmdb_id:
                             unresolved.append(named)
                             continue
                         page_tmdb_ids.append(tmdb_id)
-
-                        movie = await movie_service.get_or_create_movie(
-                            tmdb_id=tmdb_id, letterboxd_uri=film_uri
-                        )
+                        movie = await movie_service.get_or_create_movie(tmdb_id=tmdb_id, letterboxd_uri=film_uri)
                         if not movie:
                             unresolved.append(named)
                             continue
                         resolved_movie_ids.add(movie.id)
+                        watchlist_added += await _upsert_watchlist_entry(db, user_id, movie.id, lb_rank)
 
-                        rating_stmt = select(UserRating).where(
-                            UserRating.user_id == user_id,
-                            UserRating.movie_id == movie.id
-                        )
-                        existing = (await db.execute(rating_stmt)).scalars().first()
-                        if existing:
-                            existing.watchlist_rank = lb_rank
-                            if not existing.is_watchlist:
-                                existing.is_watchlist = True
-                                watchlist_added += 1
-                        else:
-                            db.add(UserRating(
-                                user_id=user_id, movie_id=movie.id,
-                                is_watchlist=True, watchlist_rank=lb_rank,
-                            ))
-                            watchlist_added += 1
-
-                    # Already-synced boundary: an entire page's films already in the
-                    # watchlist. Page 1 already ruled out a removal, so stop here.
                     if may_early_exit and page_tmdb_ids and all(t in known_tmdb_ids for t in page_tmdb_ids):
                         full_scrape = False
-                        logger.info(
-                            f"[watchlist-sync] user_id={user_id} incremental stop at page {page}: "
-                            f"all known, lb_total={lb_total} >= baseline {last_lb_count}"
-                        )
                         break
                     if not has_more:
-                        break  # natural end of the list
+                        break
 
-                # F-31 reconcile (removals) — ONLY on a scrape that saw the WHOLE
-                # list, because it demotes everything it didn't see. Three ways it
-                # didn't: an early-exit at the boundary; a scrape truncated by a
-                # block the retries never cleared (`_scrape_was_complete` — the loop
-                # cannot tell that from the end of the list); zero films resolved.
-                # Skipping is always safe: the next sync reconciles.
-                watchlist_removed = 0
-                if not full_scrape:
-                    logger.info(
-                        f"[watchlist-reconcile] user_id={user_id} incremental sync (early-exit) — "
-                        f"skipping removal reconcile (removals caught on the next full scrape)"
-                    )
-                elif not _scrape_was_complete(lb_rank, lb_total):
-                    logger.warning(
-                        f"[watchlist-reconcile] user_id={user_id} scrape came back SHORT "
-                        f"({lb_rank}/{lb_total} films — blocked or rate-limited mid-list); "
-                        f"skipping reconcile so the tail isn't demoted"
-                    )
-                elif resolved_movie_ids:
-                    from sqlalchemy import update as sql_update
-                    # Only what Letterboxd stopped listing. It used to demote everything
-                    # this scrape had not resolved: also a film whose page was blocked
-                    # this time, and every film added to the watchlist from the app.
-                    untouched = await untouched_rows(
-                        db, user_id, resolved_movie_ids, watchlist_only=True)
-                    stale = stale_movie_ids(untouched, unresolved)
-                    if stale:
-                        await db.execute(
-                            sql_update(UserRating)
-                            .where(UserRating.user_id == user_id)
-                            .where(UserRating.movie_id.in_(stale))
-                            .values(is_watchlist=False)
-                        )
-                    watchlist_removed = len(stale)
-                    if watchlist_removed:
-                        logger.info(
-                            f"[watchlist-reconcile] user_id={user_id} demoted {watchlist_removed} "
-                            f"rows whose film was no longer in the Letterboxd watchlist"
-                        )
-                else:
-                    logger.warning(
-                        f"[watchlist-reconcile] user_id={user_id} resolved 0 films; "
-                        f"skipping reconcile to avoid wiping on a transient scrape failure"
-                    )
+                watchlist_removed = await _reconcile_watchlist_removals(
+                    db, user_id,
+                    full_scrape=full_scrape,
+                    lb_rank=lb_rank,
+                    lb_total=lb_total,
+                    resolved_movie_ids=resolved_movie_ids,
+                    unresolved=unresolved,
+                )
 
-                # Store the fresh Letterboxd total as next sync's removal baseline.
                 if lb_total is not None:
                     try:
                         await rds.set(f"rss:wl_lb_count:{user_id}", lb_total)
                     except Exception:
                         pass
-
             finally:
                 await scraper.close()
-                # Releases the lazily-created OMDb/Qdrant clients owned by this
-                # task's MovieService. tmdb is the injected singleton — never
-                # closed by MovieService.close() (it doesn't own it).
                 await movie_service.close()
 
             await db.commit()
-
-            # F-37: keep onboarding_completed in sync after RSS ingest.
             try:
                 from services.onboarding_service import maybe_complete_onboarding
                 await maybe_complete_onboarding(user_id, db)
             except Exception as e:
                 logger.warning(f"[onboarding] post-RSS flag refresh failed for user_id={user_id}: {e}")
 
-            # Imp 10: Invalidate feed cache after sync completes
             await _invalidate_feed_cache(user_id)
-
             logger.info(
                 f"Background sync complete for user_id={user_id}. "
                 f"Watchlist added: {watchlist_added}, demoted by reconcile: {watchlist_removed}"
             )
-
         except Exception as e:
             logger.error(f"Background sync failed for user_id={user_id}: {e}")
         finally:
-            # Clear the in-progress flag so the UI stops spinning.
             try:
-                from services.cache_service import get_shared_redis
                 await get_shared_redis().delete(f"rss:syncing:{user_id}")
             except Exception:
                 pass
