@@ -44,6 +44,7 @@ class ProviderService:
         Get providers for a single movie.
         Returns list of dicts: [{"provider_id": 123, "provider_name": "Netflix"}, ...]
         """
+        country_code = (country_code or "ES").upper()
         # 1. Check DB
         stmt = select(MovieAvailability).where(
             MovieAvailability.movie_id == movie_id,
@@ -117,7 +118,8 @@ class ProviderService:
         """
         if not movie_ids:
             return {}
-            
+        country_code = (country_code or "ES").upper()
+
         # 1. Check DB for all movies
         stmt = select(MovieAvailability).where(
             MovieAvailability.movie_id.in_(movie_ids),

@@ -4,7 +4,7 @@ Qdrant vector database service for semantic search
 from qdrant_client import AsyncQdrantClient
 from qdrant_client.models import (
     Distance, VectorParams, PointStruct, Filter, FieldCondition, MatchValue,
-    HnswConfigDiff, SearchParams, PayloadSchemaType,
+    HnswConfigDiff, Modifier, SearchParams, SparseVectorParams, PayloadSchemaType,
 )
 from typing import List, Dict, Optional, Union
 from models.external_schemas import QdrantPayload
@@ -71,7 +71,10 @@ class QdrantService:
                             # at the cost of ~2x index size vs default m=16. ef_construct=200
                             # improves build quality. Both are safe for a 768-dim collection.
                             hnsw_config=HnswConfigDiff(m=32, ef_construct=200),
-                        )
+                        ),
+                        sparse_vectors_config={
+                            "lexical": SparseVectorParams(modifier=Modifier.IDF),
+                        },
                     )
                     logger.info("Collection created successfully")
                 except Exception as e:

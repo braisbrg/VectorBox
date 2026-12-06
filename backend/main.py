@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
@@ -197,6 +198,7 @@ app.add_middleware(
     allow_headers=["Content-Type", "Authorization"],
     max_age=600,  # Cache preflight for 10 minutes
 )
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 
 # Security: Global exception handlers

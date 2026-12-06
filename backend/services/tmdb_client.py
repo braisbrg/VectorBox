@@ -95,7 +95,7 @@ def pick_search_result(
 class TMDBClient:
     """TMDB API wrapper with intelligent caching, rate limiting, and connection pooling"""
     
-    RATE_LIMIT_DELAY = 0.25  # 4 requests/second
+    RATE_LIMIT_DELAY = 0.05  # 20 requests/second spacing under TMDB's ~40/s limit
     
     def __init__(self, client: Optional[httpx.AsyncClient] = None):
         self.api_key = os.getenv("TMDB_API_KEY")
@@ -103,6 +103,8 @@ class TMDBClient:
         self.redis_url = os.getenv("REDIS_URL", "redis://localhost:6379")
         self.redis_client: Optional[redis.Redis] = None
         self.last_request_time = 0
+        self._next_request_time = 0.0
+        self._semaphore = asyncio.Semaphore(10)
         
         # [RESILIENCE] Circuit Breaker
         self.cb_state = "CLOSED" # CLOSED, OPEN, HALF-OPEN
@@ -173,14 +175,16 @@ class TMDBClient:
         return default
     
     async def _rate_limit(self):
-        """Enforce rate limiting to respect TMDB API limits"""
-        current_time = asyncio.get_running_loop().time()
-        time_since_last = current_time - self.last_request_time
-        
-        if time_since_last < self.RATE_LIMIT_DELAY:
-            await asyncio.sleep(self.RATE_LIMIT_DELAY - time_since_last)
-        
-        self.last_request_time = asyncio.get_running_loop().time()
+        """Enforce serialized token-slot pacing across concurrent tasks."""
+        loop = asyncio.get_running_loop()
+        async with self._lock:
+            now = loop.time()
+            target = max(now, getattr(self, "_next_request_time", 0.0))
+            wait = target - now
+            self._next_request_time = target + self.RATE_LIMIT_DELAY
+            self.last_request_time = target
+        if wait > 0:
+            await asyncio.sleep(wait)
     
     async def _make_request(self, endpoint: str, params: Dict = None) -> Optional[Dict]:
         """Make HTTP request with error handling and rate limiting and retry logic"""
@@ -204,7 +208,8 @@ class TMDBClient:
         
         for attempt in range(retries):
             try:
-                response = await self.client.get(endpoint, params=params)
+                async with self._semaphore:
+                    response = await self.client.get(endpoint, params=params)
                 
                 if response.status_code == 429: # Rate limited
                     delay = base_delay * (2 ** attempt) + random.uniform(0, 0.5)

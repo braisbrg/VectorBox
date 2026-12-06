@@ -158,7 +158,12 @@ async def director_films(
 
     library = None
     if current_user:
-        library = await _build_library(needle, current_user.user_id, db)
+        known_ids = (
+            [f["tmdb_id"] for f in public["films"]]
+            if public.get("offset", 0) == 0 and len(public.get("films", [])) == public.get("total")
+            else None
+        )
+        library = await _build_library(needle, current_user.user_id, db, known_tmdb_ids=known_ids)
 
     # `library` se inyecta aquí y sólo aquí. Mientras siga siendo la última
     # línea, ningún dato personal puede acabar en una clave compartida.
@@ -167,50 +172,31 @@ async def director_films(
 
 async def _build_public(needle: str, sort: str, limit: int, offset: int,
                         lang: str, db: AsyncSession, tmdb: TMDBClient) -> dict:
-    """La mitad compartible: filmografía, forma de la obra y ficha de TMDB.
-
-    Recibe el nombre YA PLEGADO. La grafía que se devuelve y con la que se
-    pregunta a TMDB es la del catálogo, no la que tecleó el usuario: si no,
-    `/directors/akira kurosawa` respondería `"name": "akira kurosawa"` y el
-    filtro `a != name` de `director_shape` dejaría de tirar al propio director
-    de su reparto recurrente.
-    """
-    base = (
+    """Public filmography + shape + TMDB bio collapsed into a single catalogue query."""
+    all_movies = list((await db.execute(
         select(Movie)
         .where(is_director(needle))
         .where(Movie.is_excluded.is_(False))
-    )
-
-    total = await db.scalar(
-        select(func.count()).select_from(base.subquery())
-    )
-    if not total:
+    )).scalars().all())
+    if not all_movies:
         raise HTTPException(status_code=404, detail="Director not found")
 
-    column, descending = SORTS.get(sort, SORTS["popularity"])
-    ordering = column.desc().nullslast() if descending else column.asc()
-    rows = (await db.execute(
-        base.order_by(ordering, Movie.title).limit(limit).offset(offset)
-    )).scalars().all()
+    sort_key = sort if sort in SORTS else "popularity"
+    attr_map = {
+        "popularity": lambda m: (m.popularity is None, -(m.popularity or 0), m.title or ""),
+        "year": lambda m: (m.year is None, -(m.year or 0), m.title or ""),
+        "score": lambda m: (m.vectorbox_score is None, -(m.vectorbox_score or 0), m.title or ""),
+        "title": lambda m: (m.title or "",),
+    }
+    sorted_movies = sorted(all_movies, key=attr_map[sort_key])
+    rows = sorted_movies[offset:offset + limit]
+    shape_rows = [(m.cast, m.genres, m.year, m.vectorbox_score, m.directors) for m in all_movies]
 
-    # Sobre la filmografía entera, no sobre `rows` — ver director_shape.
-    shape_rows = (await db.execute(
-        select(Movie.cast, Movie.genres, Movie.year, Movie.vectorbox_score,
-               Movie.directors)
-        .where(is_director(needle))
-        .where(Movie.is_excluded.is_(False))
-    )).all()
-
-    # La grafía real, de la propia filmografía: sale gratis de filas que ya
-    # tenemos. Sobre `shape_rows` y no sobre `rows`, que puede venir vacía con
-    # un offset pasado del final.
     name = next(
         (d for r in shape_rows for d in (r[4] or []) if _normalize_needle(d) == needle),
         needle,
     )
 
-    # La ficha se sirve aunque TMDB no conteste: la filmografía sale de nuestra
-    # base de datos y es lo que la página existe para mostrar.
     try:
         person = await tmdb.get_person(name, lang=lang)
     except Exception as e:
@@ -219,8 +205,8 @@ async def _build_public(needle: str, sort: str, limit: int, offset: int,
 
     return {
         "name": name,
-        "total": total,
-        "sort": sort if sort in SORTS else "popularity",
+        "total": len(all_movies),
+        "sort": sort_key,
         **director_shape([r[:4] for r in shape_rows], name),
         "profile_path": (person or {}).get("profile_path"),
         "biography": (person or {}).get("biography"),
@@ -243,15 +229,18 @@ async def _build_public(needle: str, sort: str, limit: int, offset: int,
     }
 
 
-async def _build_library(needle: str, user_id: int, db: AsyncSession) -> dict:
-    """La mitad personal. NUNCA se cachea: lleva cuántas has visto y cuál te falta.
-
-    Compartir esto entre usuarios no sería un bug de refresco sino una fuga de
-    datos, así que vive en su propia función y se inyecta después de la caché.
-
-    LEFT JOIN para que las que NO has visto sigan en el resultado: son la mitad
-    del bloque (`best_unseen`).
-    """
+async def _build_library(
+    needle: str,
+    user_id: int,
+    db: AsyncSession,
+    known_tmdb_ids: Optional[list[int]] = None,
+) -> dict:
+    """Personal half (never cached): seen count, avg rating, and best unseen film."""
+    movie_filter = (
+        Movie.tmdb_id.in_(known_tmdb_ids)
+        if known_tmdb_ids
+        else and_(is_director(needle), Movie.is_excluded.is_(False))
+    )
     lib_rows = (await db.execute(
         select(Movie.tmdb_id, Movie.title, Movie.year, Movie.poster_path,
                Movie.vectorbox_score, UserRating.rating, UserRating.is_watched,
@@ -260,8 +249,7 @@ async def _build_library(needle: str, user_id: int, db: AsyncSession) -> dict:
             UserRating.movie_id == Movie.id,
             UserRating.user_id == user_id,
         ))
-        .where(is_director(needle))
-        .where(Movie.is_excluded.is_(False))
+        .where(movie_filter)
     )).all()
     global_avg = await db.scalar(
         select(func.avg(UserRating.rating)).where(

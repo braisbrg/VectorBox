@@ -8,7 +8,7 @@ import logging
 from datetime import datetime
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response
-from sqlalchemy import select, update, delete, func
+from sqlalchemy import exists, select, update, delete, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -70,9 +70,15 @@ async def move_guest_rows(db: AsyncSession, guest_id: int, account_id: int) -> i
 
 
 @router.get("/me", response_model=TokenResponse)
-async def read_users_me(current_user: TokenResponse = Depends(get_current_user)):
+async def read_users_me(
+    current_user: TokenResponse = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
     """Return the authenticated user's VectorBox profile."""
-    return current_user
+    has_data = bool(await db.scalar(
+        select(exists().where(UserRating.user_id == current_user.user_id))
+    ))
+    return current_user.model_copy(update={"has_data": has_data})
 
 
 @router.post("/claim-anonymous")

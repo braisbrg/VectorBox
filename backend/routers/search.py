@@ -232,16 +232,14 @@ async def _run_natural_search(
                 watchlist_applied=bool(watchlist_ids),
             )
 
-        # 2. Embed query + build Qdrant filters
+        # 2. Embed query directly (descriptions have no "Genres: ..." suffix) + build Qdrant filters
         loop = asyncio.get_running_loop()
         query_vector = await loop.run_in_executor(
             None,
-            lambda: embedding_service.generate_embedding({
-                "title": intent.semantic_query,
-                "overview": intent.semantic_query,
-                "genres": intent.include_genres or [],
-                "keywords": [],
-            }).tolist(),
+            lambda: embedding_service.generate_embedding(
+                {"title": intent.semantic_query, "overview": intent.semantic_query, "genres": [], "keywords": []},
+                text_override=intent.semantic_query,
+            ).tolist(),
         )
 
         watched_tmdb_ids: list[int] = []

@@ -56,17 +56,46 @@ DISPLAY_ORDER = (
 )
 
 
+def _section_key(user_id: int, section_id: str, country_code: str, prov_str: str) -> str:
+    return f"section:{FEED_CACHE_VERSION}:{user_id}:{section_id}:{country_code}:{prov_str}"
+
+
 async def _get_cached_section(
     r, user_id: int, section_id: str, country_code: str, prov_str: str
 ) -> FeedSection | None:
     if not r or SECTION_CACHE_TTLS.get(section_id, DEFAULT_SECTION_TTL) == 0:
         return None
-    key = f"section:{FEED_CACHE_VERSION}:{user_id}:{section_id}:{country_code}:{prov_str}"
+    key = _section_key(user_id, section_id, country_code, prov_str)
     try:
         cached = await r.get(key)
         return FeedSection.model_validate_json(cached) if cached else None
     except Exception:
         return None
+
+
+_DEFAULT_GET_CACHED_SECTION = _get_cached_section
+
+
+async def _prefetch_cached_sections(
+    r, user_id: int, country_code: str, prov_str: str
+) -> dict[str, FeedSection]:
+    """Batch-read all cacheable feed sections in a single Redis MGET round-trip."""
+    if not r:
+        return {}
+    cacheable = [sid for sid in DISPLAY_ORDER if SECTION_CACHE_TTLS.get(sid, DEFAULT_SECTION_TTL) > 0]
+    keys = [_section_key(user_id, sid, country_code, prov_str) for sid in cacheable]
+    try:
+        raw_values = await r.mget(keys)
+    except Exception:
+        return {}
+    out: dict[str, FeedSection] = {}
+    for sid, raw in zip(cacheable, raw_values):
+        if raw:
+            try:
+                out[sid] = FeedSection.model_validate_json(raw)
+            except Exception:
+                pass
+    return out
 
 
 async def _cache_section(
@@ -75,7 +104,7 @@ async def _cache_section(
     ttl = SECTION_CACHE_TTLS.get(section.id, DEFAULT_SECTION_TTL)
     if not r or ttl == 0:
         return
-    key = f"section:{FEED_CACHE_VERSION}:{user_id}:{section.id}:{country_code}:{prov_str}"
+    key = _section_key(user_id, section.id, country_code, prov_str)
     try:
         await r.setex(key, ttl, section.model_dump_json())
     except Exception:
@@ -347,16 +376,22 @@ class FeedService:
             ).hexdigest()[:10]
             prov_str = f"{prov_str}|flt:{sig}"
 
+        use_mget = _get_cached_section is _DEFAULT_GET_CACHED_SECTION
+        prefetched = await _prefetch_cached_sections(r, user_id, country_code, prov_str) if use_mget else {}
+        missed = {sid for sid in DISPLAY_ORDER if sid not in prefetched}
+
         include_shorts = False
         precomputed_anti_vector = None
         watched_tmdb_ids: Set[int] = set()
-        try:
-            async with AsyncSessionLocal() as session:
-                include_shorts = bool(await session.scalar(select(User.include_shorts).where(User.id == user_id)))
-                precomputed_anti_vector = await self.engine._get_anti_vector(user_id, session, qdrant)
-                watched_tmdb_ids = await get_excluded_tmdb_ids(session, user_id)
-        except Exception as e:
-            logger.warning(f"Feed pre-fetch failed for user_id={user_id}: {e}")
+        if missed:
+            try:
+                async with AsyncSessionLocal() as session:
+                    include_shorts = bool(await session.scalar(select(User.include_shorts).where(User.id == user_id)))
+                    if "because_you_watched" in missed:
+                        precomputed_anti_vector = await self.engine._get_anti_vector(user_id, session, qdrant)
+                    watched_tmdb_ids = await get_excluded_tmdb_ids(session, user_id)
+            except Exception as e:
+                logger.warning(f"Feed pre-fetch failed for user_id={user_id}: {e}")
 
         db_provider_filter = (
             {"provider_ids": provider_filter, "country": country_code} if provider_filter else None
@@ -366,16 +401,17 @@ class FeedService:
         db_filters = {**(filters or {}), **(db_provider_filter or {})} or None
 
         conjuntos = []
-        if provider_filter:
-            try:
-                conjuntos.append(set(await _provider_allowed_tmdb_ids(provider_filter, country_code)))
-            except Exception as e:
-                logger.warning(f"F8: provider id-set resolve failed ({e}); post-filter only")
         wl_ids: Optional[Set[int]] = None
-        if only_watchlist:
-            async with AsyncSessionLocal() as session:
-                wl_ids = set(await get_watchlist_tmdb_ids(session, user_id))
-            conjuntos.append(wl_ids)
+        if missed or is_filtered:
+            if provider_filter:
+                try:
+                    conjuntos.append(set(await _provider_allowed_tmdb_ids(provider_filter, country_code)))
+                except Exception as e:
+                    logger.warning(f"F8: provider id-set resolve failed ({e}); post-filter only")
+            if only_watchlist:
+                async with AsyncSessionLocal() as session:
+                    wl_ids = set(await get_watchlist_tmdb_ids(session, user_id))
+                conjuntos.append(wl_ids)
 
         search_filters = {"include_tmdb_ids": list(set.intersection(*conjuntos))} if conjuntos else None
         mood_at_source = {k: v for k, v in (filters or {}).items() if k.startswith("mood_")}
@@ -385,9 +421,12 @@ class FeedService:
         deep_pool = 60 if filters else None
 
         async def _run_section(section_id: str, runner):
-            cached = await _get_cached_section(r, user_id, section_id, country_code, prov_str)
-            if cached:
-                return cached
+            if section_id in prefetched:
+                return prefetched[section_id]
+            if not use_mget:
+                cached = await _get_cached_section(r, user_id, section_id, country_code, prov_str)
+                if cached:
+                    return cached
             try:
                 async with AsyncSessionLocal() as session:
                     local_provider = ProviderService(session, tmdb)
