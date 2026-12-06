@@ -85,7 +85,7 @@ const SECTIONS: LegalSection[] = [
                         you confirm that you meet this requirement.
                     </li>
                 </ul>
-                <p className={`${MUTED} mt-4 italic`}>
+                <p className={`${MUTED} mt-4`}>
                     Note: Letterboxd CSV exports may contain an email field. This field is discarded immediately
                     in memory during import and is never written to our database.
                 </p>

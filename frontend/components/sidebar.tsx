@@ -48,7 +48,7 @@ export function Sidebar({ collapsed, onToggleCollapse, letterboxdUsername }: Sid
                 </Link>
                 <button
                     onClick={onToggleCollapse}
-                    aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+                    aria-label={collapsed ? t("aria.expand_sidebar") : t("aria.collapse_sidebar")}
                     className="flex size-8 items-center justify-center border border-transparent text-fg-3 transition-colors hover:border-primary hover:text-primary"
                 >
                     {collapsed ? <ChevronRight className="size-4" /> : <ChevronLeft className="size-4" />}
@@ -103,7 +103,7 @@ export function Sidebar({ collapsed, onToggleCollapse, letterboxdUsername }: Sid
                 {!collapsed && (
                     <DropdownMenu.Root>
                         <DropdownMenu.Trigger asChild>
-                            <button className="flex w-full items-center gap-2 border border-border-2 bg-bg-2 px-2.5 py-2 text-xs text-fg-2 outline-none transition-colors hover:border-primary/50 hover:text-primary">
+                            <button className="flex w-full items-center gap-2 border border-border-2 bg-bg-2 px-2.5 py-2 text-xs text-fg-2 outline-none transition-colors hover:border-primary/50 hover:text-primary focus-visible:border-primary focus-visible:text-primary">
                                 <span className="size-2 bg-primary" />
                                 <span className="truncate font-mono uppercase tracking-wider">{displayName}</span>
                             </button>
@@ -118,7 +118,7 @@ export function Sidebar({ collapsed, onToggleCollapse, letterboxdUsername }: Sid
                                 <DropdownMenu.Item asChild>
                                     <Link
                                         href="/you"
-                                        className="flex cursor-pointer items-center gap-2 px-3 py-2 font-mono text-xs uppercase tracking-wider text-fg-2 outline-none transition-colors hover:bg-primary hover:text-primary-ink"
+                                        className="flex cursor-pointer items-center gap-2 px-3 py-2 font-mono text-xs uppercase tracking-wider text-fg-2 outline-none transition-colors hover:bg-primary hover:text-primary-ink focus-visible:bg-primary focus-visible:text-primary-ink"
                                     >
                                         <UserCircle className="size-4" />
                                         {navLabel(t, { ...SETTINGS_NAV, key: "sidebar.profile" })}
@@ -126,7 +126,7 @@ export function Sidebar({ collapsed, onToggleCollapse, letterboxdUsername }: Sid
                                 </DropdownMenu.Item>
                                 <DropdownMenu.Separator className="my-1 h-px bg-border-2" />
                                 <DropdownMenu.Item
-                                    className="flex cursor-pointer items-center gap-2 px-3 py-2 font-mono text-xs uppercase tracking-wider text-danger outline-none transition-colors hover:bg-danger hover:text-bg"
+                                    className="flex cursor-pointer items-center gap-2 px-3 py-2 font-mono text-xs uppercase tracking-wider text-danger outline-none transition-colors hover:bg-danger hover:text-bg focus-visible:bg-danger focus-visible:text-bg"
                                     onClick={handleLogout}
                                 >
                                     <LogOut className="size-4" />
@@ -145,11 +145,11 @@ export function Sidebar({ collapsed, onToggleCollapse, letterboxdUsername }: Sid
                 {!collapsed && (
                     <div className="flex items-center justify-center gap-2 pt-1">
                         <Link href="/privacy" className="text-[10px] uppercase tracking-wider text-fg-3 hover:text-primary">
-                            Privacy
+                            {t("ui.privacy")}
                         </Link>
                         <span className="text-[10px] text-border-2">·</span>
                         <Link href="/terms" className="text-[10px] uppercase tracking-wider text-fg-3 hover:text-primary">
-                            Terms
+                            {t("ui.terms")}
                         </Link>
                     </div>
                 )}
@@ -168,6 +168,7 @@ function relativeTime(iso: string): string {
 }
 
 function RssIndicator({ collapsed, letterboxdUsername }: { collapsed: boolean; letterboxdUsername?: string }) {
+    const { t } = useLanguage();
     const [syncing, setSyncing] = useState(false);
     const [lastSync, setLastSync] = useState<string | null>(null);
 
@@ -207,7 +208,8 @@ function RssIndicator({ collapsed, letterboxdUsername }: { collapsed: boolean; l
     return (
         <button
             onClick={doSync}
-            title={collapsed ? "RSS sync" : undefined}
+            title={collapsed ? t("ui.rss_sync") : undefined}
+            aria-label={t("ui.rss_sync")}
             className={cn(
                 "flex w-full items-center gap-2 px-2.5 py-1.5 text-[10px] uppercase tracking-wider text-fg-3 transition-colors hover:text-primary",
                 collapsed && "justify-center px-0"
@@ -216,7 +218,7 @@ function RssIndicator({ collapsed, letterboxdUsername }: { collapsed: boolean; l
             <span className={cn("size-1.5 shrink-0 bg-primary", !syncing && "animate-pulse")} />
             {!collapsed && (
                 <span className="flex-1 text-left">
-                    RSS · {syncing ? "syncing…" : lastSync ? `synced ${relativeTime(lastSync)}` : "tap to sync"}
+                    RSS · {syncing ? t("ui.rss_syncing") : lastSync ? `${t("ui.rss_synced")} ${relativeTime(lastSync)}` : t("ui.rss_tap")}
                 </span>
             )}
             {!collapsed && <RotateCw className={cn("size-3", syncing && "animate-spin")} />}

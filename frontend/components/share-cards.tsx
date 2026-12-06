@@ -10,6 +10,8 @@ import { useQuery } from "@tanstack/react-query";
 import { X, Download, Loader2 } from "lucide-react";
 import { GroupVibeResponse, GroupRecommendation, getGroupVibe, getTMDBImageUrl } from "@/lib/api";
 import { resolveAccent, accentRgba, resolveDisplayFont } from "@/lib/accent";
+import { useLanguage } from "@/components/language-provider";
+import { useDialogA11y } from "@/hooks/useDialogA11y";
 import { cn } from "@/lib/utils";
 
 const FORMATS = {
@@ -549,7 +551,11 @@ export function ShareCardModal({
     const [fmt, setFmt] = useState<Fmt>("story");
     const [images, setImages] = useState<ImageMap | null>(null);
     const ref = useRef<HTMLCanvasElement>(null);
+    const dialogRef = useRef<HTMLDivElement>(null);
+    const { t } = useLanguage();
     const urlKey = posterUrls.filter(Boolean).join("|");
+
+    useDialogA11y({ open: true, onClose, containerRef: dialogRef });
 
     useEffect(() => {
         let live = true;
@@ -582,10 +588,12 @@ export function ShareCardModal({
     return (
         <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-4" onClick={onClose}>
             <div
+                ref={dialogRef}
                 className="flex max-h-[92vh] w-full max-w-md flex-col border-2 border-primary bg-bg shadow-acid-primary"
                 onClick={(e) => e.stopPropagation()}
                 role="dialog"
                 aria-modal="true"
+                aria-label={title}
             >
                 <div className="flex items-center justify-between border-b border-border-2 px-4 py-3">
                     <span className="font-display text-[10px] uppercase tracking-[0.2em] text-primary">{title}</span>
@@ -602,7 +610,7 @@ export function ShareCardModal({
                                 {FORMATS[f].label}
                             </button>
                         ))}
-                        <button onClick={onClose} aria-label="Close" className="p-1 text-fg-3 hover:text-primary">
+                        <button onClick={onClose} aria-label={t("ui.close")} className="-m-1 flex size-7 items-center justify-center text-fg-3 hover:text-primary">
                             <X size={16} />
                         </button>
                     </div>
@@ -621,7 +629,7 @@ export function ShareCardModal({
                         onClick={savePng}
                         className="flex w-full items-center justify-center gap-2 border border-primary bg-primary px-4 py-2.5 font-mono text-[11px] font-bold uppercase tracking-[0.08em] text-primary-ink transition-colors hover:bg-transparent hover:text-primary"
                     >
-                        <Download className="size-3.5" /> save image · png
+                        <Download className="size-3.5" /> {t("ui.save_png")}
                     </button>
                 </div>
             </div>
@@ -630,10 +638,11 @@ export function ShareCardModal({
 }
 
 export function GroupCardModal({ data, onClose }: { data: GroupVibeResponse; onClose: () => void }) {
+    const { t } = useLanguage();
     const card = useMemo(() => deriveGroupCard(data), [data]);
     return (
         <ShareCardModal
-            title="group match"
+            title={t("ui.group_match")}
             filename="vectorbox-group"
             posterUrls={card.films.map((f) => f.poster)}
             draw={(cv, fmt, accent, images) => drawGroupCard(cv, card, fmt, accent, images)}
@@ -654,14 +663,15 @@ export function PairCardModal({
     peer: string;
     onClose: () => void;
 }) {
-    // Dedicated 2-member run — deriving from the loaded GROUP made the pair
-    // numbers/films shift whenever a 3rd member changed the candidate pool.
+    const { t } = useLanguage();
+    const loadingRef = useRef<HTMLDivElement>(null);
     const { data: pairData, isLoading } = useQuery({
         queryKey: ["pair-vibe", you, peer],
         queryFn: () => getGroupVibe([you, peer], {}),
         staleTime: 10 * 60 * 1000,
         retry: 1,
     });
+    useDialogA11y({ open: isLoading, onClose, containerRef: loadingRef });
     const source = pairData ?? data;
     const card = useMemo(() => derivePairCard(source, you, peer), [source, you, peer]);
 
@@ -669,10 +679,14 @@ export function PairCardModal({
         return (
             <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-4" onClick={onClose}>
                 <div
+                    ref={loadingRef}
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label={t("ui.pair_match")}
                     className="flex items-center gap-3 border-2 border-primary bg-bg px-6 py-5 font-mono text-xs text-fg-2 shadow-acid-primary"
                     onClick={(e) => e.stopPropagation()}
                 >
-                    <Loader2 className="size-4 animate-spin text-primary" /> computing pair match…
+                    <Loader2 className="size-4 animate-spin text-primary" /> {t("ui.pair_computing")}
                 </div>
             </div>
         );
@@ -680,7 +694,7 @@ export function PairCardModal({
 
     return (
         <ShareCardModal
-            title="pair match"
+            title={t("ui.pair_match")}
             filename={`vectorbox-pair-${peer}`}
             posterUrls={[...card.shared.map((f) => f.poster), card.bridge?.poster ?? null]}
             draw={(cv, fmt, accent, images) => drawPairCard(cv, card, fmt, accent, images)}

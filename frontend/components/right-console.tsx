@@ -125,8 +125,8 @@ export function RightConsole({
                             </div>
                             <button
                                 onClick={onCloseInspector}
-                                className="border border-transparent p-1 transition-colors hover:border-primary hover:text-primary"
-                                aria-label="Close inspector"
+                                className="-m-1 flex size-7 items-center justify-center border border-transparent transition-colors hover:border-primary hover:text-primary"
+                                aria-label={t("aria.close_inspector")}
                             >
                                 <X size={16} />
                             </button>
@@ -160,15 +160,14 @@ export function RightConsole({
                                     </div>
 
                                     {/* VB Score */}
-                                    <div
-                                        className="cursor-pointer select-none border border-border-2 bg-bg-3 p-4"
+                                    <button
+                                        type="button"
+                                        aria-expanded={scoreExpanded}
                                         onClick={() => setScoreExpanded((v) => !v)}
-                                        onKeyDown={(e) => { if (e.key === "Enter") setScoreExpanded((v) => !v); }}
-                                        role="button"
-                                        tabIndex={0}
+                                        className="w-full cursor-pointer select-none border border-border-2 bg-bg-3 p-4 text-left"
                                     >
                                         <div className="mb-1 flex items-center justify-between">
-                                            <span className="text-[10px] font-bold uppercase italic text-fg-3">VECTORBOX_SCORE</span>
+                                            <span className="text-[10px] font-bold uppercase text-fg-3">VECTORBOX_SCORE</span>
                                             <div className="flex items-center gap-2">
                                                 {/* No fallback to match_score: that is a
                                                     SIMILARITY, and this box is labelled
@@ -210,7 +209,7 @@ export function RightConsole({
                                                 )}
                                             </div>
                                         )}
-                                    </div>
+                                    </button>
 
                                     {/* Synopsis */}
                                     <div className="space-y-2">
@@ -248,7 +247,7 @@ export function RightConsole({
                                                 {">"} {t("insp.available_on")} · {countryCode}
                                             </span>
                                             <p className="text-[10px] uppercase tracking-wide text-fg-3">not streaming in {countryCode}</p>
-                                            <p className="text-[9px] normal-case text-fg-3/70">{t("insp.justwatch")}</p>
+                                            <p className="text-[9px] normal-case text-fg-3">{t("insp.justwatch")}</p>
                                         </div>
                                     )}
 
@@ -275,7 +274,7 @@ export function RightConsole({
                                     </div>
                                 </>
                             ) : (
-                                <div className="py-20 text-center uppercase italic tracking-widest text-fg-3">
+                                <div className="py-20 text-center uppercase tracking-widest text-fg-3">
                                     ERROR: FAILED_TO_FETCH_METADATA
                                 </div>
                             )}

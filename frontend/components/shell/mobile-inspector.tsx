@@ -39,7 +39,7 @@ export function MobileInspector({
                 <>
                     <div className="flex items-center justify-between border-b border-border-2 px-5 pb-3">
                         <span className="text-xs font-bold uppercase tracking-widest text-primary">DATA_INSPECTOR</span>
-                        <button onClick={onClose} className="p-1 text-fg-3 transition-colors hover:text-fg" aria-label="Close inspector">
+                        <button onClick={onClose} className="-m-1 flex size-7 items-center justify-center text-fg-3 transition-colors hover:text-fg" aria-label={t("aria.close_inspector")}>
                             <X className="size-4" />
                         </button>
                     </div>

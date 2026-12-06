@@ -32,7 +32,7 @@ export function BracketToggle({ checked, onChange, label, disabled, className, i
                 "border font-display text-xs uppercase tracking-wide transition-colors",
                 "disabled:cursor-not-allowed disabled:opacity-40",
                 checked
-                    ? "border-primary bg-primary text-primary-ink shadow-[0_0_12px_-2px_var(--primary)]"
+                    ? "border-primary bg-primary text-primary-ink font-bold"
                     : "border-border-2 bg-bg text-fg-3 hover:border-fg-3 hover:text-fg-2",
                 className
             )}

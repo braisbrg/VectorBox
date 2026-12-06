@@ -79,14 +79,11 @@ function VectorBand({ space, h = 150 }: { space: SpaceResponse; h?: number }) {
             ctx.save();
             ctx.translate(mx, my);
             ctx.rotate(Math.PI / 4);
-            ctx.shadowColor = P;
-            ctx.shadowBlur = 12;
             ctx.fillStyle = P;
             ctx.fillRect(-4, -4, 8, 8);
             ctx.restore();
-            ctx.shadowBlur = 0;
             ctx.fillStyle = P;
-            ctx.font = "11px ${resolveDisplayFont()}";
+            ctx.font = `11px ${resolveDisplayFont()}`;
             ctx.fillText("YOU", mx + 10, my + 3);
         }
     }, [space, h]);
@@ -154,9 +151,9 @@ export default function ProfilePage() {
     // Streak dropped — depends on watched_date (sparse after ZIP import), read ~0
     // for most users. Backlog: a login-days streak could replace it.
     const stats: [string, string][] = [
-        [`${profile.stats.films}`, "films"],
-        [`${profile.stats.clusters}`, "clusters"],
-        [profile.stats.avg_rating != null ? `${profile.stats.avg_rating}` : "—", "avg ★"],
+        [`${profile.stats.films}`, t("ui.films")],
+        [`${profile.stats.clusters}`, t("ui.clusters")],
+        [profile.stats.avg_rating != null ? `${profile.stats.avg_rating}` : "—", t("ui.avg_star")],
     ];
 
     return (
@@ -175,7 +172,7 @@ export default function ProfilePage() {
                     {profile.tier}
                 </div>
                 {profile.signature && (
-                    <p className="mt-4 font-mono text-sm italic leading-relaxed text-primary">“{profile.signature}”</p>
+                    <p className="mt-4 font-mono text-sm leading-relaxed text-primary">“{profile.signature}”</p>
                 )}
 
                 <div className="my-4 grid grid-cols-3 gap-2.5">
@@ -213,7 +210,7 @@ export default function ProfilePage() {
                                 onClick={(e) => { e.preventDefault(); handleUnrate(f.tmdb_id); }}
                                 title={t("you2.unrate")}
                                 aria-label={t("you2.unrate")}
-                                className="absolute -right-1.5 -top-1.5 flex size-5 items-center justify-center border border-border-2 bg-bg text-[10px] leading-none text-fg-3 transition-opacity hover:border-danger hover:text-danger lg:size-4 lg:text-[9px] lg:opacity-0 lg:group-hover:opacity-100"
+                                className="absolute -right-2 -top-2 flex size-7 items-center justify-center border border-border-2 bg-bg text-[11px] leading-none text-fg-3 transition-opacity hover:border-danger hover:text-danger lg:size-6 lg:text-[10px] lg:opacity-0 lg:focus-visible:opacity-100 lg:group-hover:opacity-100"
                             >
                                 ✕
                             </button>
@@ -282,16 +279,16 @@ export default function ProfilePage() {
             {/* RIGHT — SYS_PROFILE terminal */}
             <div>
                 <div className="mb-3.5 flex items-center gap-2 border-b border-border-2 pb-3 font-display text-xs uppercase tracking-[0.06em] text-fg-2">
-                    <span className="size-2 bg-primary shadow-[0_0_8px_var(--primary)]" />
+                    <span className="size-2 bg-primary" />
                     SYS_PROFILE_V2 · {profile.username}@vectorbox
-                    <span className="ml-auto text-[10px] text-primary">live</span>
+                    <span className="ml-auto text-[10px] text-primary">{t("ui.live")}</span>
                 </div>
 
                 {space && space.points.length > 0 && (
                     <Link href="/space" className="relative mb-3 block overflow-hidden border border-border-2">
                         <VectorBand space={space} h={150} />
                         <span className="absolute left-2.5 top-2 font-display text-[9px] uppercase tracking-[0.14em] text-fg-3">
-                            ● vector space
+                            ● {t("ui.vector_space")}
                         </span>
                         <span className="absolute bottom-2 right-2.5 border border-border-2 bg-bg/80 px-2 py-1 font-mono text-[10px] text-primary">
                             {t("you2.open_map")}

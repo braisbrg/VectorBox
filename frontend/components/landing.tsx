@@ -112,13 +112,13 @@ export function Landing() {
                 <Link href="/" className="font-display text-base uppercase tracking-tight">
                     <Wordmark />
                 </Link>
-                <nav className="flex items-center gap-3 font-display text-[10px] uppercase tracking-[0.1em] text-fg-3">
+                <nav className="flex items-center gap-3 font-display text-[11px] uppercase tracking-[0.1em] text-fg-3">
                     {/* "How it works" pointed at /try/mlt — a second demo, not an
                         explanation. Removed until there is a page to explain on. */}
                     <LanguageToggle />
                     <Link
                         href="/login"
-                        className="whitespace-nowrap border border-border-2 px-3 py-1.5 text-fg transition-colors hover:border-primary hover:text-primary"
+                        className="whitespace-nowrap border border-border-2 px-3 py-2 text-fg transition-colors hover:border-primary hover:text-primary"
                     >
                         {/* "INICIAR SESIÓN" broke onto two lines at 375 */}
                         <span className="sm:hidden">{t("land.signin_short")}</span>
@@ -140,7 +140,7 @@ export function Landing() {
                 <div className="mt-7 w-full max-w-[680px] text-left">
                     <form
                         onSubmit={onSubmit}
-                        className="group flex items-center gap-2.5 border-b border-border-2 px-0.5 pb-3 pt-2.5 transition-colors focus-within:border-primary hover:border-fg"
+                        className="group flex items-center gap-2.5 border-b border-border-2 px-0.5 pb-3 pt-2.5 transition-colors focus-within:border-primary focus-within:bg-bg-2/40 hover:border-fg"
                     >
                         <span aria-hidden className="font-display text-[15px] text-primary">
                             {phrase ? "◐" : "⌕"}
@@ -166,7 +166,7 @@ export function Landing() {
                             type="submit"
                             disabled={!query.trim() || search.isPending}
                             aria-label={t("land.go")}
-                            className="grid size-[26px] shrink-0 place-items-center border border-border-2 font-display text-[13px] text-fg-2 transition-colors hover:border-primary hover:bg-primary hover:text-primary-ink disabled:opacity-30 disabled:hover:border-border-2 disabled:hover:bg-transparent disabled:hover:text-fg-2"
+                            className="grid size-7 shrink-0 place-items-center border border-border-2 font-display text-[13px] text-fg-2 transition-colors hover:border-primary hover:bg-primary hover:text-primary-ink disabled:opacity-30 disabled:hover:border-border-2 disabled:hover:bg-transparent disabled:hover:text-fg-2"
                         >
                             {search.isPending ? "·" : "→"}
                         </button>
@@ -309,7 +309,7 @@ export function Landing() {
                             ref={railRef}
                             onScroll={syncEdges}
                             // Phones use a vertical grid so all results stay visible; desktops use a horizontal rail.
-                            className="-mt-2 grid grid-cols-3 gap-2.5 pt-2 sm:grid-cols-4 md:flex md:snap-x md:snap-mandatory md:overflow-x-auto md:[justify-content:safe_center] scrollbar-hide"
+                            className="-mt-2 grid grid-cols-3 gap-2.5 pt-2 sm:grid-cols-4 md:flex md:snap-x md:snap-mandatory md:overflow-x-auto md:px-1 md:[justify-content:safe_center] scrollbar-hide"
                         >
                             {films.map((f) => (
                                 <div key={f.movie_id} className="w-full md:w-[122px] md:shrink-0 md:snap-start">
@@ -344,7 +344,7 @@ export function Landing() {
                             of that flow; asking for it here is the old order back. */}
                         <Link
                             href="/onboarding/tags"
-                            className="border border-primary bg-primary px-4 py-2.5 font-display text-[10.5px] font-bold uppercase tracking-[0.1em] text-primary-ink transition-colors hover:bg-transparent hover:text-primary"
+                            className="inline-flex min-h-[40px] items-center border border-primary bg-primary px-4 py-2 font-display text-[11px] font-bold uppercase tracking-[0.1em] text-primary-ink transition-colors hover:bg-transparent hover:text-primary"
                         >
                             {t("land.cta_profile")}
                         </Link>
@@ -367,7 +367,7 @@ export function Landing() {
                     <div className="flex flex-wrap items-center gap-2.5">
                         <Link
                             href="/register"
-                            className="border border-border-2 px-4 py-2.5 font-display text-[10.5px] font-bold uppercase tracking-[0.1em] text-fg-2 transition-colors hover:border-primary hover:text-primary"
+                            className="inline-flex min-h-[40px] items-center border border-border-2 px-4 py-2 font-display text-[11px] font-bold uppercase tracking-[0.1em] text-fg-2 transition-colors hover:border-primary hover:text-primary"
                         >
                             {t("land.cta_import")}
                         </Link>
@@ -376,13 +376,13 @@ export function Landing() {
                 </div>
             </section>
 
-            <footer className="flex shrink-0 flex-wrap items-center gap-4 border-t border-border-2 px-5 py-2.5 font-mono text-[9.5px] text-fg-3">
+            <footer className="flex shrink-0 flex-wrap items-center gap-4 border-t border-border-2 px-5 py-2.5 font-mono text-[11px] text-fg-3">
                 <span>{t("land.foot_data")}</span>
                 <nav className="ml-auto flex gap-3">
-                    <Link href="/privacy" className="transition-colors hover:text-primary">
+                    <Link href="/privacy" className="py-1 transition-colors hover:text-primary">
                         {t("land.privacy")}
                     </Link>
-                    <Link href="/terms" className="transition-colors hover:text-primary">
+                    <Link href="/terms" className="py-1 transition-colors hover:text-primary">
                         {t("land.terms")}
                     </Link>
                 </nav>

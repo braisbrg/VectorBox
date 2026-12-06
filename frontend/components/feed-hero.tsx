@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "@clerk/nextjs";
 import Link from "next/link";
@@ -37,6 +37,10 @@ export function FeedHero({ item, onSkip }: { item: FeedItem; onSkip: () => void 
     const { isSignedIn } = useAuth();
     const [onWatchlist, setOnWatchlist] = useState(false);
     const [saving, setSaving] = useState(false);
+
+    useEffect(() => {
+        setOnWatchlist(false);
+    }, [item.id]);
 
     const q = roundedQ(item.vectorbox_score);
     const fallbackReason = contributorReason(item.contributors?.[0], t);

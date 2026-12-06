@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useContext, useState, useEffect } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { translations, Language } from "@/lib/i18n";
 
 interface LanguageContextType {
@@ -18,29 +18,24 @@ export function LanguageProvider({
     children: React.ReactNode;
     initialLanguage?: Language;
 }) {
-    // Initialised from the server-resolved locale (NEXT_LOCALE cookie set by the
-    // middleware from Accept-Language), so SSR and the first client render agree.
     const [language, setLanguage] = useState<Language>(initialLanguage);
 
-    // Reconcile with an explicit prior choice in localStorage: if the user had
-    // picked a language before but the cookie was cleared/expired, that explicit
-    // choice still wins over detection. Re-syncs the cookie so it sticks.
     useEffect(() => {
         const saved = localStorage.getItem("vectorbox_language") as Language | null;
         if ((saved === "en" || saved === "es") && saved !== language) {
             setLanguage(saved);
             document.cookie = `NEXT_LOCALE=${saved}; path=/; max-age=31536000; SameSite=Lax`;
         }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    const handleSetLanguage = (lang: Language) => {
+    const handleSetLanguage = useCallback((lang: Language) => {
         setLanguage(lang);
         localStorage.setItem("vectorbox_language", lang);
-        // Set NEXT_LOCALE cookie for server-side persistence
         document.cookie = `NEXT_LOCALE=${lang}; path=/; max-age=31536000; SameSite=Lax`;
-    };
+    }, []);
 
-    const t = (path: string) => {
+    const t = useCallback((path: string) => {
         const keys = path.split(".");
         let current: unknown = translations[language];
 
@@ -53,10 +48,15 @@ export function LanguageProvider({
         }
 
         return typeof current === "string" ? current : path;
-    };
+    }, [language]);
+
+    const value = useMemo(
+        () => ({ language, setLanguage: handleSetLanguage, t }),
+        [language, handleSetLanguage, t]
+    );
 
     return (
-        <LanguageContext.Provider value={{ language, setLanguage: handleSetLanguage, t }}>
+        <LanguageContext.Provider value={value}>
             {children}
         </LanguageContext.Provider>
     );

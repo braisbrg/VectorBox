@@ -117,7 +117,7 @@ export function InspectorProviders({
                     </span>
                 ))}
             </div>
-            {showJustWatch && <p className="text-[9px] normal-case text-fg-3/70">{t("insp.justwatch")}</p>}
+            {showJustWatch && <p className="text-[9px] normal-case text-fg-3">{t("insp.justwatch")}</p>}
         </div>
     );
 }

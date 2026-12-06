@@ -124,7 +124,7 @@ function MoodPlane({ mood, t }: { mood: StatsResponse["mood"]; t: (k: string) =>
                 </div>
                 {mood.gravedad !== null && (
                     <span
-                        className="absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary ring-2 ring-bg"
+                        className="absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rotate-45 bg-primary ring-2 ring-bg"
                         style={{ left: `${x}%`, top: `${y}%` }}
                         title={`${t("stats.mood_centre")}: ${mood.gravedad} / ${mood.humanidad}`}
                     />

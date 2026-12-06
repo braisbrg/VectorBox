@@ -1,9 +1,11 @@
 "use client";
 
+import { useRef } from "react";
 import Image from "next/image";
 import { m, AnimatePresence } from "framer-motion";
 import { X } from "lucide-react";
 import { getTMDBImageUrl } from "@/lib/api";
+import { useDialogA11y } from "@/hooks/useDialogA11y";
 import { cn } from "@/lib/utils";
 
 export interface OnboardingMovie {
@@ -35,7 +37,7 @@ export const SIGNAL_BUTTONS: {
 }[] = [
     { signal: "negative", key: "1", icon: "✕", label: "gonb.not_for_me", sub: "gonb.not_for_me_sub", border: "border-l-danger", hover: "hover:border-danger hover:bg-danger/[0.08]", pillHover: "hover:border-danger hover:text-danger" },
     { signal: "neutral", key: "2", icon: "~", label: "gonb.ok", sub: "gonb.ok_sub", border: "border-l-fg-2", hover: "hover:border-fg-2 hover:bg-fg/[0.04]", pillHover: "hover:border-fg-3 hover:text-fg-2" },
-    { signal: "positive", key: "3", icon: "★", label: "gonb.liked", sub: "gonb.liked_sub", border: "border-l-[#5cdb95]", hover: "hover:border-[#5cdb95] hover:bg-[#5cdb95]/[0.08]", pillHover: "hover:border-[#5cdb95] hover:text-[#5cdb95]" },
+    { signal: "positive", key: "3", icon: "★", label: "gonb.liked", sub: "gonb.liked_sub", border: "border-l-letterboxd", hover: "hover:border-letterboxd hover:bg-letterboxd/[0.08]", pillHover: "hover:border-letterboxd hover:text-letterboxd" },
     { signal: "favorite", key: "4", icon: "♥", label: "gonb.loved", sub: "gonb.loved_sub", border: "border-l-primary", hover: "hover:border-primary hover:bg-primary/[0.08]", pillHover: "hover:border-primary hover:text-primary", fav: true },
 ];
 
@@ -150,7 +152,7 @@ export function GuestForkBanner({
             exit={{ opacity: 0, y: -10 }}
             className="relative mt-8 border-2 border-primary bg-bg-2 p-5 shadow-acid-primary"
         >
-            <button onClick={onDismiss} aria-label={t("gonb.dismiss_aria")} className="absolute right-3 top-3 p-1 text-fg-3 transition-colors hover:text-fg">
+            <button onClick={onDismiss} aria-label={t("gonb.dismiss_aria")} className="absolute right-2.5 top-2.5 flex size-7 items-center justify-center text-fg-3 transition-colors hover:text-fg">
                 <X className="size-4" />
             </button>
             <p className="eyebrow mb-1 text-primary">{t("gonb.fork_eyebrow")}</p>
@@ -196,6 +198,9 @@ export function OnboardingSearchModal({
     onRate: (movie: OnboardingMovie, signal: Signal) => void;
     t: TFn;
 }) {
+    const dialogRef = useRef<HTMLDivElement>(null);
+    useDialogA11y({ open, onClose, containerRef: dialogRef });
+
     return (
         <AnimatePresence>
             {open && (
@@ -206,21 +211,25 @@ export function OnboardingSearchModal({
                     transition={{ duration: 0.15 }}
                     className="fixed inset-0 z-50 flex items-start justify-center bg-bg/90 px-4 pt-20"
                     onClick={onClose}
-                    onKeyDown={(e) => { if (e.key === "Escape" || e.key === "Enter") onClose(); }}
-                    tabIndex={0}
-                    role="button"
                 >
-                    <div className="w-full max-w-lg border-2 border-primary bg-bg" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
-                        <div className="flex items-center border-b border-border-2 px-4 py-3">
+                    <div
+                        ref={dialogRef}
+                        className="w-full max-w-lg border-2 border-primary bg-bg"
+                        onClick={(e) => e.stopPropagation()}
+                        role="dialog"
+                        aria-modal="true"
+                        aria-label={t("gonb.search")}
+                    >
+                        <div className="flex items-center border-b border-border-2 px-4 py-3 transition-colors focus-within:border-b-primary">
                             <span className="mr-3 font-display text-xs text-primary">⌕</span>
                             <input
                                 value={query}
                                 onChange={(e) => setQuery(e.target.value)}
                                 aria-label={t("gonb.search_ph")}
                                 placeholder={t("gonb.search_ph")}
-                                className="flex-1 bg-transparent font-mono text-sm text-fg outline-none placeholder:text-fg-3"
+                                className="flex-1 bg-transparent font-mono text-base text-fg outline-none placeholder:text-fg-3 sm:text-sm"
                             />
-                            <button onClick={onClose} className="ml-3 border border-border-2 bg-bg-3 px-1.5 py-0.5 font-display text-[9px] text-fg-2">
+                            <button onClick={onClose} aria-label={t("gonb.dismiss_aria")} className="ml-3 flex min-h-[28px] items-center border border-border-2 bg-bg-3 px-2 py-0.5 font-display text-[9px] text-fg-2">
                                 esc
                             </button>
                         </div>
@@ -230,8 +239,7 @@ export function OnboardingSearchModal({
                             {!loading && results.map((movie) => (
                                 <div key={movie.tmdb_id} className="flex gap-3 border-b border-border p-3 last:border-0">
                                     {movie.poster_path && (
-                                        // eslint-disable-next-line @next/next/no-img-element
-                                        <img src={getTMDBImageUrl(movie.poster_path, "w92")} alt={movie.title} className="h-14 w-10 flex-shrink-0 border border-border-2 object-cover" />
+                                        <Image src={getTMDBImageUrl(movie.poster_path, "w92")} alt={movie.title} width={40} height={56} className="h-14 w-10 flex-shrink-0 border border-border-2 object-cover" />
                                     )}
                                     <div className="min-w-0 flex-1">
                                         <div className="truncate font-mono text-xs text-fg">{movie.title}</div>

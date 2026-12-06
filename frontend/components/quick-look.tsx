@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
@@ -10,6 +10,7 @@ import { AxiosError } from "axios";
 import { getLetterboxdUrl, getMovieDetail, setWatchlist } from "@/lib/api";
 import { InspectorPoster } from "@/components/inspector-parts";
 import { useLanguage } from "@/components/language-provider";
+import { useDialogA11y } from "@/hooks/useDialogA11y";
 import { cn, fmtRuntime, localizedOverview, localizedTitle } from "@/lib/utils";
 
 export interface QuickLookFilm {
@@ -41,6 +42,7 @@ export function QuickLook({ film, context, onClose }: QuickLookProps) {
     const [onWatchlist, setOnWatchlist] = useState(false);
     const [saving, setSaving] = useState(false);
     const [needsAuth, setNeedsAuth] = useState(false);
+    const dialogRef = useRef<HTMLDivElement>(null);
 
     const { data: detail } = useQuery({
         queryKey: ["movie", film?.tmdb_id],
@@ -48,6 +50,13 @@ export function QuickLook({ film, context, onClose }: QuickLookProps) {
         enabled: !!film,
         staleTime: 10 * 60 * 1000,
     });
+
+    useEffect(() => {
+        setNeedsAuth(false);
+        setOnWatchlist(Boolean(detail?.user_state?.is_watchlist));
+    }, [film?.tmdb_id, detail?.user_state?.is_watchlist]);
+
+    useDialogA11y({ open: !!film, onClose, containerRef: dialogRef });
 
     const addWatchlist = async () => {
         if (!film || saving) return;
@@ -79,12 +88,14 @@ export function QuickLook({ film, context, onClose }: QuickLookProps) {
                 <>
                     <m.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose} className="fixed inset-0 z-[80] bg-black/70" />
                     <m.div
+                        ref={dialogRef}
                         initial={{ opacity: 0, y: 24 }}
                         animate={{ opacity: 1, y: 0 }}
                         exit={{ opacity: 0, y: 24 }}
                         transition={{ duration: 0.18 }}
                         role="dialog"
                         aria-modal="true"
+                        aria-labelledby="quick-look-title"
                         className={cn(
                             "fixed z-[80] border border-border-2 bg-bg-2 font-mono shadow-acid",
                             "inset-x-0 bottom-0 max-h-[85vh] overflow-y-auto",
@@ -95,15 +106,15 @@ export function QuickLook({ film, context, onClose }: QuickLookProps) {
                             <span className="font-display text-[10px] uppercase tracking-[0.2em] text-fg-3">
                                 quick-look · <span className="text-primary">{CONTEXT_LABEL[context]}</span>
                             </span>
-                            <button onClick={onClose} aria-label="Close" className="p-1 text-fg-3 transition-colors hover:text-primary">
+                            <button onClick={onClose} aria-label={t("ui.close")} className="-m-1 flex size-7 items-center justify-center text-fg-3 transition-colors hover:text-primary">
                                 <X size={16} />
                             </button>
                         </div>
 
                         <div className="flex gap-4 p-4">
-                            <InspectorPoster tmdbId={film.tmdb_id} title={film.title} posterUrl={film.poster_url} vectorboxScore={film.q} sizes="128px" className="w-28 shrink-0 sm:w-32" />
+                            <InspectorPoster tmdbId={film.tmdb_id} title={displayTitle} posterUrl={film.poster_url} vectorboxScore={film.q} sizes="128px" className="w-28 shrink-0 sm:w-32" />
                             <div className="min-w-0 flex-1">
-                                <h2 className="font-display text-xl uppercase leading-tight tracking-tight text-fg">{displayTitle}</h2>
+                                <h2 id="quick-look-title" className="font-display text-xl uppercase leading-tight tracking-tight text-fg">{displayTitle}</h2>
                                 <div className="mt-1 font-mono text-[10px] text-fg-3">
                                     {film.year || "????"}{runtimeStr ? ` · ${runtimeStr}` : ""}
                                 </div>
@@ -137,7 +148,7 @@ export function QuickLook({ film, context, onClose }: QuickLookProps) {
                                 {displayOverview && (
                                     <p className="mt-3 line-clamp-4 font-mono text-[11px] leading-relaxed text-fg-2">{displayOverview}</p>
                                 )}
-                                {detail?.tagline && <p className="mt-2 font-mono text-[10px] italic text-primary">“{detail.tagline}”</p>}
+                                {detail?.tagline && <p className="mt-2 font-mono text-[10px] text-primary">“{detail.tagline}”</p>}
                             </div>
                         </div>
 

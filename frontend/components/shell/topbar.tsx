@@ -56,7 +56,7 @@ export function ShellTopbar() {
                 </div>
                 <Link
                     href="/you"
-                    aria-label="Profile"
+                    aria-label={t("aria.profile")}
                     className="flex size-9 items-center justify-center bg-primary font-display text-sm text-primary-ink transition-opacity hover:opacity-80"
                 >
                     {initial}

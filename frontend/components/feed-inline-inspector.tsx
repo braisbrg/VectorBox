@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { X, Check, Loader2 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -20,15 +20,24 @@ export function FeedInlineInspector({ movie, onClose }: FeedInlineInspectorProps
     const queryClient = useQueryClient();
     const [onWatchlist, setOnWatchlist] = useState(false);
     const [busy, setBusy] = useState<"watchlist" | "seen" | null>(null);
+    const [actionError, setActionError] = useState(false);
+
+    useEffect(() => {
+        setOnWatchlist(false);
+        setActionError(false);
+    }, [movie.id]);
 
     const title = localizedTitle(movie, language);
     const overview = localizedOverview(movie, language);
 
     const toggleWatchlist = async () => {
         setBusy("watchlist");
+        setActionError(false);
         try {
             await setWatchlist(movie.id, !onWatchlist);
             setOnWatchlist((v) => !v);
+        } catch {
+            setActionError(true);
         } finally {
             setBusy(null);
         }
@@ -36,10 +45,13 @@ export function FeedInlineInspector({ movie, onClose }: FeedInlineInspectorProps
 
     const markSeen = async () => {
         setBusy("seen");
+        setActionError(false);
         try {
             await markWatched(movie.id);
             scheduleFeedInvalidation(queryClient);
             onClose();
+        } catch {
+            setActionError(true);
         } finally {
             setBusy(null);
         }
@@ -63,7 +75,7 @@ export function FeedInlineInspector({ movie, onClose }: FeedInlineInspectorProps
                 <div className="min-w-0 flex-1 space-y-1.5">
                     <div className="flex items-start justify-between gap-2">
                         <h4 className="font-display text-lg uppercase leading-tight text-fg">{title}</h4>
-                        <button onClick={onClose} aria-label="Close" className="p-0.5 text-fg-3 hover:text-fg">
+                        <button onClick={onClose} aria-label={t("ui.close")} className="-m-1 flex size-7 items-center justify-center text-fg-3 hover:text-fg">
                             <X className="size-4" />
                         </button>
                     </div>
@@ -74,6 +86,11 @@ export function FeedInlineInspector({ movie, onClose }: FeedInlineInspectorProps
                     </Link>
                 </div>
             </div>
+            {actionError && (
+                <p role="status" aria-live="polite" className="mt-2 font-mono text-[10px] text-danger">
+                    {t("ui.action_failed")}
+                </p>
+            )}
             <div className="mt-3 grid grid-cols-3 gap-1.5">
                 <button
                     onClick={toggleWatchlist}

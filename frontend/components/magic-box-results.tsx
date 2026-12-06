@@ -134,37 +134,34 @@ export function MagicBoxTitleResults({
             {results.length > 0 ? (
                 <div className="flex flex-col">
                     {results.map((r) => (
-                        <button
+                        <div
                             key={r.tmdb_id}
-                            onClick={() => onSelectFilm(r)}
-                            className="group flex items-center gap-3 border-b border-border px-1 py-2 text-left transition-colors last:border-b-0 hover:bg-bg-2"
+                            className="group relative flex items-center gap-3 border-b border-border px-1 py-2 text-left transition-colors last:border-b-0 hover:bg-bg-2"
                         >
                             <span className="relative block h-12 w-8 shrink-0 overflow-hidden border border-border-2 bg-bg-3">
                                 {r.poster_path && <Image src={getTMDBImageUrl(r.poster_path, "w92")} alt={r.title} fill sizes="32px" className="object-cover" />}
                             </span>
-                            <span className="min-w-0 flex-1">
-                                <span className="block truncate font-mono text-[13px] text-fg">{r.title}</span>
+                            <div className="min-w-0 flex-1">
+                                <button
+                                    type="button"
+                                    onClick={() => onSelectFilm(r)}
+                                    className="block w-full truncate text-left font-mono text-[13px] text-fg transition-colors after:absolute after:inset-0 after:z-10 hover:text-primary focus-visible:text-primary"
+                                >
+                                    {r.title}
+                                </button>
                                 {r.director && (
-                                    <span
-                                        role="link"
-                                        tabIndex={0}
-                                        onClick={(e) => { e.stopPropagation(); onSelectDirector(r.director!); }}
-                                        onKeyDown={(e) => {
-                                            if (e.key === "Enter" || e.key === " ") {
-                                                e.preventDefault();
-                                                e.stopPropagation();
-                                                onSelectDirector(r.director!);
-                                            }
-                                        }}
-                                        className="block truncate font-mono text-[10px] text-fg-3 hover:text-primary hover:underline focus:text-primary focus:outline-none"
+                                    <button
+                                        type="button"
+                                        onClick={() => onSelectDirector(r.director!)}
+                                        className="relative z-20 block max-w-full truncate text-left font-mono text-[10px] text-fg-3 hover:text-primary hover:underline"
                                     >
                                         {r.director}
-                                    </span>
+                                    </button>
                                 )}
-                            </span>
+                            </div>
                             {r.year && <span className="font-mono text-[11px] text-fg-3">{r.year}</span>}
-                            <span className="font-display text-sm text-fg-3 transition-colors group-hover:text-primary">→</span>
-                        </button>
+                            <span aria-hidden className="font-display text-sm text-fg-3 transition-colors group-hover:text-primary">→</span>
+                        </div>
                     ))}
                 </div>
             ) : (
@@ -215,7 +212,12 @@ export function MagicBoxVibeResults({
                             <span className="bg-primary px-[7px] py-[3px] font-display text-[9px] font-bold tracking-[0.1em] text-primary-ink">{c.key}</span>
                             <span className="px-[7px] py-[3px] text-fg">{c.value}</span>
                             {c.clears.length > 0 && isSignedIn && (
-                                <button onClick={() => onRemoveChip(c)} aria-label={`Remove ${c.key} filter`} className="border-l border-border-2 px-[7px] py-[3px] text-[9px] text-fg-3 transition-colors hover:text-danger">
+                                <button
+                                    type="button"
+                                    onClick={() => onRemoveChip(c)}
+                                    aria-label={t("aria.remove_filter").replace("{k}", c.key)}
+                                    className="inline-flex min-h-[24px] min-w-[24px] items-center justify-center border-l border-border-2 px-[7px] py-[3px] text-[10px] text-fg-3 transition-colors hover:text-danger"
+                                >
                                     ×
                                 </button>
                             )}

@@ -104,7 +104,7 @@ const SECTIONS: LegalSection[] = [
                 <LegalBox>
                     <p className="mb-2">
                         {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img src="/tmdb.svg" alt="TMDB" className="mb-2 h-3" />
+                        <img src="/tmdb.svg" alt="TMDB" width={96} height={12} className="mb-2 h-3 w-auto" />
                         This product uses the TMDB API but is not endorsed or certified by{" "}
                         <a href="https://www.themoviedb.org" className="underline hover:text-primary" target="_blank" rel="noreferrer">TMDB</a>.
                     </p>
