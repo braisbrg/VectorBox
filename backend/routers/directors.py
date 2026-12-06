@@ -15,7 +15,7 @@ otra llamada, otra caché y otro fallo posible. Se añade cuando alguien lo pida
 """
 import logging
 from datetime import timedelta
-from typing import Optional
+from typing import Literal, Optional
 
 import orjson
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -186,10 +186,10 @@ def library_shape(rows: list, global_avg: Optional[float]) -> dict:
 async def director_films(
     request: Request,
     name: str,
-    sort: str = Query("popularity"),
+    sort: Literal["popularity", "year", "score", "title"] = Query("popularity"),
     limit: int = Query(50, ge=1, le=PAGE_MAX),
-    offset: int = Query(0, ge=0),
-    lang: str = Query("en"),
+    offset: int = Query(0, ge=0, le=5000),
+    lang: Literal["en", "es"] = Query("en"),
     db: AsyncSession = Depends(get_db),
     tmdb: TMDBClient = Depends(get_tmdb_client),
     redis=Depends(get_redis),

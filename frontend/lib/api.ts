@@ -142,7 +142,7 @@ export const uploadExportZIP = async (file: File): Promise<{
 
 // v1.1: Task progress polling
 export const getTaskStatus = async (taskId: string): Promise<TaskStatus> => {
-    const response = await api.get(`/api/tasks/${taskId}`);
+    const response = await api.get(`/api/tasks/${encodeURIComponent(taskId)}`);
     return response.data;
 };
 
@@ -209,7 +209,7 @@ export const syncRSS = async (username: string): Promise<{
     message: string;
     task_id?: string | null;
 }> => {
-    const response = await api.post(`/api/rss/sync/${username}`);
+    const response = await api.post(`/api/rss/sync/${encodeURIComponent(username)}`);
     return response.data;
 };
 
@@ -231,7 +231,7 @@ export const getWildcardRecommendation = async (): Promise<FeedSection> => {
 };
 
 export const getRandomRecommendation = async (scope: string = "global"): Promise<FeedSection> => {
-    const response = await api.get(`/api/recommendations/random-row?scope=${scope}`);
+    const response = await api.get(`/api/recommendations/random-row?scope=${encodeURIComponent(scope)}`);
     return response.data;
 };
 

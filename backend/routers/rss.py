@@ -172,28 +172,8 @@ class GroupVibeRequest(BaseModel):
 
 async def _invalidate_feed_cache(user_id: int) -> None:
     """Delete all cached feed keys for this user after RSS sync or upload."""
-    try:
-        import redis.asyncio as aioredis
-        import os
-
-        redis_url = os.environ.get("REDIS_URL", "redis://redis:6379")
-        r = aioredis.from_url(redis_url, decode_responses=True)
-        try:
-            from services.feed_service import FEED_CACHE_VERSION
-            from services.cache_service import scan_and_delete
-            deleted_count = 0
-            for pattern in (
-                f"section:{FEED_CACHE_VERSION}:{user_id}:*",
-                f"signal_cache:{user_id}:*",
-            ):
-                deleted_count += await scan_and_delete(r, pattern)
-            await r.delete(f"cluster_rotation:{FEED_CACHE_VERSION}:{user_id}")
-            if deleted_count:
-                logger.info(f"Invalidated {deleted_count} feed/signal cache keys and rotation for user_id={user_id}")
-        finally:
-            await r.close()
-    except Exception as e:
-        logger.error(f"Feed cache invalidation failed for user_id={user_id}: {e}")
+    from services.cache_service import invalidate_user_cache
+    await invalidate_user_cache(user_id)
 
 def _watchlist_settled(last_lb_count: "int | None", lb_total: "int | None") -> bool:
     """May the scrape early-exit at the already-synced boundary, or must it run

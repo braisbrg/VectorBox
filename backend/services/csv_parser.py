@@ -26,7 +26,7 @@ class CSVParser:
 
     # Regex: matches /username/film/slug/ or /film/slug/
     _FILM_SLUG_RE = re.compile(
-        r"letterboxd\.com/(?:[^/]+/)?film/([^/]+)/?$"
+        r"letterboxd\.com/(?:[^/]+/)?film/([a-zA-Z0-9-]+)/?$"
     )
 
     @staticmethod

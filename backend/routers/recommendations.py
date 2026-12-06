@@ -38,31 +38,9 @@ logger = logging.getLogger(__name__)
 
 
 async def _invalidate_user_feed_cache(user_id: int) -> None:
-    """Sweep section, signal, and rotation cache keys for a user. Mirrors rss._invalidate_feed_cache.
-
-    Matches the canonical pattern in rss.py so any web action that mutates a user's
-    rating state (reject / watched) wipes the same surfaces an RSS sync would.
-    """
-    try:
-        import os
-        import redis.asyncio as aioredis
-        from config import FEED_CACHE_VERSION
-        from services.cache_service import scan_and_delete
-        r = aioredis.from_url(
-            os.environ.get("REDIS_URL", "redis://redis:6379"),
-            decode_responses=True,
-        )
-        try:
-            for pattern in (
-                f"section:{FEED_CACHE_VERSION}:{user_id}:*",
-                f"signal_cache:{user_id}:*",
-            ):
-                await scan_and_delete(r, pattern)
-            await r.delete(f"cluster_rotation:{FEED_CACHE_VERSION}:{user_id}")
-        finally:
-            await r.close()
-    except Exception as e:
-        logger.warning(f"Feed cache invalidation failed for user_id={user_id}: {e}")
+    """Sweep section, signal, and rotation cache keys for a user."""
+    from services.cache_service import invalidate_user_cache
+    await invalidate_user_cache(user_id)
 
 @router.post("/feed/filtered", response_model=FeedResponse)
 @limiter.limit("20/minute")
@@ -662,9 +640,9 @@ async def watchlist_roulette(
 async def get_watchlist(
     request: Request,
     current_user: TokenResponse = Depends(get_current_user),
-    page: int = 1,
-    limit: int = 20,
-    country_code: str = "ES",
+    page: int = Query(1, ge=1, le=1000),
+    limit: int = Query(20, ge=1, le=100),
+    country_code: str = Query("ES", pattern=r"^[A-Za-z]{2}$"),
     sort_by: str = "date_added",
     runtime_min: Optional[int] = None,
     runtime_max: Optional[int] = None,

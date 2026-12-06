@@ -219,23 +219,8 @@ async def _run_post_claim_clustering(user_id: int, qdrant: QdrantService) -> Non
 async def _invalidate_user_feed_cache(user_id: int) -> None:
     """Sweep section + signal cache keys for the freshly-claimed user so the
     first feed render after migration doesn't serve stale empty sections."""
-    import redis.asyncio as aioredis
-    from config import FEED_CACHE_VERSION
-    from services.cache_service import scan_and_delete
-
-    try:
-        r = aioredis.from_url(REDIS_URL, decode_responses=True)
-        try:
-            for pattern in (
-                f"section:{FEED_CACHE_VERSION}:{user_id}:*",
-                f"signal_cache:{user_id}:*",
-            ):
-                await scan_and_delete(r, pattern)
-            await r.delete(f"cluster_rotation:{FEED_CACHE_VERSION}:{user_id}")
-        finally:
-            await r.close()
-    except Exception as e:
-        logger.warning(f"[claim-anonymous] Cache invalidation failed for user {user_id}: {e}")
+    from services.cache_service import invalidate_user_cache
+    await invalidate_user_cache(user_id)
 
 
 def _clear_anon_cookie(response: Response):

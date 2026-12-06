@@ -59,6 +59,18 @@ async def close_services():
     if _omdb_client:
         await _omdb_client.aclose()
         _omdb_client = None
+
+    try:
+        from services.nlp_search import close_llm_client
+        await close_llm_client()
+    except Exception as e:
+        logger.warning(f"Failed to close LLM client: {e}")
+
+    try:
+        from services.profile_cache import close_profile_cache_clients
+        await close_profile_cache_clients()
+    except Exception as e:
+        logger.warning(f"Failed to close profile cache Redis clients: {e}")
         
     logger.info("All backend services closed.")
 
@@ -79,7 +91,7 @@ async def get_http_client(request: Request) -> httpx.AsyncClient:
 
 # Auth Dependencies
 from fastapi import Request, HTTPException, status, Depends
-from sqlalchemy import select, func
+from sqlalchemy import exists, select, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional
@@ -264,17 +276,12 @@ async def _create_clerk_user(
     db: AsyncSession, clerk_user_id: str, email: str, is_anonymous: bool,
     clerk_username: str = ""
 ) -> User:
-    # Pre-check: a different Clerk account ALREADY owns this email.
-    # The legacy-adoption path (only runs when clerk_user_id IS NULL on
-    # the existing row, per H-1 fix) doesn't apply here. INSERTing would
-    # blow up on the unique constraint on users.email, then mask itself
-    # as a 401 to the client (because the exception bubbles up through
-    # get_current_user → "Authentication failed"). Return 409 explicitly
-    # with a message the frontend can act on (redirect to log-in).
+    # Pre-check: any existing row (linked or legacy unlinked) that already owns
+    # this email blocks blind creation. Legacy adoption only runs above when
+    # email is proven verified; letting an unverified Clerk token fall through
+    # and hit IntegrityError on users.email must never adopt that account.
     if email and not is_anonymous:
-        existing = await db.execute(
-            select(User).where(User.email == email, User.clerk_user_id.is_not(None))
-        )
+        existing = await db.execute(select(User).where(User.email == email))
         owner = existing.scalar_one_or_none()
         if owner is not None and owner.clerk_user_id != clerk_user_id:
             raise HTTPException(
@@ -303,24 +310,27 @@ async def _create_clerk_user(
         await db.refresh(user)
         return user
     except IntegrityError:
-        # Defensive backstop: a concurrent request just inserted the same
-        # email between our pre-check and this commit (race on first signup
-        # when no prior row exists). Roll back, fetch whichever row landed
-        # first, and return it. Avoids the 401 cascade the user saw when
-        # two parallel claim-anonymous calls hit the same brand-new email.
+        # Concurrent signup race for the SAME clerk_user_id: look up ONLY by
+        # clerk_user_id so an email collision with another/unlinked row never
+        # authenticates the caller into someone else's account.
         await db.rollback()
-        if email:
-            existing = (await db.execute(
-                select(User).where(User.email == email)
+        same_clerk = (await db.execute(
+            select(User).where(User.clerk_user_id == clerk_user_id)
+        )).scalar_one_or_none()
+        if same_clerk is not None:
+            logger.warning(
+                f"[CLERK] Concurrent insert race resolved for clerk_user_id={clerk_user_id}"
+            )
+            return same_clerk
+        if email and not is_anonymous:
+            email_owner = (await db.execute(
+                select(User.id).where(User.email == email)
             )).scalar_one_or_none()
-            if existing is not None:
-                logger.warning(
-                    f"[CLERK] Concurrent insert race resolved — adopted "
-                    f"existing user.id={existing.id} for email={email}"
+            if email_owner is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="email_already_registered",
                 )
-                return existing
-        # Genuinely unexpected (no email, or some other constraint) — re-raise
-        # and let get_current_user surface it as 401.
         raise
 
 
@@ -345,10 +355,9 @@ async def _relink_clerk_user_email(
 
 
 async def _build_token_response(db: AsyncSession, user: User, token: str) -> TokenResponse:
-    rating_count = await db.scalar(
-        select(func.count(UserRating.id)).where(UserRating.user_id == user.id)
-    )
-    has_data = (rating_count or 0) > 0
+    has_data = bool(await db.scalar(
+        select(exists().where(UserRating.user_id == user.id))
+    ))
     return TokenResponse(
         token=token,
         user_id=user.id,
@@ -584,10 +593,9 @@ async def get_current_or_anonymous_user(
     # Path 2: Anonymous session cookie
     anon_user = await get_anonymous_user(request, db)
     if anon_user is not None:
-        rating_count = await db.scalar(
-            select(func.count(UserRating.id)).where(UserRating.user_id == anon_user.id)
-        )
-        has_data = (rating_count or 0) > 0
+        has_data = bool(await db.scalar(
+            select(exists().where(UserRating.user_id == anon_user.id))
+        ))
         return TokenResponse(
             token="",  # No JWT for anonymous users
             user_id=anon_user.id,
