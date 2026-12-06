@@ -245,9 +245,8 @@ async def _run_sync_background(
             # Removal-detection baseline (Redis): Letterboxd's own watchlist total
             # from the previous sync. Compared LB-total vs LB-total, so our
             # resolvable/irresolvable offset (series etc.) never enters the maths.
-            import redis.asyncio as aioredis
-            from config import REDIS_URL
-            rds = aioredis.from_url(REDIS_URL, decode_responses=True)
+            from services.cache_service import get_shared_redis
+            rds = get_shared_redis()
             lb_total: "int | None" = None
 
             try:
@@ -446,10 +445,6 @@ async def _run_sync_background(
                 # task's MovieService. tmdb is the injected singleton — never
                 # closed by MovieService.close() (it doesn't own it).
                 await movie_service.close()
-                try:
-                    await rds.close()
-                except Exception:
-                    pass
 
             await db.commit()
 
@@ -473,11 +468,8 @@ async def _run_sync_background(
         finally:
             # Clear the in-progress flag so the UI stops spinning.
             try:
-                import redis.asyncio as aioredis
-                from config import REDIS_URL
-                rr = aioredis.from_url(REDIS_URL, decode_responses=True)
-                await rr.delete(f"rss:syncing:{user_id}")
-                await rr.close()
+                from services.cache_service import get_shared_redis
+                await get_shared_redis().delete(f"rss:syncing:{user_id}")
             except Exception:
                 pass
 
@@ -486,18 +478,11 @@ async def _run_sync_background(
 async def rss_sync_status(current_user: TokenResponse = Depends(get_current_user)):
     """Whether a background RSS sync is currently running for this user
     (drives the sidebar sync spinner)."""
-    import redis.asyncio as aioredis
-    from config import REDIS_URL
-    r = aioredis.from_url(REDIS_URL, decode_responses=True)
+    from services.cache_service import get_shared_redis
     try:
-        syncing = bool(await r.get(f"rss:syncing:{current_user.user_id}"))
+        syncing = bool(await get_shared_redis().get(f"rss:syncing:{current_user.user_id}"))
     except Exception:
         syncing = False
-    finally:
-        try:
-            await r.close()
-        except Exception:
-            pass
     return {"syncing": syncing}
 
 
@@ -534,22 +519,16 @@ async def sync_user_data(
     # _watchlist_settled: lb_total short of baseline+additions) even when an equal
     # addition keeps the raw total flat — this weekly forced full scrape is only
     # the backstop for the rare irresolvable-masked case.
-    import redis.asyncio as aioredis
-    from config import REDIS_URL
+    from services.cache_service import get_shared_redis
     force_reconcile = False
-    r = aioredis.from_url(REDIS_URL, decode_responses=True)
     try:
+        r = get_shared_redis()
         force_reconcile = bool(await r.set(f"rss:reconcile:{user.id}", "1", nx=True, ex=604800))
         # In-progress flag so the UI can spin until the sync actually finishes
         # (600s safety TTL — cleared by _run_sync_background's finally).
         await r.set(f"rss:syncing:{user.id}", "1", ex=600)
     except Exception:
         pass
-    finally:
-        try:
-            await r.close()
-        except Exception:
-            pass
 
     background_tasks.add_task(_run_sync_background, user.id, letterboxd_profile, tmdb, force_reconcile)
 

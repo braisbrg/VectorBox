@@ -66,6 +66,12 @@ async def close_services():
     except Exception as e:
         logger.warning(f"Failed to close LLM client: {e}")
 
+    try:
+        from services.cache_service import close_shared_redis
+        await close_shared_redis()
+    except Exception as e:
+        logger.warning(f"Failed to close shared Redis clients: {e}")
+
     logger.info("All backend services closed.")
 
 

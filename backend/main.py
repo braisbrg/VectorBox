@@ -284,15 +284,10 @@ async def health_check(qdrant: QdrantService = Depends(get_qdrant_service)) -> H
     # 2. Redis Check — reuse the lifespan singleton instead of ad-hoc connection
     try:
         redis = getattr(app.state, 'redis', None)
-        if redis:
-            await redis.ping()
-        else:
-            # Fallback during tests / cold boot
-            r = aioredis.from_url(os.getenv("REDIS_URL", "redis://localhost:6379"), encoding="utf8", decode_responses=True)
-            await r.ping()
-            # redis-py renamed close()→aclose() at 5.0.1; support both so the
-            # fallback health check doesn't itself error out (OBS-1).
-            await (r.aclose() if hasattr(r, "aclose") else r.close())
+        if not redis:
+            from services.cache_service import get_shared_redis
+            redis = get_shared_redis()
+        await redis.ping()
         health_status["dependencies"]["redis"] = "ok"
     except Exception as e:
         health_status["dependencies"]["redis"] = "down"

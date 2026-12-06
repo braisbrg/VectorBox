@@ -662,14 +662,8 @@ class ClusteringService:
         if not all_ratings:
             return []
 
-        # Watched set (tmdb_ids — Qdrant point id convention)
-        watched_result = await db.execute(
-            select(Movie.tmdb_id)
-            .join(UserRating, UserRating.movie_id == Movie.id)
-            .where(UserRating.user_id == user_id)
-            .where(UserRating.is_watched.is_(True))
-        )
-        watched_tmdb_ids = set(watched_result.scalars().all())
+        from services.user_library import get_watched_tmdb_ids
+        watched_tmdb_ids = await get_watched_tmdb_ids(db, user_id)
 
         # Score each candidate as a potential anchor.
         # base = rating_part + liked_bonus + rewatch_signal; decayed by recency.

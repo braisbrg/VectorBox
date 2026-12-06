@@ -22,6 +22,8 @@ from services.qdrant_service import QdrantService
 from services.feed_service import FeedService
 from services.provider_service import ProviderService
 from services.recommendation_engine import runtime_at_most
+from services.cache_service import get_shared_redis, scan_and_delete
+from services.user_library import get_excluded_movie_ids, get_movie_by_tmdb_or_404, hydrate_feed_items
 from routers.users import GEM_IMDB_VOTES, GEM_TMDB_VOTES
 from dependencies import get_tmdb_client, get_qdrant_service, get_current_user, get_current_or_anonymous_user, get_embedding_service, get_redis
 from limiter import limiter
@@ -566,10 +568,8 @@ async def watchlist_roulette(
 
     feed_service = FeedService(qdrant=qdrant, embedding_service=embedding)
     provider_service = ProviderService(db, tmdb)
-    providers = [p["provider_name"] for p in await provider_service.get_providers(movie.id, country_code)]
-    return await feed_service.engine.create_feed_item(
-        movie, None, country_code, tmdb, streaming_providers=providers
-    )
+    items = await hydrate_feed_items(feed_service.engine, [movie], country_code, tmdb, provider_service=provider_service)
+    return items[0]
 
 
 @router.get("/watchlist")
@@ -629,70 +629,35 @@ async def get_watchlist(
         genre_list = [g.strip() for g in genres.split(",")]
         stmt = stmt.where(Movie.genres.overlap(genre_list))
 
-    # Push sort to DB
+    # Push sort to DB (date_added uses Letterboxd watchlist_rank, nulls_last)
     if sort_by == "date_added":
-        # La posición que Letterboxd le da en su propia lista, que es lo único que
-        # publica sobre el orden en que el usuario añadió las cosas. Antes esto era
-        # `Movie.id DESC` — el orden en que la PELICULA entró en nuestro catálogo,
-        # sin relación con el usuario: `White Men Can't Jump` es el 4º de la página
-        # 1 en Letterboxd y salía en el puesto 56 de 589 (medido en el 212).
-        #
-        # NULLS LAST + el desempate viejo: una fila que ningún scrape ha visto
-        # (import por ZIP) no tiene posición, y no se le inventa una.
-        stmt = stmt.order_by(
-            UserRating.watchlist_rank.asc().nulls_last(), Movie.id.desc()
-        )
+        stmt = stmt.order_by(UserRating.watchlist_rank.asc().nulls_last(), Movie.id.desc())
     elif sort_by == "title":
         stmt = stmt.order_by(Movie.title)
     elif sort_by == "rating":
         stmt = stmt.order_by(Movie.vectorbox_score.desc().nulls_last())
 
-    final_items = []
     provider_service = ProviderService(db, tmdb)
-
-    provider_ids = []
-    if streaming_providers:
-        provider_ids = [int(x) for x in streaming_providers.split(",") if x.strip()]
+    provider_ids = [int(x) for x in streaming_providers.split(",") if x.strip()] if streaming_providers else []
 
     if provider_ids:
-        # Streaming path: load bounded candidates, filter by provider, paginate in Python
-        result = await db.execute(stmt.limit(500))
-        candidates = result.scalars().all()
-
+        candidates = (await db.execute(stmt.limit(500))).scalars().all()
         providers_map = await provider_service.get_providers_batch([m.id for m in candidates], country_code)
-
-        available_movies = []
-        for movie in candidates:
-            movie_providers = providers_map.get(movie.id, [])
-            if any(p["provider_id"] in provider_ids for p in movie_providers):
-                flat_providers = [p["provider_name"] for p in movie_providers]
-                available_movies.append((movie, flat_providers))
-
-        total_items = len(available_movies)
-        start = (page - 1) * limit
-        paginated = available_movies[start:start + limit]
-
-        for movie, providers in paginated:
-            item = await feed_service.engine.create_feed_item(movie, None, country_code, tmdb, streaming_providers=providers)
-            final_items.append(item)
-
+        available = [
+            m for m in candidates
+            if any(p["provider_id"] in provider_ids for p in providers_map.get(m.id, []))
+        ]
+        total_items = len(available)
+        paginated_movies = available[(page - 1) * limit : page * limit]
     else:
-        # No streaming filter: count + DB-level pagination
-        count_result = await db.execute(select(func.count()).select_from(stmt.subquery()))
-        total_items = count_result.scalar_one()
+        total_items = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
+        paginated_movies = (await db.execute(stmt.limit(limit).offset((page - 1) * limit))).scalars().all()
+        providers_map = await provider_service.get_providers_batch([m.id for m in paginated_movies], country_code)
 
-        paginated_stmt = stmt.limit(limit).offset((page - 1) * limit)
-        result = await db.execute(paginated_stmt)
-        paginated_movies = result.scalars().all()
-
-        movie_ids = [m.id for m in paginated_movies]
-        providers_map = await provider_service.get_providers_batch(movie_ids, country_code)
-
-        for movie in paginated_movies:
-            movie_providers = providers_map.get(movie.id, [])
-            flat_providers = [p["provider_name"] for p in movie_providers]
-            item = await feed_service.engine.create_feed_item(movie, None, country_code, tmdb, streaming_providers=flat_providers)
-            final_items.append(item)
+    final_items = await hydrate_feed_items(
+        feed_service.engine, paginated_movies, country_code, tmdb,
+        provider_service=provider_service, providers_map=providers_map,
+    )
 
     # Whole-queue aggregates for the ACID hero strip (independent of filters).
     stats_row = (
@@ -757,27 +722,12 @@ async def get_random_row(
                 
             random_movies = list(watchlist_movies)
             random.shuffle(random_movies)
-            
             selected_movies = random_movies[:10]
-            
-            # Batch fetch providers
-            movie_ids = [m.id for m in selected_movies]
             provider_service = ProviderService(db, tmdb)
-            providers_map = await provider_service.get_providers_batch(movie_ids, country_code)
-            
-            items = []
-            for movie in selected_movies:
-                 providers_data = providers_map.get(movie.id, [])
-                 provider_names = [p["provider_name"] for p in providers_data]
-                 
-                 item = await feed_service.engine.create_feed_item(
-                     movie=movie, 
-                     score=None, 
-                     country=country_code, 
-                     tmdb=tmdb,
-                     streaming_providers=provider_names
-                 )
-                 items.append(item)
+            items = await hydrate_feed_items(
+                feed_service.engine, selected_movies, country_code, tmdb,
+                provider_service=provider_service,
+            )
                  
             return FeedSection(
                 id="random_watchlist",
@@ -826,12 +776,7 @@ async def get_hidden_gems_row(
         ).scalar() or 0
         thresholds = _get_signal_c_thresholds(user_movie_count)
 
-        excluded_result = await db.execute(
-            select(UserRating.movie_id)
-            .where(UserRating.user_id == user_id)
-            .where(or_(UserRating.is_watched.is_(True), UserRating.is_rejected.is_(True)))
-        )
-        excluded_internal_ids = set(excluded_result.scalars().all())
+        excluded_internal_ids = await get_excluded_movie_ids(db, user_id)
 
         # 2. A reroll must bring NEW films: exclude everything the user's
         #    current (cached) feed is already showing, across ALL sections.
@@ -856,25 +801,11 @@ async def get_hidden_gems_row(
         # 3. Random sample = variety on every reroll; the pool is already
         #    quality-gated, so any sample is a valid gems row.
         valid_movies = random.sample(pool, min(10, len(pool)))
-
-        # Batch fetch providers
-        valid_ids = [m.id for m in valid_movies]
         provider_service = ProviderService(db, tmdb)
-        providers_map = await provider_service.get_providers_batch(valid_ids, country_code)
-
-        items = []
-        for movie in valid_movies:
-            providers_data = providers_map.get(movie.id, [])
-            provider_names = [p["provider_name"] for p in providers_data]
-
-            item = await feed_service.engine.create_feed_item(
-                movie=movie,
-                score=None,
-                country=country_code,
-                tmdb=tmdb,
-                streaming_providers=provider_names
-            )
-            items.append(item)
+        items = await hydrate_feed_items(
+            feed_service.engine, valid_movies, country_code, tmdb,
+            provider_service=provider_service,
+        )
 
         return FeedSection(
             id="hidden_gems",
@@ -904,14 +835,7 @@ async def reject_movie(
     stack the SCAN+DELETE inside the request path.
     """
     user_id = current_user.user_id
-
-    # Find the internal movie by tmdb_id
-    movie_result = await db.execute(
-        select(Movie).where(Movie.tmdb_id == tmdb_id)
-    )
-    movie = movie_result.scalar_one_or_none()
-    if not movie:
-        raise HTTPException(status_code=404, detail="Movie not found")
+    movie = await get_movie_by_tmdb_or_404(db, tmdb_id)
 
     # CONC-1 parity with /onboarding/rate: atomic INSERT … ON CONFLICT so two
     # concurrent rejects (double-click) can't both pass a "not exists" check
@@ -977,13 +901,7 @@ async def unreject_movie(
 ):
     """Undo a 'Not Interested' rejection."""
     user_id = current_user.user_id
-
-    movie_result = await db.execute(
-        select(Movie).where(Movie.tmdb_id == tmdb_id)
-    )
-    movie = movie_result.scalar_one_or_none()
-    if not movie:
-        raise HTTPException(status_code=404, detail="Movie not found")
+    movie = await get_movie_by_tmdb_or_404(db, tmdb_id)
 
     existing_result = await db.execute(
         select(UserRating).where(
@@ -1023,13 +941,7 @@ async def mark_watched(
     propagated → user saw the just-watched film reappear in the feed.
     """
     user_id = current_user.user_id
-
-    movie_result = await db.execute(
-        select(Movie).where(Movie.tmdb_id == tmdb_id)
-    )
-    movie = movie_result.scalar_one_or_none()
-    if not movie:
-        raise HTTPException(status_code=404, detail="Movie not found")
+    movie = await get_movie_by_tmdb_or_404(db, tmdb_id)
 
     # CONC-1 parity with /onboarding/rate: atomic upsert. On conflict only
     # is_watched flips — an existing row keeps its real watch_count; the
@@ -1163,31 +1075,21 @@ async def reroll_cluster(
     user_id = current_user.user_id
     deleted = 0
     try:
-        import redis.asyncio as aioredis
-        import os
         from services.feed_service import FEED_CACHE_VERSION
         from services.recommendation_engine import GLOBAL_THEMES
-        r = aioredis.from_url(
-            os.getenv("REDIS_URL", "redis://redis:6379"),
-            decode_responses=True,
-        )
-        try:
-            from services.cache_service import scan_and_delete
-            rotation_key = f"niche_theme_rotation:{FEED_CACHE_VERSION}:{user_id}"
-            current = await r.get(rotation_key)
-            n_themes = len(GLOBAL_THEMES)
-            next_index = ((int(current) + 1) if current is not None else 1) % n_themes
-            await r.setex(rotation_key, 60 * 60 * 24 * 7, str(next_index))
+        r = get_shared_redis()
+        rotation_key = f"niche_theme_rotation:{FEED_CACHE_VERSION}:{user_id}"
+        current = await r.get(rotation_key)
+        n_themes = len(GLOBAL_THEMES)
+        next_index = ((int(current) + 1) if current is not None else 1) % n_themes
+        await r.setex(rotation_key, 60 * 60 * 24 * 7, str(next_index))
 
-            deleted += await scan_and_delete(r, f"section:{FEED_CACHE_VERSION}:{user_id}:niche_picks:*")
-            # Invalidate the full feed snapshot so the UI refetches sections
-            await scan_and_delete(r, f"feed:{FEED_CACHE_VERSION}:{user_id}:*")
-            logger.info(
-                f"Niche theme reroll user {user_id}: theme → {next_index} "
-                f"({GLOBAL_THEMES[next_index]['title']}), deleted {deleted} niche_picks keys"
-            )
-        finally:
-            await r.close()
+        deleted += await scan_and_delete(r, f"section:{FEED_CACHE_VERSION}:{user_id}:niche_picks:*")
+        await scan_and_delete(r, f"feed:{FEED_CACHE_VERSION}:{user_id}:*")
+        logger.info(
+            f"Niche theme reroll user {user_id}: theme → {next_index} "
+            f"({GLOBAL_THEMES[next_index]['title']}), deleted {deleted} niche_picks keys"
+        )
     except Exception as e:
         logger.warning(f"Niche theme reroll failed: {e}")
 

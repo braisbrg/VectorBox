@@ -109,21 +109,13 @@ class ScraperService:
     def __init__(self):
         self.headers = LETTERBOXD_HEADERS
         self._redis_url = os.getenv("REDIS_URL", "redis://redis:6379")
-        self._redis: Optional[aioredis.Redis] = None
 
     async def _get_redis(self) -> aioredis.Redis:
-        if self._redis is None:
-            # redis-py 4.2+: from_url is sync, do NOT await.
-            self._redis = aioredis.from_url(self._redis_url, decode_responses=True)
-        return self._redis
+        from services.cache_service import get_shared_redis
+        return get_shared_redis(self._redis_url)
 
     async def close(self) -> None:
-        if self._redis is not None:
-            try:
-                await self._redis.close()
-            except Exception:
-                pass
-            self._redis = None
+        return None
 
     async def aclose(self) -> None:
         """Canonical full-cleanup alias — matches the other service clients."""

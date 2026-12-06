@@ -766,7 +766,7 @@ class RSSService:
         import json as _json
         import os as _os
 
-        import redis.asyncio as aioredis
+        from services.cache_service import get_shared_redis
         from services import group_fusion
 
         NEIGHBOUR_KEY = "knn:v1:{}"      # written by scripts/build_neighbor_table.py
@@ -776,18 +776,15 @@ class RSSService:
         if len(seeds) < 2:
             return None
 
-        redis = aioredis.from_url(_os.getenv("REDIS_URL", "redis://redis:6379"), decode_responses=True)
-        try:
-            if not await redis.get(META_KEY):
-                logger.warning(
-                    "[group-fusion] neighbour table missing — falling back to the centroid path. "
-                    "Run scripts/build_neighbor_table.py"
-                )
-                return None
-            wanted = sorted({t for m in seeds for t in m["loved"]})
-            raw = await redis.mget([NEIGHBOUR_KEY.format(t) for t in wanted])
-        finally:
-            await redis.close()
+        redis = get_shared_redis(_os.getenv("REDIS_URL", "redis://redis:6379"))
+        if not await redis.get(META_KEY):
+            logger.warning(
+                "[group-fusion] neighbour table missing — falling back to the centroid path. "
+                "Run scripts/build_neighbor_table.py"
+            )
+            return None
+        wanted = sorted({t for m in seeds for t in m["loved"]})
+        raw = await redis.mget([NEIGHBOUR_KEY.format(t) for t in wanted])
         neighbours = {t: _json.loads(v) for t, v in zip(wanted, raw) if v}
         if not neighbours:
             logger.warning("[group-fusion] no neighbours resolved for %d seeds — falling back", len(wanted))
@@ -984,11 +981,10 @@ class RSSService:
         """
         import json as _json
         import os
-        import redis.asyncio as aioredis
+        from services.cache_service import get_shared_redis
         from services.scraper_service import ScraperService
 
-        redis_url = os.getenv("REDIS_URL", "redis://redis:6379")
-        r = aioredis.from_url(redis_url, decode_responses=True)
+        r = get_shared_redis(os.getenv("REDIS_URL", "redis://redis:6379"))
         cache_key = f"groupsync:likes_vector:{username}"
         lock_key = f"groupsync:likes_scraped:{username}"
         ttl_s = 6 * 60 * 60
@@ -1062,8 +1058,3 @@ class RSSService:
         except Exception as e:
             logger.warning(f"[GroupSync B-38] likes enrichment failed for {username}: {e}")
             return None
-        finally:
-            try:
-                await r.close()
-            except Exception:
-                pass

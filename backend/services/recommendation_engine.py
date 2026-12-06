@@ -23,7 +23,9 @@ from services.recommendation_service import RecommendationService
 from services.embedding_service import EmbeddingService
 from services.movie_service import MovieService
 from services.trending_service import TrendingService
-from config import REDIS_URL
+from services.cache_service import get_shared_redis
+from services.user_library import get_excluded_movie_ids, get_excluded_tmdb_ids, hydrate_feed_items
+from config import FEED_CACHE_VERSION, REDIS_URL
 import time
 
 from opentelemetry import trace
@@ -97,54 +99,31 @@ def in_watchlist(user_id: int):
     )
 
 
+def _common_movie_clauses(filters: Dict) -> list:
+    clauses = []
+    if filters.get("year_min"):
+        clauses.append(Movie.year >= filters["year_min"])
+    if filters.get("year_max"):
+        clauses.append(Movie.year <= filters["year_max"])
+    if filters.get("max_runtime"):
+        clauses.append(runtime_at_most(filters["max_runtime"]))
+    if filters.get("min_vectorbox_score"):
+        clauses.append(Movie.vectorbox_score >= filters["min_vectorbox_score"])
+    if filters.get("include_genres"):
+        clauses.append(Movie.genres.overlap(filters["include_genres"]))
+    return clauses
+
+
 def apply_rail_filters(q, filters: Optional[Dict]):
-    """Push the rail's constraints into a row's own query.
-
-    Post-filtering can only subtract from a choice the row already made without
-    knowing the filter. Measured 2026-07-29 on real users, asking for 9 films:
-
-        auteur  u210 VBS>=80     post-filter 5/9  ->  at source 9/9  (VBS 85.4 -> 85.0)
-                u210 Drama 90s   post-filter 2/9  ->  at source 9/9  (VBS 71.0 -> 71.2)
-                u212 Drama 90s   post-filter 4/9  ->  at source 9/9  (VBS 76.8 -> 76.2)
-        random  VBS>=80          post-filter 2.2/12 -> at source 12/12
-
-    Quality holds because the pool is large enough that the filter selects rather
-    than starves. `niche` (fetches 60, shows 9) and `wildcard` (50 for 10) were
-    measured too and gain nothing — they already carry the headroom — so they
-    keep post-filtering only.
-
-    Streaming providers were deliberately absent while `movie_availability` only
-    filled up REACTIVELY (whoever opened a film cached it), because a join against
-    a table with holes silently drops films that are on the service but unread.
-    The daily refresh now writes it for the whole catalogue — 14.589 rows in ES,
-    86% of them under a day old (2026-08-17) — so it IS reachable, and providers
-    join here as an EXISTS.
-
-    They needed it more than the other filters, and for a different reason: a
-    filter that keeps ~2/3 of the catalogue selects, one that keeps a third
-    starves. Measured with Netflix+Prime+Disney: niche 20 -> 3 films, wildcard
-    10 -> 3, random 10 -> row dropped. That is why the "niche and wildcard carry
-    enough headroom" note above does not extend to this one.
-
-    _post_filter_sections stays as the backstop if a row forgets one of these.
-    """
+    """Push the rail's constraints into a row's own query."""
     if not filters:
         return q
+    clauses = _common_movie_clauses(filters)
     if filters.get("provider_ids"):
-        q = q.where(available_on(filters["provider_ids"], filters.get("country") or "ES"))
+        clauses.insert(0, available_on(filters["provider_ids"], filters.get("country") or "ES"))
     if filters.get("watchlist_user_id"):
-        q = q.where(in_watchlist(filters["watchlist_user_id"]))
-    if filters.get("year_min"):
-        q = q.where(Movie.year >= filters["year_min"])
-    if filters.get("year_max"):
-        q = q.where(Movie.year <= filters["year_max"])
-    if filters.get("max_runtime"):
-        q = q.where(runtime_at_most(filters["max_runtime"]))
-    if filters.get("min_vectorbox_score"):
-        q = q.where(Movie.vectorbox_score >= filters["min_vectorbox_score"])
-    if filters.get("include_genres"):
-        q = q.where(Movie.genres.overlap(filters["include_genres"]))
-    return q
+        clauses.append(in_watchlist(filters["watchlist_user_id"]))
+    return q.where(*clauses) if clauses else q
 
 
 # How far down the affinity ranking the auteur / cult-actor rows may walk when a
@@ -332,51 +311,25 @@ EXCLUSION_PAIRS = [
 
 
 def _movie_filter_clauses(filters: Dict = None) -> list:
-    """F8: translate the rail filter dict (Qdrant key names) into SQLAlchemy WHERE
-    clauses for the DB-driven wide sections. Empty list when unfiltered → no-op in
-    `.where(*[])`, so the normal feed is untouched."""
+    """Translate the rail filter dict into SQLAlchemy WHERE clauses for DB-driven sections."""
     if not filters:
         return []
-    clauses = []
-    if filters.get("year_min"):
-        clauses.append(Movie.year >= filters["year_min"])
-    if filters.get("year_max"):
-        clauses.append(Movie.year <= filters["year_max"])
-    if filters.get("max_runtime"):
-        clauses.append(runtime_at_most(filters["max_runtime"]))
-    if filters.get("min_vectorbox_score"):
-        clauses.append(Movie.vectorbox_score >= filters["min_vectorbox_score"])
-    if filters.get("include_genres"):
-        clauses.append(Movie.genres.overlap(filters["include_genres"]))
-    # F8: provider-resolved allowed id set (see qdrant_service include_tmdb_ids).
+    clauses = _common_movie_clauses(filters)
     if filters.get("include_tmdb_ids"):
         clauses.append(Movie.tmdb_id.in_(filters["include_tmdb_ids"]))
     return clauses
 
 
+_SIGNAL_C_TIERS = (
+    (30, {"min_score": 60, "max_popularity": 40, "min_votes": 200}),
+    (100, {"min_score": 65, "max_popularity": 30, "min_votes": 300}),
+)
+_SIGNAL_C_RICH = {"min_score": 70, "max_popularity": 35, "min_votes": 300}
+
+
 def _get_signal_c_thresholds(user_movie_count: int) -> dict:
     """Return dynamic thresholds for Signal C based on user's rated/liked movie count."""
-    if user_movie_count < 30:
-        # Cold start — very permissive
-        return {
-            "min_score": 60,
-            "max_popularity": 40,
-            "min_votes": 200,
-        }
-    elif user_movie_count < 100:
-        # Growing profile — balanced
-        return {
-            "min_score": 65,
-            "max_popularity": 30,
-            "min_votes": 300,
-        }
-    else:
-        # Rich profile — full fidelity
-        return {
-            "min_score": 70,
-            "max_popularity": 35,
-            "min_votes": 300,
-        }
+    return next((cfg for ceil, cfg in _SIGNAL_C_TIERS if user_movie_count < ceil), _SIGNAL_C_RICH)
 
 def _score_anchor_candidate(rating, watched_date, now, watch_count: int = 1,
                             neutral_decay: float = 0.5) -> float:
@@ -435,14 +388,12 @@ def _apply_exoticism_boost(score: float, original_language: str) -> float:
     return score
 
 
+_DIRECTOR_WEIGHTS = ((4.5, 2.0), (4.0, 1.5), (3.5, 1.0), (3.0, 0.5), (2.5, 0.2))
+
+
 def _director_weight(rating: float) -> float:
     """Weighted point system for director/actor auteur activation."""
-    if rating >= 4.5: return 2.0
-    if rating >= 4.0: return 1.5
-    if rating >= 3.5: return 1.0
-    if rating >= 3.0: return 0.5
-    if rating >= 2.5: return 0.2
-    return 0.0
+    return next((w for thresh, w in _DIRECTOR_WEIGHTS if rating >= thresh), 0.0)
 
 
 class RecommendationEngine:
@@ -491,13 +442,7 @@ class RecommendationEngine:
         prefs = await ClusteringService.get_user_genre_preferences(user_id, db)
         fallback_genres = [g for g, _ in prefs[:3]] or ["Drama", "Thriller"]
 
-        # Get watched + rejected movie IDs to exclude
-        excluded_result = await db.execute(
-            select(UserRating.movie_id)
-            .where(UserRating.user_id == user_id)
-            .where(or_(UserRating.is_watched.is_(True), UserRating.is_rejected.is_(True)))
-        )
-        excluded_ids = set(excluded_result.scalars().all())
+        excluded_ids = await get_excluded_movie_ids(db, user_id)
 
         # Query DB for high-score unseen films matching genres (array overlap)
         candidates_result = await db.execute(
@@ -518,24 +463,10 @@ class RecommendationEngine:
         if not filtered:
             return FeedSection(id="genre_fallback", title="Recommended for You", items=[])
 
-        # Batch provider fetch
-        if provider_service and filtered:
-            filt_ids = [m.id for m in filtered]
-            providers_map = await provider_service.get_providers_batch(filt_ids, country)
-        else:
-            providers_map = {}
-
-        items = []
-        for movie in filtered:
-            p_data = providers_map.get(movie.id, [])
-            s_providers = [p["provider_name"] for p in p_data]
-            item = await self.create_feed_item(
-                movie, None, country, tmdb,
-                provider_service=provider_service,
-                streaming_providers=s_providers
-            )
-            items.append(item)
-            seen_ids.add(movie.tmdb_id)
+        items = await hydrate_feed_items(
+            self, filtered, country, tmdb,
+            provider_service=provider_service, seen_ids=seen_ids,
+        )
 
         return FeedSection(id="genre_fallback", title="Recommended for You", items=items)
 
@@ -962,16 +893,9 @@ class RecommendationEngine:
         Global evocative theme recommendations. Rotates through GLOBAL_THEMES.
         DB-first, genre-strict, quality-gated, with score randomization for variety.
         """
-        import redis.asyncio as aioredis
-        from config import REDIS_URL, FEED_CACHE_VERSION
-        import random
-
-        r = None
-        # Random theme on cache miss so users who hit the section right after expiry
-        # don't always land on the first theme (Sleep Optional)
         theme_index = random.randint(0, len(GLOBAL_THEMES) - 1)
         try:
-            r = aioredis.from_url(REDIS_URL, decode_responses=True)
+            r = get_shared_redis()
             rotation_key = f"niche_theme_rotation:{FEED_CACHE_VERSION}:{user_id}"
             raw = await r.get(rotation_key)
             if raw is not None:
@@ -979,33 +903,24 @@ class RecommendationEngine:
             await r.setex(rotation_key, 60 * 60 * 24 * 7, str(theme_index))
         except Exception as e:
             logger.warning(f"Redis niche theme rotation failed: {e}")
-        finally:
-            if r:
-                await r.close()
 
         theme = GLOBAL_THEMES[theme_index]
-
-        excluded_result = await db.execute(
-            select(UserRating.movie_id)
-            .where(UserRating.user_id == user_id)
-            .where(or_(UserRating.is_watched.is_(True), UserRating.is_rejected.is_(True)))
-        )
-        excluded_ids = set(excluded_result.scalars().all())
+        excluded_ids = await get_excluded_movie_ids(db, user_id)
 
         from sqlalchemy.dialects.postgresql import ARRAY
         from sqlalchemy import cast, String
 
         include_array = cast(theme["include_genres"], ARRAY(String))
+        THEME_CLAUSE_BUILDERS = {
+            "max_year": lambda v: Movie.year <= v,
+            "min_runtime": lambda v: Movie.runtime >= v,
+            "original_language_not": lambda v: Movie.original_language != v,
+            "max_popularity": lambda v: Movie.popularity <= v,
+        }
 
         def _build_theme_query(min_score: int, min_votes: int):
             q = apply_rail_filters(
                 select(Movie)
-                # El gate va aquí y no a mano: esta fila se escribía sus propios
-                # filtros y por eso se saltaba `is_excluded` y `is_adult` (0 filas
-                # hoy, pero curar no es control de acceso — cualquier usuario puede
-                # empujar una fila al catálogo compartido al puntuar). Los umbrales
-                # del tema son MÁS estrictos que el gate en votos y VBS, así que lo
-                # único que cambia de verdad son los 236 cortos que colaba.
                 .where(*movie_quality_gate(include_shorts))
                 .where(Movie.genres.overlap(include_array))
                 .where(Movie.vectorbox_score >= min_score)
@@ -1015,14 +930,9 @@ class RecommendationEngine:
             )
             if excluded_ids:
                 q = q.where(Movie.id.notin_(excluded_ids))
-            if "max_year" in theme:
-                q = q.where(Movie.year <= theme["max_year"])
-            if "min_runtime" in theme:
-                q = q.where(Movie.runtime >= theme["min_runtime"])
-            if "original_language_not" in theme:
-                q = q.where(Movie.original_language != theme["original_language_not"])
-            if "max_popularity" in theme:
-                q = q.where(Movie.popularity <= theme["max_popularity"])
+            for key, builder in THEME_CLAUSE_BUILDERS.items():
+                if key in theme:
+                    q = q.where(builder(theme[key]))
             return q
 
         def _apply_post_filters(rows) -> list:
@@ -1122,30 +1032,13 @@ class RecommendationEngine:
             for movie in filtered
         ]
         scored.sort(key=lambda x: x[1], reverse=True)
-        selected = [movie for movie, _ in scored[:20]]
-
-        providers_map = {}
-        if provider_service:
-            provider_ids = [m.id for m in selected]
-            providers_map = await provider_service.get_providers_batch(provider_ids, country)
-
-        items = []
-        for movie in selected:
-            if movie.tmdb_id in seen_ids:
-                continue
-            movie_providers = providers_map.get(movie.id, [])
-            flat_providers = [p["provider_name"] for p in movie_providers]
-            item = await self.create_feed_item(
-                movie, None, country, tmdb,
-                streaming_providers=flat_providers,
-                contributors=[{
-                    "type": "cluster",
-                    "cluster_name": theme["title"],
-                    "label": "Curated thematic pick"
-                }]
-            )
-            seen_ids.add(movie.tmdb_id)
-            items.append(item)
+        selected = [movie for movie, _ in scored[:20] if movie.tmdb_id not in seen_ids]
+        items = await hydrate_feed_items(
+            self, selected, country, tmdb,
+            provider_service=provider_service,
+            contributors_fn=lambda _: [{"type": "cluster", "cluster_name": theme["title"], "label": "Curated thematic pick"}],
+            seen_ids=seen_ids,
+        )
 
         return FeedSection(
             id="niche_picks",
@@ -1179,14 +1072,7 @@ class RecommendationEngine:
             thresholds = _get_signal_c_thresholds(user_movie_count)
             logger.info(f"[Signal C] User {user_id} has {user_movie_count} movies, using thresholds: {thresholds}")
             
-            # Step 2: DB Query — Fetch high-quality unseen candidates.
-            # Exclude both watched and rejected films (internal IDs).
-            excluded_result = await db.execute(
-                select(UserRating.movie_id)
-                .where(UserRating.user_id == user_id)
-                .where(or_(UserRating.is_watched.is_(True), UserRating.is_rejected.is_(True)))
-            )
-            excluded_internal_ids = set(excluded_result.scalars().all())
+            excluded_internal_ids = await get_excluded_movie_ids(db, user_id)
 
             # Step 2a: the user's taste center, needed BEFORE the candidate query
             # so the pool can be ordered by affinity instead of by score. Mean of
@@ -1339,26 +1225,15 @@ class RecommendationEngine:
                     c for c in mmr_candidates if c["movie_id"] not in picked_ids
                 ][: pool_limit - len(mmr_results)]
 
-            if provider_service:
-                cand_ids = [c["movie_id"] for c in mmr_results]
-                providers_map = await provider_service.get_providers_batch(cand_ids, country)
-            else:
-                providers_map = {}
-
-            items = []
-            for cand in mmr_results:
-                movie = cand["movie"]
-                p_data = providers_map.get(movie.id, [])
-                s_providers = [p["provider_name"] for p in p_data]
-                
-                item = await self.create_feed_item(
-                    movie, None, country, tmdb,
-                    provider_service=provider_service,
-                    streaming_providers=s_providers,
-                    contributors=[{"type": "crowd", "label": "Critically acclaimed, under the radar"}]
-                )
-                items.append(item)
-                seen_ids.add(item.id)
+            items = await hydrate_feed_items(
+                self,
+                [cand["movie"] for cand in mmr_results],
+                country,
+                tmdb,
+                provider_service=provider_service,
+                contributors_fn=lambda _: [{"type": "crowd", "label": "Critically acclaimed, under the radar"}],
+                seen_ids=seen_ids,
+            )
             
             span.set_attribute("result_count", len(items))
             return FeedSection(
@@ -1486,13 +1361,7 @@ class RecommendationEngine:
         if not excluded_genres:
             return None
 
-        # FIX 5: Push genre exclusion and seen filter to DB; use func.random() to avoid 1000-row scan
-        excluded_result = await db.execute(
-            select(UserRating.movie_id)
-            .where(UserRating.user_id == user_id)
-            .where(or_(UserRating.is_watched.is_(True), UserRating.is_rejected.is_(True)))
-        )
-        excluded_internal_ids = set(excluded_result.scalars().all())
+        excluded_internal_ids = await get_excluded_movie_ids(db, user_id)
 
         excluded_array = list(excluded_genres)
         q = apply_rail_filters(
@@ -1514,21 +1383,12 @@ class RecommendationEngine:
             return None
 
         sample = wildcard_candidates[:10]
-        
-        if provider_service:
-            sample_ids = [m.id for m in sample]
-            providers_map = await provider_service.get_providers_batch(sample_ids, country)
-        else:
-            providers_map = {}
-
-        items = []
-        for m in sample:
-            movie_providers = providers_map.get(m.id, [])
-            flat_providers = [p["provider_name"] for p in movie_providers]
-            item = await self.create_feed_item(m, None, country, tmdb, streaming_providers=flat_providers,
-                contributors=[{"type": "vibe", "label": "Outside your comfort zone"}])
-            items.append(item)
-            seen_ids.add(m.tmdb_id)
+        items = await hydrate_feed_items(
+            self, sample, country, tmdb,
+            provider_service=provider_service,
+            contributors_fn=lambda _: [{"type": "vibe", "label": "Outside your comfort zone"}],
+            seen_ids=seen_ids,
+        )
 
         return FeedSection(
             id="wildcard",
@@ -1548,13 +1408,7 @@ class RecommendationEngine:
         include_shorts: bool = False,
     ) -> Optional[FeedSection]:
         """Random Picks"""
-        # FIX 5: Push seen filter to DB and use func.random() — avoids 500-row scan
-        excluded_result = await db.execute(
-            select(UserRating.movie_id)
-            .where(UserRating.user_id == user_id)
-            .where(or_(UserRating.is_watched.is_(True), UserRating.is_rejected.is_(True)))
-        )
-        excluded_internal_ids = set(excluded_result.scalars().all())
+        excluded_internal_ids = await get_excluded_movie_ids(db, user_id)
 
         # Fetches 30 to show ~12 — the thinnest margin of any metadata row, and
         # it showed: 2.2 of 12 survived a min_vectorbox_score=80 post-filter.
@@ -1576,21 +1430,12 @@ class RecommendationEngine:
             return None
 
         sample = unseen_candidates[:10]
-        
-        if provider_service:
-            sample_ids = [m.id for m in sample]
-            providers_map = await provider_service.get_providers_batch(sample_ids, country)
-        else:
-            providers_map = {}
-        
-        items = []
-        for m in sample:
-            movie_providers = providers_map.get(m.id, [])
-            flat_providers = [p["provider_name"] for p in movie_providers]
-            item = await self.create_feed_item(m, None, country, tmdb, streaming_providers=flat_providers,
-                contributors=[{"type": "crowd", "label": "High quality discovery"}])
-            items.append(item)
-            seen_ids.add(m.tmdb_id)
+        items = await hydrate_feed_items(
+            self, sample, country, tmdb,
+            provider_service=provider_service,
+            contributors_fn=lambda _: [{"type": "crowd", "label": "High quality discovery"}],
+            seen_ids=seen_ids,
+        )
 
         return FeedSection(
             id="random_picks", 
@@ -1646,21 +1491,7 @@ class RecommendationEngine:
         fetched_movies = result.scalars().all()
         movies_map = {m.tmdb_id: m for m in fetched_movies}
 
-        # FIX 8: Filter out movies the user has already watched OR rejected
-        excluded_result = await db.execute(
-            select(UserRating.movie_id)
-            .where(UserRating.user_id == user_id)
-            .where(or_(UserRating.is_watched.is_(True), UserRating.is_rejected.is_(True)))
-        )
-        excluded_internal_ids = set(excluded_result.scalars().all())
-        # Map internal IDs → tmdb_ids for comparison
-        if excluded_internal_ids:
-            excluded_tmdb_result = await db.execute(
-                select(Movie.tmdb_id).where(Movie.id.in_(excluded_internal_ids))
-            )
-            excluded_tmdb_ids = set(excluded_tmdb_result.scalars().all())
-        else:
-            excluded_tmdb_ids = set()
+        excluded_tmdb_ids = await get_excluded_tmdb_ids(db, user_id)
 
         # Batch-fetch providers (no N+1)
         if provider_service and fetched_movies:
