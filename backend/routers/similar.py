@@ -16,7 +16,9 @@ from models.database import Movie
 from services.qdrant_service import QdrantService
 from services.tmdb_client import TMDBClient
 from services.embedding_service import EmbeddingService
+from services.provider_service import ProviderService
 from services.recommendation_engine import movie_quality_gate
+from utils.scoring import normalize_film_similarity_score
 from dependencies import get_tmdb_client, get_qdrant_service, get_optional_current_user, get_embedding_service
 
 # The catalogue gate (excluded, adult, no year, under 10 votes), on top of this router's
@@ -63,13 +65,13 @@ async def _fetch_gated_similar_movies(db: AsyncSession, tmdb_ids: List[int]) -> 
     return {m.tmdb_id: m for m in (await db.execute(stmt)).scalars().all()}
 
 
-def _serialize_similar_movie(movie: Movie, similarity_pct: int) -> dict:
+def _serialize_similar_movie(movie: Movie, similarity_pct: Optional[int]) -> dict:
     return {
         "movie_id": movie.tmdb_id,
         "title": movie.title,
         "poster_path": movie.poster_path,
         "year": movie.year,
-        "similarity_score": min(similarity_pct, 100),
+        "similarity_score": min(similarity_pct, 100) if similarity_pct is not None else None,
         "streaming_providers": [],
         "overview": movie.overview,
         "vote_average": movie.vote_average,
@@ -111,6 +113,7 @@ async def get_similar_movies(
     tmdb_id: int,
     background_tasks: BackgroundTasks,
     limit: int = Query(12, ge=1, le=50),
+    country_code: str = Query("ES", pattern=r"^[A-Za-z]{2}$"),
     current_user: Optional[TokenResponse] = Depends(get_optional_current_user),
     db: AsyncSession = Depends(get_db),
     tmdb: TMDBClient = Depends(get_tmdb_client),
@@ -183,7 +186,7 @@ async def get_similar_movies(
 
         db_movies_map = await _fetch_gated_similar_movies(db, [tid for tid, _ in ordered_hits])
         recommendations = [
-            _serialize_similar_movie(db_movies_map[tid], round(score * 100))
+            _serialize_similar_movie(db_movies_map[tid], round(normalize_film_similarity_score(score)))
             for tid, score in ordered_hits
             if tid in db_movies_map
         ]
@@ -194,7 +197,14 @@ async def get_similar_movies(
                 tmdb_results = tmdb_recs["results"][:12]
                 existing_movies_map = {
                     m.tmdb_id: m
-                    for m in (await db.execute(select(Movie).where(Movie.tmdb_id.in_([r["id"] for r in tmdb_results])))).scalars().all()
+                    for m in (
+                        await db.execute(
+                            select(Movie).where(
+                                Movie.tmdb_id.in_([r["id"] for r in tmdb_results]),
+                                *_SIMILAR_GATE,
+                            )
+                        )
+                    ).scalars().all()
                 }
                 to_ingest_background: List[int] = []
                 for rec in tmdb_results:
@@ -204,7 +214,7 @@ async def get_similar_movies(
                     seen_ids.add(rec_id)
                     local_movie = existing_movies_map.get(rec_id)
                     if local_movie:
-                        recommendations.append(_serialize_similar_movie(local_movie, 85))
+                        recommendations.append(_serialize_similar_movie(local_movie, None))
                     else:
                         to_ingest_background.append(rec_id)
                         recommendations.append({
@@ -212,7 +222,7 @@ async def get_similar_movies(
                             "title": rec.get("title"),
                             "poster_path": rec.get("poster_path"),
                             "year": int(rec["release_date"][:4]) if rec.get("release_date") else None,
-                            "similarity_score": 85,
+                            "similarity_score": None,
                             "streaming_providers": [],
                             "overview": rec.get("overview", ""),
                             "vote_average": rec.get("vote_average"),
@@ -229,12 +239,22 @@ async def get_similar_movies(
 
         recommendations = recommendations[:limit]
 
-        async def fetch_providers(movie: dict) -> dict:
-            providers = await tmdb.get_watch_providers(movie["movie_id"], country="ES")
-            movie["streaming_providers"] = [p["provider_name"] for p in (providers or {}).get("flatrate", [])][:3]
-            return movie
-
-        recommendations = await asyncio.gather(*[fetch_providers(m) for m in recommendations])
+        # Batch provider lookup via PostgreSQL ProviderService instead of live TMDB fan-out.
+        country = (country_code or "ES").upper()
+        all_rec_tmdb_ids = [m["movie_id"] for m in recommendations]
+        id_rows = (
+            await db.execute(select(Movie.id, Movie.tmdb_id).where(Movie.tmdb_id.in_(all_rec_tmdb_ids)))
+        ).all() if all_rec_tmdb_ids else []
+        tmdb_to_internal = {r.tmdb_id: r.id for r in id_rows}
+        provider_service = ProviderService(db, tmdb)
+        providers_map = await provider_service.get_providers_batch(list(tmdb_to_internal.values()), country)
+        for movie in recommendations:
+            internal_id = tmdb_to_internal.get(movie["movie_id"])
+            movie["streaming_providers"] = (
+                [p["provider_name"] for p in providers_map.get(internal_id, [])][:3]
+                if internal_id
+                else []
+            )
         return {"source_movie": {"tmdb_id": tmdb_id, "title": movie_title}, "recommendations": recommendations}
         
     except HTTPException:
@@ -253,7 +273,7 @@ async def get_similar_movies(
 class MultiSeedRequest(BaseModel):
     tmdb_ids: List[int] = Field(..., min_length=1, max_length=5)
     limit: int = Field(12, ge=1, le=50)
-    country_code: str = "ES"
+    country_code: str = Field("ES", pattern=r"^[A-Za-z]{2}$")
 
 
 @router.post("/similar/multi")
@@ -323,7 +343,7 @@ async def get_similar_multi(
         for m in (await db.execute(select(Movie).where(Movie.tmdb_id.in_(seed_ids)))).scalars().all()
     }
     recs = [
-        _serialize_similar_movie(by_id[rid], round(score_by_id[rid] * 100))
+        _serialize_similar_movie(by_id[rid], round(normalize_film_similarity_score(score_by_id[rid])))
         for rid in ordered_ids
         if rid in by_id
     ][: body.limit]

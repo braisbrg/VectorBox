@@ -9,6 +9,7 @@ from models.database import User, Movie, UserRating
 from models.schemas import TokenResponse
 from services.import_reconcile import stale_movie_ids, untouched_rows
 from services.movie_service import MovieService
+from services.provider_service import ProviderService
 from services.rss_service import RSSService
 from services.scraper_service import ScraperService
 from services.tmdb_client import TMDBClient
@@ -577,16 +578,13 @@ async def get_group_recommendations(
             return False
         return True
 
+    providers_map: dict = {}
+
     async def _build(res):
-        movie = movie_map.get(res['tmdb_id'])
+        movie = movie_map.get(res["tmdb_id"])
         if not movie:
             return None
-        try:
-            providers_data = await rss_service.tmdb.get_watch_providers(movie.tmdb_id, "ES")
-        except Exception as e:
-            logger.warning(f"Provider fetch failed for tmdb_id={movie.tmdb_id}: {e}")
-            providers_data = None
-        flat_providers = [p['provider_name'] for p in (providers_data or {}).get('flatrate', [])]
+        flat_providers = [p["provider_name"] for p in providers_map.get(movie.id, [])]
         if wanted_providers and not any(p.lower() in wanted_providers for p in flat_providers):
             return None
         return {
@@ -602,28 +600,28 @@ async def get_group_recommendations(
                 "vectorbox_score": movie.vectorbox_score,
                 "title_es": movie.title_es,
             },
-            "similarity_score": res['score'],
+            "similarity_score": res["score"],
             "streaming_providers": flat_providers,
-            "watchlisted_by": watchlisted_by.get(res['tmdb_id'], []),
+            "watchlisted_by": watchlisted_by.get(res["tmdb_id"], []),
             "contributors": [
                 {"username": c["username"], "score": c["score"]}
                 for c in res.get("contributors", [])
-            ]
+            ],
         }
 
-    # Filter locally across the candidate pool first, then fetch TMDB providers only for survivors.
     supervivientes = [
         res for res in scored_results
-        if res['tmdb_id'] in movie_map and _passes_local(movie_map[res['tmdb_id']])
+        if res["tmdb_id"] in movie_map and _passes_local(movie_map[res["tmdb_id"]])
     ]
     if len(supervivientes) < 20:
         logger.info(
             "[group] filtros locales dejan %d de %d candidatos",
             len(supervivientes), len(scored_results),
         )
-    # El corte de proveedores sigue siendo un post-filtro con red, así que se le da
-    # margen (50) sólo cuando está activo.
     pool = supervivientes[:50] if wanted_providers else supervivientes[:20]
+    pool_movies = [movie_map[res["tmdb_id"]] for res in pool]
+    provider_service = ProviderService(db, rss_service.tmdb)
+    providers_map = await provider_service.get_providers_batch([m.id for m in pool_movies], "ES")
     tasks = [_build(res) for res in pool]
     final_results = [r for r in await asyncio.gather(*tasks) if r is not None][:20]
 

@@ -354,10 +354,14 @@ async def _relink_clerk_user_email(
         logger.warning(f"[CLERK] Failed to relink user {user.id}: {e}")
 
 
-async def _build_token_response(db: AsyncSession, user: User, token: str) -> TokenResponse:
-    has_data = bool(await db.scalar(
-        select(exists().where(UserRating.user_id == user.id))
-    ))
+async def _build_token_response(
+    db: AsyncSession, user: User, token: str, *, check_has_data: bool = False
+) -> TokenResponse:
+    has_data = False
+    if check_has_data:
+        has_data = bool(await db.scalar(
+            select(exists().where(UserRating.user_id == user.id))
+        ))
     return TokenResponse(
         token=token,
         user_id=user.id,
@@ -593,14 +597,11 @@ async def get_current_or_anonymous_user(
     # Path 2: Anonymous session cookie
     anon_user = await get_anonymous_user(request, db)
     if anon_user is not None:
-        has_data = bool(await db.scalar(
-            select(exists().where(UserRating.user_id == anon_user.id))
-        ))
         return TokenResponse(
             token="",  # No JWT for anonymous users
             user_id=anon_user.id,
             username=anon_user.username,
-            has_data=has_data,
+            has_data=False,
             letterboxd_username=None,
         )
 

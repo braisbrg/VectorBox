@@ -44,7 +44,7 @@ class OMDbClient:
 
     def __init__(self, api_key: Optional[str] = None, client: httpx.AsyncClient = None):
         self.api_key = api_key or os.getenv("OMDB_API_KEY")
-        self.base_url = "http://www.omdbapi.com/"
+        self.base_url = "https://www.omdbapi.com/"
         self._external_client = client
         self.client = client if client else httpx.AsyncClient(timeout=10.0)
         self.redis_url = os.getenv("REDIS_URL", "redis://localhost:6379")

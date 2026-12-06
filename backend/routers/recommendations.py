@@ -137,7 +137,7 @@ async def get_feed(
     request: Request,
     current_user: TokenResponse = Depends(get_current_or_anonymous_user),
     scope: str = "global",
-    country_code: str = "ES",
+    country_code: str = Query("ES", pattern=r"^[A-Za-z]{2}$"),
     streaming_providers: str = "",
     db: AsyncSession = Depends(get_db),
     tmdb: TMDBClient = Depends(get_tmdb_client),
@@ -181,7 +181,7 @@ async def get_feed(
 async def watchlist_roulette(
     request: Request,
     current_user: TokenResponse = Depends(get_current_user),
-    country_code: str = "ES",
+    country_code: str = Query("ES", pattern=r"^[A-Za-z]{2}$"),
     db: AsyncSession = Depends(get_db),
     tmdb: TMDBClient = Depends(get_tmdb_client),
     qdrant: QdrantService = Depends(get_qdrant_service),
@@ -341,7 +341,7 @@ async def get_watchlist(
 async def get_random_row(
     request: Request,
     current_user: TokenResponse = Depends(get_current_user),
-    country_code: str = "ES",
+    country_code: str = Query("ES", pattern=r"^[A-Za-z]{2}$"),
     scope: str = "global",
     db: AsyncSession = Depends(get_db),
     tmdb: TMDBClient = Depends(get_tmdb_client),
@@ -401,7 +401,7 @@ async def get_random_row(
 async def get_hidden_gems_row(
     request: Request,
     current_user: TokenResponse = Depends(get_current_user),
-    country_code: str = "ES",
+    country_code: str = Query("ES", pattern=r"^[A-Za-z]{2}$"),
     db: AsyncSession = Depends(get_db),
     tmdb: TMDBClient = Depends(get_tmdb_client),
     qdrant: QdrantService = Depends(get_qdrant_service),

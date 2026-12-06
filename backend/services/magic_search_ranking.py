@@ -268,6 +268,9 @@ def movie_passes_post_filter(movie: Movie, intent: MovieSearchIntent) -> bool:
     Kept pure (no DB / no Qdrant) so the test suite can pin every branch
     against synthetic Movie objects.
     """
+    if getattr(movie, "is_excluded", False):
+        return False
+
     if intent.safe_mode and bool(movie.is_adult):
         return False
 
