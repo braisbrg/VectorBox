@@ -63,6 +63,7 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
     // Decisión tomada en ESTA sesión, para que el botón desaparezca al instante.
     const [justDecided, setJustDecided] = useState<"watched" | "rejected" | null>(null);
     const [action, setAction] = useState<"watchlist" | "watched" | "rejected" | null>(null);
+    const [actionError, setActionError] = useState(false);
     // more-like-this row scroller (same arrow pattern as MovieCarousel)
     const similarRef = useRef<HTMLDivElement>(null);
     const scrollSimilar = (dir: "left" | "right") => {
@@ -100,6 +101,7 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
     const act = async (kind: "watchlist" | "watched" | "rejected") => {
         if (action) return;
         setAction(kind);
+        setActionError(false);
         try {
             if (kind === "watchlist") {
                 await setWatchlist(tmdbId, true);
@@ -115,6 +117,7 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
             }
         } catch (e) {
             console.error(`${kind} failed`, e);
+            setActionError(true);
         } finally {
             setAction(null);
         }
@@ -266,6 +269,11 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                                 </button>
                             </div>
                         )}
+                        {actionError && (
+                            <p role="status" aria-live="polite" className="border border-danger/50 bg-danger/10 px-2.5 py-2 font-mono text-[10px] text-danger">
+                                {t("ui.action_failed")}
+                            </p>
+                        )}
                     </div>
 
                     {/* availability (prototype dossier "availability · {CC}") */}
@@ -283,7 +291,7 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                             <p className="font-mono text-[10px] text-fg-3">{t("dossier.not_streaming")}</p>
                         )}
                         {/* TMDB API ToS: JustWatch credit wherever provider data renders */}
-                        <p className="mt-2 font-mono text-[9px] text-fg-3/70">{t("insp.justwatch")}</p>
+                        <p className="mt-2 font-mono text-[9px] text-fg-3">{t("insp.justwatch")}</p>
                     </div>
 
                     {/* cast */}
@@ -301,7 +309,7 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
 
                 {/* right: synopsis + why D2 */}
                 <div className="space-y-6">
-                    {movie.tagline && <p className="font-mono text-sm italic text-primary">“{movie.tagline}”</p>}
+                    {movie.tagline && <p className="font-mono text-sm text-primary">“{movie.tagline}”</p>}
                     {overview && (
                         <div>
                             <div className="eyebrow mb-2">{t("dossier.synopsis")}</div>

@@ -176,7 +176,7 @@ function ExtraFilters({
                             id={`${idPrefix}-${y.id}`}
                             type="number"
                             placeholder={y.placeholder}
-                            className="w-full border border-border-2 bg-bg-3 p-2 font-mono text-[11px] focus:border-primary focus:outline-none"
+                            className="w-full border border-border-2 bg-bg-3 p-2 font-mono text-base focus:border-primary focus:outline-none lg:text-[11px]"
                             value={y.value || ""}
                             onChange={(e) => onUpdate({ [y.key]: e.target.value ? parseInt(e.target.value) : undefined })}
                         />
@@ -279,7 +279,7 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
     if (error) {
         return (
             <div className="mt-6 border border-danger/40 bg-bg-2 p-6 font-mono text-sm text-danger">
-                Failed to load watchlist. Please try again.
+                {t("ui.watchlist_load_error")}
             </div>
         );
     }
@@ -288,17 +288,10 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
         <div className="space-y-5 pt-6">
             {/* Mobile back-row — /watch is a sub-screen reached from /you (handoff) */}
             <SubScreenHeader crumb="crumbs.watchlist" fallback="/you" />
-            <h1 className="font-display text-2xl uppercase tracking-[-0.02em] text-fg">watchlist</h1>
+            <h1 className="font-display text-2xl uppercase tracking-[-0.02em] text-fg">{t("ui.watchlist_title")}</h1>
 
-            {/* HERO STAT STRIP — tappable summary on mobile opens the filter sheet (handoff) */}
-            <div
-                className="grid grid-cols-2 gap-4 border border-border-2 bg-bg-2 p-4 sm:grid-cols-4"
-                role="button"
-                tabIndex={0}
-                onClick={() => {
-                    if (typeof window !== "undefined" && window.matchMedia("(max-width: 1023px)").matches) setSheetOpen(true);
-                }}
-            >
+            {/* HERO STAT STRIP */}
+            <div className="grid grid-cols-2 gap-4 border border-border-2 bg-bg-2 p-4 sm:grid-cols-4">
                 <div>
                     <div className="eyebrow mb-1">{t("wl.films_saved")}</div>
                     <div className="font-display text-3xl leading-none text-primary">{stats?.total_films ?? data?.total ?? 0}</div>
@@ -314,12 +307,12 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
                     <div className="mt-1 font-mono text-[10px] text-fg-3">~{Math.max(1, Math.ceil(totalMin / 60 / 2))} {t("wl.weekends")}</div>
                 </div>
                 <div>
-                    <div className="eyebrow mb-1">upcoming</div>
+                    <div className="eyebrow mb-1">{t("ui.upcoming")}</div>
                     <div className="font-display text-[26px] leading-none text-accent-purple">{stats?.upcoming ?? 0}</div>
                     <div className="mt-1 font-mono text-[10px] text-fg-3">{t("wl.release_pending")}</div>
                 </div>
                 {/* Fourth cell: server-side roulette so it draws from the whole watchlist, not page 1. */}
-                <div onClick={(e) => e.stopPropagation()}>
+                <div>
                     <div className="eyebrow mb-1">
                         {rolling ? t("wl.wish_me_luck_rolling") : t("wl.wish_me_luck")}
                     </div>
@@ -396,9 +389,9 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
                 count={filters.streaming.length + extraFilterCount}
                 onClick={() => setSheetOpen(true)}
             />
-            <BottomSheet open={sheetOpen} onClose={() => setSheetOpen(false)} ariaLabel="Watchlist filters">
+            <BottomSheet open={sheetOpen} onClose={() => setSheetOpen(false)} ariaLabel={t("ui.filters")}>
                 <div className="flex items-center justify-between border-b border-border-2 px-5 pb-3">
-                    <span className="text-xs font-bold uppercase tracking-widest text-primary">FILTERS</span>
+                    <span className="text-xs font-bold uppercase tracking-widest text-primary">{t("ui.filters")}</span>
                 </div>
                 <div className="space-y-4 overflow-y-auto px-5 py-4 pb-[calc(env(safe-area-inset-bottom)+24px)]">
                     <ProviderPills countryCode={countryCode} streaming={filters.streaming} onUpdate={updateFilters} />
@@ -447,17 +440,17 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
                                 disabled={page === 1}
                                 className="border border-border-2 px-4 py-2 font-mono text-[11px] uppercase tracking-[0.05em] text-fg-2 transition-colors hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-40"
                             >
-                                ← prev
+                                {t("ui.prev")}
                             </button>
                             <span className="font-mono text-[10px] uppercase tracking-[0.1em] text-fg-3">
-                                page {page} / {Math.ceil(data.total / LIMIT)}
+                                {t("ui.page")} {page} / {Math.ceil(data.total / LIMIT)}
                             </span>
                             <button
                                 onClick={() => setPage((p) => p + 1)}
                                 disabled={page >= Math.ceil(data.total / LIMIT)}
                                 className="border border-border-2 px-4 py-2 font-mono text-[11px] uppercase tracking-[0.05em] text-fg-2 transition-colors hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-40"
                             >
-                                next →
+                                {t("ui.next")}
                             </button>
                         </div>
                     )}

@@ -8,6 +8,7 @@ import { Loader2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { QuickLook, QuickLookFilm } from "@/components/quick-look";
 import { useLanguage } from "@/components/language-provider";
+import { useDialogA11y } from "@/hooks/useDialogA11y";
 import { cn, localizedOverview, localizedTitle } from "@/lib/utils";
 import {
     intentToChips,
@@ -156,14 +157,16 @@ export function MagicBox({ embedded = false, onClose, initialMode }: {
     }, [language]);
 
     useEffect(() => {
+        if (quickLook) return;
         const onDocKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape" && onClose) { onClose(); return; }
             if (!["ArrowDown", "ArrowUp", "Enter"].includes(e.key)) return;
             const list = mode === "title" ? titleResults : results;
             if (!list.length) return;
+            const target = e.target as HTMLElement | null;
+            const inInput = target === inputRef.current || target === document.body;
             if (e.key === "ArrowDown") { e.preventDefault(); setActive((a) => Math.min(a + 1, list.length - 1)); }
             else if (e.key === "ArrowUp") { e.preventDefault(); setActive((a) => Math.max(a - 1, 0)); }
-            else if (e.key === "Enter" && list[active]) {
+            else if (e.key === "Enter" && inInput && list[active]) {
                 e.preventDefault();
                 if (mode === "title") openTitleResult(list[active] as TitleResult);
                 else openResult(list[active] as SearchResult);
@@ -171,7 +174,7 @@ export function MagicBox({ embedded = false, onClose, initialMode }: {
         };
         window.addEventListener("keydown", onDocKey);
         return () => window.removeEventListener("keydown", onDocKey);
-    }, [mode, titleResults, results, active, onClose, openTitleResult, openResult]);
+    }, [quickLook, mode, titleResults, results, active, openTitleResult, openResult]);
 
     const hasResults = intent !== null;
     const hasMatched = mode === "title" ? titleResults.length > 0 : hasResults;
@@ -202,15 +205,16 @@ export function MagicBox({ embedded = false, onClose, initialMode }: {
                     if (mode === "title") { if (titleResults[0]) openTitleResult(titleResults[0]); return; }
                     runSearch(query);
                 }}
-                className="flex items-center gap-2.5 border-b border-border-2 px-4 py-3.5"
+                className="flex items-center gap-2.5 border-b border-border-2 px-4 py-3.5 transition-colors focus-within:border-b-primary focus-within:bg-bg-2/40"
             >
-                <span className="font-display text-lg text-primary">{mode === "title" ? "⌕" : "◐"}</span>
+                <span aria-hidden className="font-display text-lg text-primary">{mode === "title" ? "⌕" : "◐"}</span>
                 <input
                     ref={inputRef}
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
+                    aria-label={t("ui.mb_search_label")}
                     placeholder={t(mode === "title" ? "mb.title_placeholder" : "mobile.placeholder")}
-                    className="flex-1 bg-transparent font-mono text-[15px] text-fg placeholder:text-fg-3 focus:outline-none"
+                    className="flex-1 bg-transparent font-mono text-base text-fg placeholder:text-fg-3 focus:outline-none sm:text-[15px]"
                 />
                 {mode === "vibe" && isSignedIn && (
                     <button
@@ -291,7 +295,7 @@ export function MagicBox({ embedded = false, onClose, initialMode }: {
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-t border-border-2 bg-bg-2 px-4 py-2.5 font-mono text-[10px] text-fg-3">
-                <div className="flex items-center gap-3.5">
+                <div className="flex items-center gap-3.5" aria-live="polite">
                     {hasMatched && <span>{mode === "title" ? titleResults.length : results.length} {t("mb.matched")}</span>}
                     <span className="hidden md:inline"><Kbd k="↑↓" /> {t("mb.navigate")}</span>
                     <span className="hidden md:inline"><Kbd k="↵" /> {t("mb.select")}</span>
@@ -307,11 +311,15 @@ export function MagicBox({ embedded = false, onClose, initialMode }: {
 export function MagicBoxModal() {
     const [open, setOpen] = useState(false);
     const [requestedMode, setRequestedMode] = useState<"vibe" | "title" | undefined>();
+    const modalRef = useRef<HTMLDivElement>(null);
+    const { t } = useLanguage();
+    const close = useCallback(() => setOpen(false), []);
+
+    useDialogA11y({ open, onClose: close, containerRef: modalRef });
 
     useEffect(() => {
         const onKey = (e: KeyboardEvent) => {
             if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setOpen((o) => !o); }
-            if (e.key === "Escape") setOpen(false);
         };
         const onOpen = (e: Event) => {
             setRequestedMode((e as CustomEvent).detail?.mode);
@@ -327,9 +335,16 @@ export function MagicBoxModal() {
 
     if (!open) return null;
     return (
-        <div className="fixed inset-0 z-[70] flex items-start justify-center bg-bg p-0 lg:bg-black/60 lg:p-4 lg:pt-[12vh]" onClick={() => setOpen(false)}>
-            <div className="h-full w-full overflow-y-auto pt-[max(env(safe-area-inset-top),12px)] lg:h-auto lg:max-w-[680px] lg:pt-0" onClick={(e) => e.stopPropagation()}>
-                <MagicBox onClose={() => setOpen(false)} initialMode={requestedMode} />
+        <div className="fixed inset-0 z-[70] flex items-start justify-center bg-bg p-0 lg:bg-black/60 lg:p-4 lg:pt-[12vh]" onClick={close}>
+            <div
+                ref={modalRef}
+                role="dialog"
+                aria-modal="true"
+                aria-label={t("ui.magic_box")}
+                className="h-full w-full overflow-y-auto pt-[max(env(safe-area-inset-top),12px)] lg:h-auto lg:max-w-[680px] lg:pt-0"
+                onClick={(e) => e.stopPropagation()}
+            >
+                <MagicBox onClose={close} initialMode={requestedMode} />
             </div>
         </div>
     );

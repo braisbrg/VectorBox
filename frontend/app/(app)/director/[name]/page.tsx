@@ -169,7 +169,7 @@ export default function DirectorPage({ params }: { params: Promise<{ name: strin
                         className={
                             "border px-2.5 py-1 font-mono text-[11px] transition-colors " +
                             (sort === s
-                                ? "border-primary bg-primary text-bg"
+                                ? "border-primary bg-primary text-primary-ink font-bold"
                                 : "border-border-2 text-fg-3 hover:text-fg")
                         }
                     >
@@ -189,10 +189,10 @@ export default function DirectorPage({ params }: { params: Promise<{ name: strin
                             {f.poster_path ? (
                                 <Image
                                     src={getTMDBImageUrl(f.poster_path, "w342") || ""}
-                                    alt={f.title}
+                                    alt={language === "es" && f.title_es ? f.title_es : f.title}
                                     fill
                                     sizes="(max-width:640px) 50vw, (max-width:1024px) 25vw, 16vw"
-                                    className="object-cover transition-transform group-hover:scale-105"
+                                    className="object-cover transition-[filter] duration-150 group-hover:brightness-110"
                                 />
                             ) : (
                                 <div className="flex h-full items-center justify-center font-mono text-[10px] text-fg-3">

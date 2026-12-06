@@ -274,10 +274,6 @@ export function drawSpaceFrame(s: SpaceDrawContext): void {
         const hov = hover?.tmdb_id === p.tmdb_id;
         const aMul = t >= 1 && !reduceMotion && !p.seen && i % 7 === 0 ? 0.5 + 0.5 * (0.5 + 0.5 * Math.sin(elapsed / 520 + i)) : 1;
         const hs = ((p.seen ? 2.4 : 1.7) * sc) / Math.sqrt(k);
-        if (desktopFX && (sel || hov)) {
-            ctx.shadowColor = P;
-            ctx.shadowBlur = 11;
-        }
         ctx.globalAlpha = (dim ? 0.22 : p.seen ? 1 : 0.55) * pp * aMul;
         if (p.seen) {
             ctx.fillStyle = sel || hov ? P : FG2;
@@ -287,7 +283,6 @@ export function drawSpaceFrame(s: SpaceDrawContext): void {
             ctx.lineWidth = 0.8 / k;
             ctx.strokeRect(px - hs, py - hs, hs * 2, hs * 2);
         }
-        ctx.shadowBlur = 0;
         if (sel || hov) {
             ctx.strokeStyle = P;
             ctx.lineWidth = 1.2 / k;
@@ -352,12 +347,9 @@ export function drawSpaceFrame(s: SpaceDrawContext): void {
         ctx.save();
         ctx.translate(cx, cy);
         ctx.rotate(Math.PI / 4 + (desktopFX && !reduceMotion ? (elapsed / 1000) * 0.35 : 0));
-        ctx.shadowColor = P;
-        ctx.shadowBlur = desktopFX ? 14 : 12;
         ctx.fillStyle = P;
         ctx.fillRect(-ds, -ds, ds * 2, ds * 2);
         ctx.restore();
-        ctx.shadowBlur = 0;
         const la = clamp01((t - 0.9) / 0.1);
         if (la > 0) {
             ctx.globalAlpha = la;

@@ -169,7 +169,7 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
                                     "border border-border-2 px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-fg-3 transition-colors hover:border-primary hover:text-primary",
                                     isRerolling && "cursor-not-allowed opacity-50",
                                 )}
-                                title="Show next cluster"
+                                title={t("ui.next_cluster")}
                             >
                                 [ REROLL ]
                             </button>

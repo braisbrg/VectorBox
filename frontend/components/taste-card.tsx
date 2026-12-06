@@ -13,6 +13,7 @@ import {
     filmTone, type ImageMap,
 } from "@/components/share-cards";
 import { resolveDisplayFont } from "@/lib/accent";
+import { useLanguage } from "@/components/language-provider";
 import { cn } from "@/lib/utils";
 
 // Defining films for the card — prefer the loved-films list (≥4★/liked), fall back
@@ -290,6 +291,7 @@ const BADGE_TOGGLES: { k: BadgeSource; label: string }[] = [
 ];
 
 export function TasteCardModal({ profile, onClose }: { profile: ProfileAggregates | null; onClose: () => void }) {
+    const { t } = useLanguage();
     const [sources, setSources] = useState<Record<BadgeSource, boolean>>({
         clusters: true, auteur: false, genres: false,
     });
@@ -305,24 +307,24 @@ export function TasteCardModal({ profile, onClose }: { profile: ProfileAggregate
 
     return (
         <ShareCardModal
-            title="taste card"
+            title={t("ui.taste_card")}
             filename={`vectorbox-taste-${profile.username ?? "card"}`}
             posterUrls={defining.map((f) => f.poster)}
             draw={(cv, fmt, accent, images) => drawTasteCard(cv, profile, fmt, accent, badges, defining, images)}
             onClose={onClose}
             subHeader={
                 <div className="flex flex-wrap items-center gap-1.5 border-b border-border-2 px-4 py-2.5">
-                    <span className="mr-1 font-mono text-[9px] uppercase tracking-[0.15em] text-fg-3">badges</span>
-                    {BADGE_TOGGLES.filter((t) => available[t.k]).map((t) => (
+                    <span className="mr-1 font-mono text-[9px] uppercase tracking-[0.15em] text-fg-3">{t("ui.badges")}</span>
+                    {BADGE_TOGGLES.filter((b) => available[b.k]).map((b) => (
                         <button
-                            key={t.k}
-                            onClick={() => setSources((s) => ({ ...s, [t.k]: !s[t.k] }))}
+                            key={b.k}
+                            onClick={() => setSources((s) => ({ ...s, [b.k]: !s[b.k] }))}
                             className={cn(
                                 "border px-2 py-1 font-mono text-[10px] transition-colors",
-                                sources[t.k] ? "border-primary bg-primary/10 text-primary" : "border-border-2 text-fg-3 hover:border-fg-3",
+                                sources[b.k] ? "border-primary bg-primary/10 text-primary" : "border-border-2 text-fg-3 hover:border-fg-3",
                             )}
                         >
-                            {sources[t.k] ? "● " : "○ "}{t.label}
+                            {sources[b.k] ? "● " : "○ "}{b.label}
                         </button>
                     ))}
                 </div>

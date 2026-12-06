@@ -205,20 +205,21 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                 {/* LEFT — search + add grid */}
                 <div>
                     <div className="eyebrow mb-2">{t("mlt2.add_films")}</div>
-                    <form onSubmit={handleSearch} className="mb-2.5 flex items-center gap-2 border border-border-2 bg-bg-2 px-3 py-2">
+                    <form onSubmit={handleSearch} className="mb-2.5 flex items-center gap-2 border border-border-2 bg-bg-2 px-3 py-2 transition-colors focus-within:border-primary">
                         <span className="text-primary">⌕</span>
                         <input
                             type="text"
                             value={searchQuery}
                             onChange={(e) => setSearchQuery(e.target.value)}
+                            aria-label={t("mlt2.search_ph")}
                             placeholder={t("mlt2.search_ph")}
-                            className="w-full bg-transparent font-mono text-[11px] text-fg placeholder:text-fg-3 focus:outline-none"
+                            className="w-full bg-transparent font-mono text-base text-fg placeholder:text-fg-3 focus:outline-none lg:text-[11px]"
                         />
                         <button
                             type="submit"
                             disabled={searchMutation.isPending || !searchQuery.trim()}
                             aria-label={t("mlt2.search")}
-                            className="text-fg-3 transition-colors hover:text-primary disabled:opacity-40"
+                            className="-mr-1 flex size-7 shrink-0 items-center justify-center text-fg-3 transition-colors hover:text-primary disabled:opacity-40"
                         >
                             {searchMutation.isPending ? <Loader2 className="size-4 animate-spin" /> : <Search className="size-4" />}
                         </button>

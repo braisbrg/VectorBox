@@ -1,9 +1,10 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { Info, X } from "lucide-react";
-import { m, AnimatePresence } from "framer-motion";
+import { useState, useEffect, useRef, useCallback } from "react";
+import { createPortal } from "react-dom";
+import { Bookmark, Clapperboard, Info, Layers, Orbit, Sparkles, Users, X, type LucideIcon } from "lucide-react";
 import { useLanguage } from "@/components/language-provider";
+import { useDialogA11y } from "@/hooks/useDialogA11y";
 
 interface InfoTooltipProps {
     id: string;
@@ -15,69 +16,70 @@ interface InfoTooltipProps {
 export function InfoTooltip({ id, title, description, className = "" }: InfoTooltipProps) {
     const [isOpen, setIsOpen] = useState(false);
     const { t } = useLanguage();
+    const popoverRef = useRef<HTMLDivElement>(null);
+    const close = useCallback(() => setIsOpen(false), []);
+
+    useDialogA11y({ open: isOpen, onClose: close, containerRef: popoverRef });
 
     return (
         <div className={`relative inline-block ${className}`}>
             <button
+                type="button"
+                id={id}
                 onClick={() => setIsOpen(!isOpen)}
-                className="p-1 hover:bg-primary/10 text-fg-3 hover:text-primary transition-colors"
+                className="flex size-7 items-center justify-center text-fg-3 transition-colors hover:bg-primary/10 hover:text-primary"
                 aria-label={t("aria.more_info")}
+                aria-expanded={isOpen}
             >
                 <Info className="size-4" />
             </button>
 
-            <AnimatePresence>
-                {isOpen && (
-                    <>
-                        {/* Backdrop */}
-                        <m.div
-                            initial={{ opacity: 0 }}
-                            animate={{ opacity: 1 }}
-                            exit={{ opacity: 0 }}
-                            onClick={() => setIsOpen(false)}
-                            className="fixed inset-0 bg-bg/40 backdrop-blur-sm z-40"
-                        />
+            {isOpen && (
+                <>
+                    <div
+                        onClick={close}
+                        className="fixed inset-0 z-40 bg-black/70"
+                    />
 
-                        {/* Tooltip */}
-                        <m.div
-                            initial={{ opacity: 0, scale: 0.95, y: -10 }}
-                            animate={{ opacity: 1, scale: 1, y: 0 }}
-                            exit={{ opacity: 0, scale: 0.95, y: -10 }}
-                            className="absolute left-0 top-full mt-2 w-80 bg-bg-2 border border-border-2 shadow-acid p-4 z-50 origin-top-left"
-                        >
-                            <div className="flex items-start justify-between gap-2 mb-2">
-                                <h4 className="font-mono font-bold text-sm text-primary uppercase">{title}</h4>
-                                <button
-                                    onClick={() => setIsOpen(false)}
-                                    className="text-fg-3 hover:text-primary transition-colors"
-                                >
-                                    <X className="size-4" />
-                                </button>
-                            </div>
-                            <p className="text-sm text-fg-2 leading-relaxed font-mono">{description}</p>
-                        </m.div>
-                    </>
-                )}
-            </AnimatePresence>
+                    <div
+                        ref={popoverRef}
+                        role="dialog"
+                        aria-modal="true"
+                        aria-labelledby={`${id}-title`}
+                        className="absolute left-0 top-full z-50 mt-2 w-80 max-w-[85vw] origin-top-left border border-border-2 bg-bg-2 p-4 shadow-acid"
+                    >
+                        <div className="mb-2 flex items-start justify-between gap-2">
+                            <h4 id={`${id}-title`} className="font-mono text-sm font-bold uppercase text-primary">{title}</h4>
+                            <button
+                                type="button"
+                                onClick={close}
+                                aria-label={t("ui.close")}
+                                className="-m-1 flex size-7 items-center justify-center text-fg-3 transition-colors hover:text-primary"
+                            >
+                                <X className="size-4" />
+                            </button>
+                        </div>
+                        <p className="font-mono text-sm leading-relaxed text-fg-2">{description}</p>
+                    </div>
+                </>
+            )}
         </div>
     );
 }
 
-// Global app tooltip for sidebar
+// Global app tooltip for desktop sidebar (`Sidebar` is hidden below lg)
 export function AppTooltip({ isCollapsed }: { isCollapsed?: boolean }) {
     const [isOpen, setIsOpen] = useState(false);
     const [dismissed, setDismissed] = useState(false);
-    // useState (not useRef) — mutating a ref does not trigger re-render, so
-    // the `if (!mounted) return null` guard below would stay truthy forever
-    // and the tooltip would never paint. Same trap as Dashboard (fd9122f).
     const [mounted, setMounted] = useState(false);
     const { t } = useLanguage();
+    const dialogRef = useRef<HTMLDivElement>(null);
 
     useEffect(() => {
         setMounted(true);
         const seen = localStorage.getItem("app_tooltip_seen");
-        if (!seen) {
-            // Auto-show on first visit after a delay
+        const isDesktop = window.matchMedia("(min-width: 1024px)").matches;
+        if (!seen && isDesktop) {
             const timeout = setTimeout(() => setIsOpen(true), 2000);
             return () => clearTimeout(timeout);
         } else {
@@ -85,117 +87,110 @@ export function AppTooltip({ isCollapsed }: { isCollapsed?: boolean }) {
         }
     }, []);
 
-    const handleDismiss = () => {
+    const handleDismiss = useCallback(() => {
         localStorage.setItem("app_tooltip_seen", "true");
         setDismissed(true);
         setIsOpen(false);
-    };
+    }, []);
+
+    useDialogA11y({ open: isOpen, onClose: handleDismiss, containerRef: dialogRef });
 
     const toggleOpen = () => {
         if (dismissed) setDismissed(false);
-        setIsOpen(!isOpen);
+        setIsOpen((v) => !v);
     };
 
-    // Current sidebar nav (handoff): feed · similars · space · groups · watchlist · magic box.
-    const guideRows: { icon: string; label: string; desc: string }[] = [
-        { icon: "🎬", label: "sidebar.feed", desc: "guide.feed" },
-        { icon: "🎞️", label: "sidebar.more_like_this", desc: "guide.similars" },
-        { icon: "🌌", label: "sidebar.space", desc: "guide.space" },
-        { icon: "👥", label: "sections.group_vibe", desc: "guide.groups" },
-        { icon: "📋", label: "sidebar.watchlist", desc: "guide.watchlist" },
-        { icon: "✨", label: "sidebar.magic_box", desc: "guide.magic_box" },
+    const guideRows: { icon: LucideIcon; label: string; desc: string }[] = [
+        { icon: Clapperboard, label: "sidebar.feed", desc: "guide.feed" },
+        { icon: Layers, label: "sidebar.more_like_this", desc: "guide.similars" },
+        { icon: Orbit, label: "sidebar.space", desc: "guide.space" },
+        { icon: Users, label: "sections.group_vibe", desc: "guide.groups" },
+        { icon: Bookmark, label: "sidebar.watchlist", desc: "guide.watchlist" },
+        { icon: Sparkles, label: "sidebar.magic_box", desc: "guide.magic_box" },
     ];
 
-    // Portal content
-    const modalContent = (
-        <AnimatePresence>
-            {isOpen && (
-                <>
-                    {/* Backdrop - z-[49] to be below Sidebar (z-[50]) but above content */}
-                    <m.div
-                        initial={{ opacity: 0 }}
-                        animate={{ opacity: 1 }}
-                        exit={{ opacity: 0 }}
-                        onClick={() => setIsOpen(false)}
-                        className="fixed inset-0 bg-bg/60 backdrop-blur-sm z-[49]"
-                    />
+    const modalContent = isOpen ? (
+        <div className="hidden lg:block">
+            <div
+                onClick={handleDismiss}
+                className="fixed inset-0 z-[49] bg-black/75"
+            />
 
-                    {/* Tooltip - z-[51] to be above Sidebar */}
-                    <m.div
-                        initial={{ opacity: 0, x: -20 }}
-                        animate={{ opacity: 1, x: 0 }}
-                        exit={{ opacity: 0, x: -20 }}
-                        className={`fixed w-80 bg-bg-2 border border-primary shadow-acid p-6 z-[51] ${isCollapsed
-                            ? "left-[80px] bottom-4"
-                            : "left-[320px] bottom-4"
-                            }`}
+            <div
+                ref={dialogRef}
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="app-guide-title"
+                className={`fixed bottom-4 z-[51] w-80 border border-primary bg-bg-2 p-6 shadow-acid ${
+                    isCollapsed ? "left-[72px]" : "left-[200px]"
+                }`}
+            >
+                <div className="mb-3 flex items-start justify-between gap-2">
+                    <h3 id="app-guide-title" className="font-mono text-lg font-bold uppercase text-primary">{t("guide.title")}</h3>
+                    <button
+                        type="button"
+                        onClick={handleDismiss}
+                        aria-label={t("ui.close")}
+                        className="-m-1 flex size-7 items-center justify-center text-fg-3 transition-colors hover:text-primary"
                     >
-                        <div className="flex items-start justify-between gap-2 mb-3">
-                            <h3 className="font-mono font-bold text-lg text-primary uppercase">{t("guide.title")}</h3>
-                            <button
-                                onClick={handleDismiss}
-                                className="text-fg-3 hover:text-primary transition-colors"
-                            >
-                                <X className="size-4" />
-                            </button>
-                        </div>
+                        <X className="size-4" />
+                    </button>
+                </div>
 
-                        <div className="space-y-4 text-xs text-fg-2 font-mono">
-                            <p>
-                                <strong className="text-fg">{t("guide.welcome")}</strong>
-                            </p>
+                <div className="space-y-4 font-mono text-xs text-fg-2">
+                    <p>
+                        <strong className="text-fg">{t("guide.welcome")}</strong>
+                    </p>
 
-                            <ul className="space-y-3">
-                                {guideRows.map((row) => (
-                                    <li key={row.label} className="flex gap-2">
-                                        <span className="text-lg">{row.icon}</span>
-                                        <div>
-                                            <strong className="text-fg block uppercase tracking-wider">{t(row.label)}</strong>
-                                            {t(row.desc)}
-                                        </div>
-                                    </li>
-                                ))}
-                            </ul>
+                    <ul className="space-y-3">
+                        {guideRows.map((row) => {
+                            const Icon = row.icon;
+                            return (
+                                <li key={row.label} className="flex gap-2.5">
+                                    <Icon className="mt-0.5 size-4 shrink-0 text-primary" />
+                                    <div>
+                                        <strong className="block uppercase tracking-wider text-fg">{t(row.label)}</strong>
+                                        {t(row.desc)}
+                                    </div>
+                                </li>
+                            );
+                        })}
+                    </ul>
 
-                            <button
-                                onClick={handleDismiss}
-                                className="mt-2 w-full px-4 py-2 bg-primary text-primary-ink hover:bg-primary/90 transition-colors text-xs font-bold uppercase tracking-widest"
-                            >
-                                {t("guide.got_it")}
-                            </button>
-                        </div>
-                    </m.div>
-                </>
-            )}
-        </AnimatePresence>
-    );
+                    <button
+                        type="button"
+                        onClick={handleDismiss}
+                        className="mt-2 w-full bg-primary px-4 py-2 text-xs font-bold uppercase tracking-widest text-primary-ink transition-colors hover:bg-primary/90"
+                    >
+                        {t("guide.got_it")}
+                    </button>
+                </div>
+            </div>
+        </div>
+    ) : null;
 
     if (!mounted) return null;
 
-    // If we are rendering the button
     return (
         <>
             <button
+                type="button"
                 onClick={toggleOpen}
                 className={`
-                    w-full flex items-center gap-4 px-3 py-2 transition-colors group
-                    text-fg-3 hover:text-fg hover:bg-bg-2
+                    group flex w-full items-center gap-4 px-3 py-2 text-fg-3 transition-colors hover:bg-bg-2 hover:text-fg
                     ${isCollapsed ? "justify-center" : ""}
                 `}
                 title={t("app.guide")}
             >
-                <Info className="flex-shrink-0 size-4" />
+                <Info className="size-4 shrink-0" />
                 {!isCollapsed && (
-                    <span className="text-xs font-mono uppercase tracking-wider truncate">
+                    <span className="truncate font-mono text-xs uppercase tracking-wider">
                         {t("app.guide")}
                     </span>
                 )}
             </button>
 
-            {/* Render modal via Portal to ensure correct z-index stacking */}
-            {typeof document !== 'undefined' &&
-                require('react-dom').createPortal(modalContent, document.body)
-            }
+            {typeof document !== "undefined" && modalContent ? createPortal(modalContent, document.body) : null}
         </>
     );
 }

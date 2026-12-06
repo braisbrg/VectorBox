@@ -82,17 +82,19 @@ function ManageSections({
     hidden,
     onToggle,
     onClose,
+    t,
 }: {
     sections: { id: string; title: string }[];
     hidden: Set<string>;
     onToggle: (id: string) => void;
     onClose: () => void;
+    t: (key: string) => string;
 }) {
     return (
         <div className="absolute right-0 top-full z-40 mt-2 w-72 border border-border-2 bg-bg p-3 shadow-acid">
             <div className="mb-2 flex items-center justify-between">
-                <span className="eyebrow">manage sections</span>
-                <button onClick={onClose} aria-label="Close" className="text-fg-3 hover:text-fg">
+                <span className="eyebrow">{t("ui.manage_sections")}</span>
+                <button onClick={onClose} aria-label={t("ui.close")} className="-m-1.5 p-1.5 text-fg-3 hover:text-fg">
                     <X className="size-4" />
                 </button>
             </div>
@@ -103,7 +105,7 @@ function ManageSections({
                         <BracketToggle
                             checked={!hidden.has(s.id)}
                             onChange={() => onToggle(s.id)}
-                            label={`Show ${s.title}`}
+                            label={t("ui.show_section").replace("{title}", s.title)}
                             className="min-h-[32px] min-w-[52px] px-2 py-1"
                         />
                     </li>
@@ -122,6 +124,7 @@ function FeedSectionList({
     inspected,
     onInspect,
     onCloseInspect,
+    showHero,
 }: {
     sections: FeedResponse["feed"];
     heroItem?: FeedItem;
@@ -131,14 +134,13 @@ function FeedSectionList({
     inspected?: { movie: FeedItem; sectionId?: string } | null;
     onInspect: (movie: FeedItem, sectionId?: string) => void;
     onCloseInspect?: () => void;
+    showHero: boolean;
 }) {
     const { t } = useLanguage();
     return (
         <>
-            {heroItem && (
-                <div className="hidden lg:block">
-                    <FeedHero item={heroItem} onSkip={onSkipHero} />
-                </div>
+            {showHero && heroItem && (
+                <FeedHero item={heroItem} onSkip={onSkipHero} />
             )}
             <div className="space-y-2">
                 {sections.map((section, index) => (
@@ -210,6 +212,15 @@ export function FeedContainer({
     const [hidden, setHidden] = useState<Set<string>>(new Set());
     const [manageOpen, setManageOpen] = useState(false);
     const [heroSkip, setHeroSkip] = useState(0);
+    const [isDesktop, setIsDesktop] = useState(false);
+
+    useEffect(() => {
+        const mq = window.matchMedia("(min-width: 1024px)");
+        const sync = () => setIsDesktop(mq.matches);
+        sync();
+        mq.addEventListener("change", sync);
+        return () => mq.removeEventListener("change", sync);
+    }, []);
 
     useEffect(() => {
         try {
@@ -275,6 +286,7 @@ export function FeedContainer({
                             inspected={inspected}
                             onInspect={handleInspect}
                             onCloseInspect={onCloseInspect}
+                            showHero={isDesktop}
                         />
                     </div>
                 ) : (
@@ -286,7 +298,7 @@ export function FeedContainer({
 
     if (isLoading) {
         return (
-            <div className="space-y-10 pt-6" role="status" aria-label="Loading recommendations" aria-live="polite">
+            <div className="space-y-10 pt-6" role="status" aria-label={t("ui.loading_recs")} aria-live="polite">
                 {[1, 2, 3, 4].map((i) => (
                     <div key={i} className="space-y-3">
                         <div className="h-5 w-40 animate-pulse bg-bg-3" />
@@ -304,7 +316,11 @@ export function FeedContainer({
     if (error) {
         return (
             <div className="flex w-full justify-center pt-6">
-                <AcidError message="DATA_STREAM_INTERRUPTED" onRetry={() => window.location.reload()} className="max-w-2xl" />
+                <AcidError
+                    message={t("ui.error_title")}
+                    onRetry={() => queryClient.invalidateQueries({ queryKey: ["feed"] })}
+                    className="max-w-2xl"
+                />
             </div>
         );
     }
@@ -367,6 +383,7 @@ export function FeedContainer({
                         hidden={hidden}
                         onToggle={toggleHidden}
                         onClose={() => setManageOpen(false)}
+                        t={t}
                     />
                 )}
             </div>
@@ -380,6 +397,7 @@ export function FeedContainer({
                 inspected={inspected}
                 onInspect={handleInspect}
                 onCloseInspect={onCloseInspect}
+                showHero={isDesktop}
             />
 
             {RATING_GATED_SECTIONS.some((id) => !feedData.feed.some((s) => s.id === id)) && (

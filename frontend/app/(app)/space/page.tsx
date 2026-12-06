@@ -36,6 +36,7 @@ export default function SpacePage() {
     const selRef = useRef<number | null>(null);
     const focusRef = useRef<number | null>(null);
     const hoverRef = useRef<WorldPoint | null>(null);
+    const drawNowRef = useRef<(() => void) | null>(null);
 
     const [focusCluster, setFocusCluster] = useState<number | null>(null);
     const [quickLook, setQuickLook] = useState<QuickLookFilm | null>(null);
@@ -79,15 +80,21 @@ export default function SpacePage() {
         if (!M || !cv) return;
         if (id == null) {
             viewRef.current = { x: 0, y: 0, k: 1 };
+            drawNowRef.current?.();
             return;
         }
         const c = M.clusters.find((x) => x.id === id);
         if (!c) return;
         const k = 1.9;
         viewRef.current = { k, x: cv.clientWidth / 2 - c.x * k, y: cv.clientHeight * 0.4 - c.y * k };
+        drawNowRef.current?.();
     };
 
-    // canvas lifecycle: build model, wire gestures, run entrance + ambient loop
+    useEffect(() => {
+        drawNowRef.current?.();
+    }, [focusCluster, quickLook]);
+
+    // canvas lifecycle: build model, wire gestures, draw entrance on rAF and redraw on interaction (zero idle 60fps spin)
     useEffect(() => {
         const cv = canvasRef.current;
         const wrap = wrapRef.current;
@@ -112,19 +119,28 @@ export default function SpacePage() {
         const ENTER = desktopFX ? 1300 : 1200;
         let raf = 0;
 
-        function loop(now: number) {
+        function render(now: number) {
             if (!cv!.isConnected) return;
             const elapsed = now - start;
-            const t = reduceMotion ? 1 : clamp01(elapsed / ENTER);
+            const entering = !reduceMotion && elapsed < ENTER;
+            const t = entering ? clamp01(elapsed / ENTER) : 1;
             drawSpaceFrame({
                 ctx, model: M, view: viewRef.current, dpr, t: easeOutCubic(t), elapsed,
                 accent: P, displayFont: DISPLAY_FONT, desktopFX, reduceMotion,
                 focusCluster: focusRef.current, selectedId: selRef.current,
                 hover: hoverRef.current, mouse,
             });
-            raf = requestAnimationFrame(loop);
+            if (entering) {
+                raf = requestAnimationFrame(render);
+            } else {
+                raf = 0;
+            }
         }
-        raf = requestAnimationFrame(loop);
+        const scheduleDraw = () => {
+            if (!raf) raf = requestAnimationFrame(render);
+        };
+        drawNowRef.current = scheduleDraw;
+        scheduleDraw();
 
         // ---- gestures: pan / pinch / wheel-zoom / tap / hover ----
         const pts = new Map<number, { x: number; y: number }>();
@@ -177,6 +193,7 @@ export default function SpacePage() {
                 const my = e.clientY - r.top;
                 hoverRef.current = hit(mx, my);
                 if (desktopFX && e.pointerType === "mouse") mouse = { mx, my };
+                scheduleDraw();
                 return;
             }
             mouse = null; // dragging — hide the crosshair (prototype)
@@ -195,6 +212,7 @@ export default function SpacePage() {
                 V.x += dx;
                 V.y += dy;
             }
+            scheduleDraw();
         };
         const onUp = (e: PointerEvent) => {
             const wasTap = moved < tapThresh && pts.size === 1;
@@ -205,6 +223,7 @@ export default function SpacePage() {
                 const h2 = hit(downXY.x - r.left, downXY.y - r.top, tapRadius);
                 if (h2) openPoint(h2);
             }
+            scheduleDraw();
         };
         const onCancel = (e: PointerEvent) => {
             pts.delete(e.pointerId);
@@ -215,11 +234,13 @@ export default function SpacePage() {
             const V = viewRef.current;
             const r = cv.getBoundingClientRect();
             zoomViewAt(V, e.clientX - r.left, e.clientY - r.top, V.k * (e.deltaY < 0 ? 1.15 : 1 / 1.15));
+            scheduleDraw();
         };
 
         const onLeave = () => {
             mouse = null;
             hoverRef.current = null;
+            scheduleDraw();
         };
 
         cv.addEventListener("pointerdown", onDown);
@@ -243,7 +264,10 @@ export default function SpacePage() {
 
     const zoomBy = (factor: number) => {
         const cv = canvasRef.current;
-        if (cv) zoomViewAt(viewRef.current, cv.clientWidth / 2, cv.clientHeight * 0.4, viewRef.current.k * factor);
+        if (cv) {
+            zoomViewAt(viewRef.current, cv.clientWidth / 2, cv.clientHeight * 0.4, viewRef.current.k * factor);
+            drawNowRef.current?.();
+        }
     };
 
     if (isLoading) {
@@ -258,9 +282,9 @@ export default function SpacePage() {
             <div className="py-24">
                 <div className="mx-auto max-w-md border border-border-2 bg-bg-2 p-8 text-center shadow-acid">
                     <p className="font-display text-4xl text-primary">◐</p>
-                    <h1 className="mt-4 font-display text-2xl uppercase tracking-tight text-fg">Vector space</h1>
+                    <h1 className="mt-4 font-display text-2xl uppercase tracking-tight text-fg">{t("ui.vector_space")}</h1>
                     <p className="mt-3 text-xs uppercase tracking-widest text-fg-3">
-                        rate a few films to place yourself in the space
+                        {t("ui.space_rate_hint")}
                     </p>
                 </div>
             </div>
@@ -278,10 +302,10 @@ export default function SpacePage() {
                 ref={wrapRef}
                 className="relative h-[52dvh] min-h-[380px] overflow-hidden border border-border-2 bg-bg lg:h-[calc(100vh-140px)]"
             >
-                <canvas ref={canvasRef} className="size-full" />
+                <canvas ref={canvasRef} role="img" aria-label={t("aria.space_canvas")} className="size-full" />
                 {/* HUD */}
                 <div className="pointer-events-none absolute left-3 top-3">
-                    <div className="font-display text-sm uppercase tracking-tight text-fg">{t("space2.title")}</div>
+                    <h1 className="font-display text-sm uppercase tracking-tight text-fg">{t("space2.title")}</h1>
                     <div className="mt-0.5 font-mono text-[9px] uppercase tracking-[0.15em] text-fg-3">
                         {data.total} · {data.clusters.length} · {t("space2.hud")}
                     </div>
@@ -289,9 +313,9 @@ export default function SpacePage() {
                 {/* zoom */}
                 <div className="absolute right-3 top-3 flex flex-col border border-border-2 bg-bg/85">
                     {[
-                        { k: "+", fn: () => zoomBy(1.4), label: "zoom in" },
-                        { k: "−", fn: () => zoomBy(1 / 1.4), label: "zoom out" },
-                        { k: "◱", fn: () => flyToCluster(null), label: "fit" },
+                        { k: "+", fn: () => zoomBy(1.4), label: t("aria.zoom_in") },
+                        { k: "−", fn: () => zoomBy(1 / 1.4), label: t("aria.zoom_out") },
+                        { k: "◱", fn: () => flyToCluster(null), label: t("aria.zoom_fit") },
                     ].map((b, i) => (
                         <button
                             key={b.k}

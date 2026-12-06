@@ -249,8 +249,8 @@ export function FilterForm({
                 <span className="block border-b border-border pb-2 text-[10px] uppercase tracking-widest text-fg-3">
                     {">"} QUERY_FILTERS
                 </span>
-                <RailSlider label={t("filters.year_min")} min={YEAR_MIN_FLOOR} max={YEAR_MAX_CEIL} step={1} value={yearMin} onChange={setYearMin} display={yearMin > YEAR_MIN_FLOOR ? String(yearMin) : t("filters.any")} />
-                <RailSlider label={t("filters.year_max")} min={YEAR_MIN_FLOOR} max={YEAR_MAX_CEIL} step={1} value={yearMax} onChange={setYearMax} display={yearMax < YEAR_MAX_CEIL ? String(yearMax) : t("filters.any")} />
+                <RailSlider label={t("filters.year_min")} min={YEAR_MIN_FLOOR} max={YEAR_MAX_CEIL} step={1} value={yearMin} onChange={(v) => setYearMin(Math.min(v, yearMax))} display={yearMin > YEAR_MIN_FLOOR ? String(yearMin) : t("filters.any")} />
+                <RailSlider label={t("filters.year_max")} min={YEAR_MIN_FLOOR} max={YEAR_MAX_CEIL} step={1} value={yearMax} onChange={(v) => setYearMax(Math.max(v, yearMin))} display={yearMax < YEAR_MAX_CEIL ? String(yearMax) : t("filters.any")} />
                 <RailSlider label={t("filters.runtime_max")} min={60} max={RUNTIME_CEIL} step={5} value={maxRuntime} onChange={setMaxRuntime} display={maxRuntime < RUNTIME_CEIL ? `${maxRuntime}m` : t("filters.any")} />
                 <RailSlider label={t("filters.quality_min")} min={0} max={100} step={5} value={minScore} onChange={setMinScore} display={minScore > 0 ? `Q${minScore}` : t("filters.any")} />
 

@@ -295,7 +295,8 @@ export default function OnboardingCarouselPage() {
             <header className="relative z-20 border-b border-border-2 px-4 py-3">
                 <div className="mx-auto flex max-w-7xl items-center justify-between">
                     <div className="flex items-baseline gap-3">
-                        <h1 className="font-display text-lg uppercase tracking-tight"><Link href="/"><Wordmark /></Link></h1>
+                        <div className="font-display text-lg uppercase tracking-tight"><Link href="/"><Wordmark /></Link></div>
+                        <h1 className="sr-only">{t("gonb.coldstart")}</h1>
                         <span className="hidden font-mono text-[9px] uppercase tracking-[0.18em] text-fg-3 sm:inline">
                             {isSignedIn ? t("gonb.session") : `${t("gonb.guest_session")} · ${t("gonb.coldstart")}`}
                         </span>

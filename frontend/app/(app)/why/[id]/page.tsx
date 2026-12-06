@@ -127,7 +127,7 @@ export default function WhyPage({ params }: { params: Promise<{ id: string }> })
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
                 {/* LEFT — composition */}
                 <div>
-                    <h3 className="mb-2.5 font-display text-[11px] uppercase tracking-[0.2em] text-fg-3">{t("why2.s1")}</h3>
+                    <h2 className="mb-2.5 font-display text-[11px] uppercase tracking-[0.2em] text-fg-3">{t("why2.s1")}</h2>
                     <TridentBar trident={trident} height={16} showLabels={false} />
                     <div className="mt-3.5 flex flex-col gap-2">
                         {rows.map((r) => (
@@ -141,13 +141,13 @@ export default function WhyPage({ params }: { params: Promise<{ id: string }> })
                         ))}
                     </div>
 
-                    <h3 className="mb-2.5 mt-6 font-display text-[11px] uppercase tracking-[0.2em] text-fg-3">{t("why2.s2")}</h3>
+                    <h2 className="mb-2.5 mt-6 font-display text-[11px] uppercase tracking-[0.2em] text-fg-3">{t("why2.s2")}</h2>
                     <AnchorList anchors={why.anchors} posterW={36} />
                 </div>
 
                 {/* RIGHT — context */}
                 <div>
-                    <h3 className="mb-2.5 font-display text-[11px] uppercase tracking-[0.2em] text-fg-3">{t("why2.s3")}</h3>
+                    <h2 className="mb-2.5 font-display text-[11px] uppercase tracking-[0.2em] text-fg-3">{t("why2.s3")}</h2>
                     {why.cluster ? (
                         <ClusterCard cluster={why.cluster} />
                     ) : (
@@ -156,10 +156,10 @@ export default function WhyPage({ params }: { params: Promise<{ id: string }> })
                         </div>
                     )}
 
-                    <h3 className="mb-2.5 mt-6 font-display text-[11px] uppercase tracking-[0.2em] text-fg-3">{t("why2.s4")}</h3>
+                    <h2 className="mb-2.5 mt-6 font-display text-[11px] uppercase tracking-[0.2em] text-fg-3">{t("why2.s4")}</h2>
                     <NeighborList neighbors={why.neighbors} />
 
-                    <h3 className="mb-2.5 mt-6 font-display text-[11px] uppercase tracking-[0.2em] text-fg-3">{t("why2.s5")}</h3>
+                    <h2 className="mb-2.5 mt-6 font-display text-[11px] uppercase tracking-[0.2em] text-fg-3">{t("why2.s5")}</h2>
                     <div className="border border-border-2 bg-bg-2 p-3.5">
                         <div className="mb-2 font-mono text-[11px] leading-relaxed text-fg-2">
                             {t("why2.reweight_hint")}

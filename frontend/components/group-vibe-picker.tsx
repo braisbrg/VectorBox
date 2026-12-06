@@ -183,14 +183,14 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                                     </button>
                                     <button
                                         onClick={() => removeHandle(h)}
-                                        aria-label={`Remove ${h}`}
-                                        className="border-l border-border-2 px-[7px] py-[4px] text-[11px] text-fg-3 transition-colors hover:text-danger"
+                                        aria-label={t("ui.remove_item").replace("{x}", h)}
+                                        className="min-w-[26px] border-l border-border-2 px-[7px] py-[4px] text-[11px] text-fg-3 transition-colors hover:text-danger"
                                     >
                                         ×
                                     </button>
                                 </>
                             ) : (
-                                <span className="border-l border-dashed border-border-2 px-[7px] py-[4px] text-[9px] uppercase text-fg-3">you</span>
+                                <span className="border-l border-dashed border-border-2 px-[7px] py-[4px] text-[9px] uppercase text-fg-3">{t("ui.you_label")}</span>
                             )}
                         </span>
                     ))}
@@ -200,13 +200,14 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                                 e.preventDefault();
                                 addHandle();
                             }}
-                            className="flex items-center gap-1.5 border border-dashed border-border-2 px-2 py-1"
+                            className="flex items-center gap-1.5 border border-dashed border-border-2 px-2 py-1 transition-colors focus-within:border-primary"
                         >
                             <input
                                 value={input}
                                 onChange={(e) => setInput(e.target.value)}
+                                aria-label={t("grp.paste")}
                                 placeholder={t("grp.paste")}
-                                className="w-32 bg-transparent font-mono text-[11px] text-fg placeholder:text-fg-3 focus:outline-none"
+                                className="w-32 bg-transparent font-mono text-base text-fg placeholder:text-fg-3 focus:outline-none lg:text-[11px]"
                             />
                             <span className="font-display text-[9px] text-fg-3">↵</span>
                         </form>
@@ -399,20 +400,20 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
 
                     {/* CENTROID PANEL */}
                     <div className="border-2 border-primary bg-bg-2 p-4">
-                        <div className="mb-2 font-display text-[11px] uppercase tracking-[0.18em] text-primary">group match</div>
+                        <div className="mb-2 font-display text-[11px] uppercase tracking-[0.18em] text-primary">{t("ui.group_match")}</div>
                         <div className="grid grid-cols-1 gap-4 font-mono text-[11px] text-fg-2 sm:grid-cols-3">
                             <div>
-                                <div className="eyebrow mb-1">members</div>
+                                <div className="eyebrow mb-1">{t("ui.grp_members")}</div>
                                 <div className="text-[13px] font-semibold text-fg">
                                     {data.members.length} handles · {data.members.filter((mbr) => mbr.source === "vectorbox").length} on vectorbox
                                 </div>
                             </div>
                             <div>
-                                <div className="eyebrow mb-1">candidate pool</div>
+                                <div className="eyebrow mb-1">{t("ui.grp_pool")}</div>
                                 <div className="text-[13px] font-semibold text-fg">top {data.recommendations.length} · unseen by all</div>
                             </div>
                             <div>
-                                <div className="eyebrow mb-1">agreement signal</div>
+                                <div className="eyebrow mb-1">{t("ui.grp_agreement")}</div>
                                 <div className="text-[13px] font-semibold text-fg">
                                     {agreement != null
                                         ? `${agreement.toFixed(2)} · ${agreement >= 0.8 ? "strong · safe to recommend" : agreement >= 0.6 ? "moderate" : "divergent tastes"}`
@@ -425,9 +426,9 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                     {/* MATRIX */}
                     <div>
                         <div className="mb-2 flex items-baseline justify-between">
-                            <span className="eyebrow">recommendations · matrix</span>
+                            <span className="eyebrow">{t("ui.grp_matrix")}</span>
                             <div className="flex items-center gap-1 font-mono text-[10px] text-fg-3">
-                                <span>sort:</span>
+                                <span>{t("ui.grp_sort")}</span>
                                 {(["match", "watchlisted", "quality"] as SortKey[]).map((s) => (
                                     <button
                                         key={s}
@@ -446,9 +447,9 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                             <div className="grid grid-cols-[26px_44px_1fr_auto_64px_50px] items-center gap-2 border-b border-border-2 bg-bg-3 px-3.5 py-2.5">
                                 <div className="font-display text-[9px] uppercase tracking-[0.15em] text-fg-3">#</div>
                                 <div />
-                                <div className="font-display text-[9px] uppercase tracking-[0.15em] text-fg-3">film</div>
+                                <div className="font-display text-[9px] uppercase tracking-[0.15em] text-fg-3">{t("ui.grp_film")}</div>
                                 <div className="text-center font-display text-[9px] uppercase tracking-[0.15em] text-fg-3">{t("grp.watchlisted")}</div>
-                                <div className="text-right font-display text-[9px] uppercase tracking-[0.15em] text-fg-3">predict</div>
+                                <div className="text-right font-display text-[9px] uppercase tracking-[0.15em] text-fg-3">{t("ui.grp_predict")}</div>
                                 <div className="text-right font-display text-[9px] uppercase tracking-[0.15em] text-fg-3">Q</div>
                             </div>
                             {sorted.map((r, i) => {

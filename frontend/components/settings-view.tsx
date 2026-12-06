@@ -53,7 +53,7 @@ const THEMES = [
     { k: "magenta", primary: "oklch(0.7 0.3 0)" },
     { k: "orange", primary: "oklch(0.83 0.16 82)" },
     { k: "bone", primary: "oklch(0.92 0.02 80)" },
-    { k: "blood", primary: "oklch(0.55 0.25 25)" },
+    { k: "blood", primary: "oklch(0.63 0.25 25)" },
 ];
 
 const THEME_KEY = "vb_theme";
@@ -62,7 +62,7 @@ const ACCENT_KEY = "vb_accent";
 function Section({ title, note, children }: { title: string; note?: string; children: React.ReactNode }) {
     return (
         <div className="border border-border-2 bg-bg-2 p-4">
-            <h3 className="eyebrow mb-1 text-primary">{title}</h3>
+            <h2 className="eyebrow mb-1 text-primary">{title}</h2>
             {note && <p className="mb-3 font-mono text-[11px] leading-relaxed text-fg-3">{note}</p>}
             {children}
         </div>
@@ -205,7 +205,7 @@ export function SettingsView() {
                                     </div>
                                     <div>
                                         letterboxd ·{" "}
-                                        <span className="text-fg">{letterboxdUsername ? `@${letterboxdUsername}` : "not linked"}</span>
+                                        <span className="text-fg">{letterboxdUsername ? `@${letterboxdUsername}` : t("ui.not_linked")}</span>
                                     </div>
                                 </div>
                             </Section>
@@ -214,7 +214,7 @@ export function SettingsView() {
                                     onClick={handleLogout}
                                     className="border border-danger/60 px-4 py-2 font-mono text-[11px] uppercase tracking-[0.08em] text-danger transition-colors hover:bg-danger hover:text-bg"
                                 >
-                                    log out
+                                    {t("ui.logout")}
                                 </button>
                             </Section>
                         </>
@@ -233,7 +233,7 @@ export function SettingsView() {
                                         className="flex items-center gap-2 border border-primary px-4 py-2 font-mono text-[11px] uppercase tracking-[0.05em] text-primary transition-colors hover:bg-primary hover:text-primary-ink disabled:cursor-not-allowed disabled:opacity-50"
                                     >
                                         {syncMutation.isPending ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
-                                        sync now
+                                        {t("ui.sync_now")}
                                     </button>
                                     {syncMessage && (
                                         <p className={cn("mt-2 font-mono text-[11px]", syncMessage.type === "success" ? "text-primary" : "text-danger")}>
@@ -257,7 +257,7 @@ export function SettingsView() {
                                                 onClick={() => setShowReupload(true)}
                                                 className="border border-border-2 px-3 py-1.5 font-mono text-[11px] uppercase text-fg-2 transition-colors hover:border-primary hover:text-primary"
                                             >
-                                                [ re-upload export ]
+                                                {t("ui.reupload_export")}
                                             </button>
                                             {/* Antes decía "open import screen →" y hacía LO MISMO
                                                 que el botón de al lado, sólo que llevándote al
@@ -280,7 +280,7 @@ export function SettingsView() {
                                                 onClick={() => setShowReupload(false)}
                                                 className="font-mono text-[11px] uppercase text-fg-3 transition-colors hover:text-fg"
                                             >
-                                                [ cancel ]
+                                                {t("ui.cancel")}
                                             </button>
                                             <UploadZone
                                                 onUploadSuccess={() => {
@@ -309,10 +309,10 @@ export function SettingsView() {
                             >
                                 {rejectedLoading ? (
                                     <div className="flex items-center gap-2 font-mono text-xs text-fg-3">
-                                        <Loader2 className="size-3 animate-spin" /> loading…
+                                        <Loader2 className="size-3 animate-spin" /> {t("ui.loading")}
                                     </div>
                                 ) : !rejectedMovies || rejectedMovies.length === 0 ? (
-                                    <p className="font-mono text-xs text-fg-3">no rejected films yet.</p>
+                                    <p className="font-mono text-xs text-fg-3">{t("ui.no_rejected")}</p>
                                 ) : (
                                     <div className="max-h-[320px] space-y-1.5 overflow-y-auto scrollbar-hide">
                                         {rejectedMovies.map((movie) => (
@@ -338,10 +338,10 @@ export function SettingsView() {
                                                 <button
                                                     onClick={() => unrejectMutation.mutate(movie.tmdb_id)}
                                                     disabled={unrejectMutation.isPending}
-                                                    className="flex items-center gap-1 border border-transparent px-2 py-1 font-mono text-[10px] uppercase text-fg-3 opacity-0 transition-[opacity,color,border-color] focus:opacity-100 group-hover:opacity-100 hover:border-primary hover:text-primary"
+                                                    className="flex min-h-[28px] items-center gap-1 border border-border-2 px-2 py-1 font-mono text-[10px] uppercase text-fg-2 transition-[opacity,color,border-color] hover:border-primary hover:text-primary lg:border-transparent lg:text-fg-3 lg:opacity-0 lg:focus-visible:opacity-100 lg:group-hover:opacity-100"
                                                     title={t("setb.undo_rejection")}
                                                 >
-                                                    <Undo2 className="size-3" /> undo
+                                                    <Undo2 className="size-3" /> {t("ui.undo")}
                                                 </button>
                                             </div>
                                         ))}
@@ -375,7 +375,7 @@ export function SettingsView() {
                                         preset's hex here made it read as a duplicate swatch. */}
                                     <div
                                         className={cn(
-                                            "flex items-center gap-2 border px-3 py-2 font-mono text-[11px] lowercase transition-colors",
+                                            "flex items-center gap-2 border px-3 py-2 font-mono text-[11px] lowercase transition-colors focus-within:border-primary",
                                             custom ? "border-primary text-fg" : "border-dashed border-border-2 text-fg-3 hover:border-fg-3"
                                         )}
                                     >
@@ -414,11 +414,11 @@ export function SettingsView() {
                         >
                             <div className="flex gap-3 font-mono text-[11px] uppercase tracking-[0.08em]">
                                 <Link href="/privacy" className="text-fg-2 underline underline-offset-4 hover:text-primary">
-                                    privacy policy
+                                    {t("ui.privacy_policy")}
                                 </Link>
                                 <span className="text-border-2">·</span>
                                 <Link href="/terms" className="text-fg-2 underline underline-offset-4 hover:text-primary">
-                                    terms of service
+                                    {t("ui.terms_of_service")}
                                 </Link>
                             </div>
                         </Section>
@@ -429,7 +429,7 @@ export function SettingsView() {
                             <p className="font-mono text-[11px] text-fg-3">{`v${APP_VERSION}`}</p>
                             <div className="mt-4 space-y-2 border-t border-border-2 pt-4 font-mono text-[10px] text-fg-3">
                                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                                <img src="/tmdb.svg" alt="TMDB" className="h-2.5" />
+                                <img src="/tmdb.svg" alt="TMDB" width={80} height={10} className="h-2.5 w-auto" />
                                 <p>{t("settings.about.credits_tmdb")}</p>
                                 <p>{t("settings.about.credits_justwatch")}</p>
                                 <p>

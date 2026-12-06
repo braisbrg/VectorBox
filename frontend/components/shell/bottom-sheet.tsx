@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect } from "react";
+import { useRef } from "react";
 import { m, AnimatePresence, useReducedMotion } from "framer-motion";
+import { useLanguage } from "@/components/language-provider";
+import { useDialogA11y } from "@/hooks/useDialogA11y";
 
 interface BottomSheetProps {
     open: boolean;
@@ -16,18 +18,12 @@ interface BottomSheetProps {
  * Consumers: MobileInspector, feed filter sheet, watchlist filter sheet.
  */
 export function BottomSheet({ open, onClose, ariaLabel, children }: BottomSheetProps) {
-    // Global CSS only zeroes CSS animations — framer springs need an explicit gate.
     const reduceMotion = useReducedMotion();
     const spring = reduceMotion ? { duration: 0 } : { type: "spring" as const, damping: 28, stiffness: 240 };
+    const sheetRef = useRef<HTMLDivElement>(null);
+    const { t } = useLanguage();
 
-    useEffect(() => {
-        if (!open) return;
-        const onKeyDown = (e: KeyboardEvent) => {
-            if (e.key === "Escape") onClose();
-        };
-        window.addEventListener("keydown", onKeyDown);
-        return () => window.removeEventListener("keydown", onKeyDown);
-    }, [open, onClose]);
+    useDialogA11y({ open, onClose, containerRef: sheetRef });
 
     return (
         <AnimatePresence>
@@ -42,6 +38,7 @@ export function BottomSheet({ open, onClose, ariaLabel, children }: BottomSheetP
                         className="fixed inset-0 z-50 bg-black/70 lg:hidden"
                     />
                     <m.div
+                        ref={sheetRef}
                         initial={{ y: "100%" }}
                         animate={{ y: 0 }}
                         exit={{ y: "100%" }}
@@ -52,10 +49,13 @@ export function BottomSheet({ open, onClose, ariaLabel, children }: BottomSheetP
                         aria-label={ariaLabel}
                     >
                         <button
+                            type="button"
                             onClick={onClose}
-                            aria-label="Close"
-                            className="mx-auto my-3 h-1.5 w-12 shrink-0 bg-border-2"
-                        />
+                            aria-label={t("ui.close")}
+                            className="flex w-full shrink-0 items-center justify-center py-3"
+                        >
+                            <span className="h-1.5 w-12 bg-border-2" />
+                        </button>
                         {children}
                     </m.div>
                 </>
