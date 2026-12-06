@@ -22,6 +22,13 @@ not just what changed. Where a number appears, it was taken from the running sys
     guidelines (`X25519MLKEM768` + larger header buffers for future PQC JWTs).
 
 ### Fixed
+- **Audit & hygiene hardening (December 2026):**
+  - Blocked pre-link email takeover in Clerk auto-provisioning (`_create_clerk_user`), added streaming ZIP entry/total decompression byte caps ignoring spoofed `ZipInfo` headers (`50 MB` entry / `100 MB` total), rejected `forced_intent` on `POST /natural` (`PublicSearchRequest(extra="forbid")`), isolated Tier-2 LLM user queries from system prompts, stopped closing the shared `TMDBClient` singleton after upload background enrichment, failed closed on unowned background task status lookups, validated `country_code`/`lang`/`sort`/`exclude_ids`/`boxd.it` SSRF inputs, and suppressed raw exception details in fallback parser strings.
+  - Upgraded `filelock` (`4.2.7` → `4.3.3` in `requirements.lock` + rebuilt backend image) to clear 30 newly disclosed CVEs reported by `pip-audit`.
+  - Fixed Magic Box streaming provider lookup to translate TMDB IDs into internal PostgreSQL `Movie.id` keys and apply `filter_es_providers` only for `ES` instead of all regions.
+  - Fixed Magic Box keyboard navigation double-firing (`ArrowDown`/`ArrowUp`/`Enter`) and enabled `Escape` closing even with empty results, fixed the canvas font template string on `/space`, forwarded localized Spanish titles (`title_es`) and `priority` image hints on carousel/watchlist cards with accurate `sizes`, removed `any` in `LanguageProvider`, enforced `https://` links in `WebWatchesPanel`, and URL-encoded dynamic segments in `lib/api.ts`.
+  - Offloaded `normalize(X)` and `calculate_optimal_clusters` alongside K-Means fitting onto the executor thread, reused pooled `AsyncOpenAI` and Redis (`profile_cache`, 30-day TTL on guest state keys) clients with shutdown cleanup, retrieved vectors without full payloads or sparse vectors in `get_vector`/`get_vectors_batch`, consolidated duplicate feed-cache invalidators into `cache_service.invalidate_user_cache`, reordered the backend `Dockerfile` so `download_model.py` caches cleanly ahead of `COPY . .`, and retired dead `trakt_client` code.
+
 - **An import no longer removes what it could not match.** A finished ZIP import deleted every
   row it had not touched, and a full watchlist sync took off the list every film it had not
   resolved. Both included films the source still named but that found no match that time (a
