@@ -524,7 +524,7 @@ export default function SpacePage() {
                     const wy = -((mouse.my - V2.y) / V2.k - h / 2) / (h / 2);
                     ctx.globalAlpha = 0.75;
                     ctx.fillStyle = FG3;
-                    ctx.font = "9px ${DISPLAY_FONT}";
+                    ctx.font = `9px ${DISPLAY_FONT}`;
                     ctx.fillText(`${wx.toFixed(3)} , ${wy.toFixed(3)}`, Math.min(mouse.mx + 12, w - 92), Math.min(mouse.my + 20, h - 12));
                     ctx.globalAlpha = 1;
                 }

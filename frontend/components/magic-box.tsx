@@ -307,6 +307,10 @@ export function MagicBox({ embedded = false, onClose, initialMode }: {
     // la página. Sólo funcionaba tras pulsar Tab, que es justo el síntoma.
     useEffect(() => {
         const onDocKey = (e: KeyboardEvent) => {
+            if (e.key === "Escape" && onClose) {
+                onClose();
+                return;
+            }
             if (!["ArrowDown", "ArrowUp", "Enter"].includes(e.key)) return;
             const list = mode === "title" ? titleResults : results;
             if (!list.length) return;
@@ -326,34 +330,7 @@ export function MagicBox({ embedded = false, onClose, initialMode }: {
         };
         window.addEventListener("keydown", onDocKey);
         return () => window.removeEventListener("keydown", onDocKey);
-    }, [mode, titleResults, results, active]);
-
-    const onKeyDown = (e: React.KeyboardEvent) => {
-        // La lista navegable depende del modo. Antes esto miraba siempre
-        // `results`, así que en modo título las flechas no movían nada — y el pie
-        // seguía anunciando "↑↓ navigate".
-        const list = mode === "title" ? titleResults : results;
-        if (e.key === "ArrowDown") {
-            e.preventDefault();
-            setActive((a) => Math.min(a + 1, list.length - 1));
-        } else if (e.key === "ArrowUp") {
-            e.preventDefault();
-            setActive((a) => Math.max(a - 1, 0));
-        } else if (e.key === "Enter") {
-            // Esta rama estaba VACÍA: solo tenía un comentario describiendo lo que
-            // debía hacer. El pie anunciaba "↵ select" y no seleccionaba nada.
-            // El form ya maneja Enter cuando no hay fila activa (lanza la
-            // búsqueda), así que aquí solo se intercepta si hay algo que abrir.
-            const target = list[active];
-            if (target) {
-                e.preventDefault();
-                if (mode === "title") openTitleResult(target as TitleResult);
-                else openResult(target as SearchResult);
-            }
-        } else if (e.key === "Escape" && onClose) {
-            onClose();
-        }
-    };
+    }, [mode, titleResults, results, active, onClose]);
 
     const hasResults = intent !== null;
     const chips = intent ? intentToChips(intent) : [];
@@ -361,7 +338,6 @@ export function MagicBox({ embedded = false, onClose, initialMode }: {
     return (
         <div
             className={cn("flex w-full flex-col border-2 border-primary bg-bg font-mono", embedded ? "" : "shadow-acid-primary")}
-            onKeyDown={onKeyDown}
         >
             {/* Pestañas, no chips: eran dos botoncitos de 10px DEBAJO del input,
                 que en móvil ni se veían ni se leían como un conmutador. A todo el

@@ -20,7 +20,6 @@ from services.embedding_service import EmbeddingService
 from services.omdb_client import OMDbClient
 from services.provider_service import ProviderService
 from services.movie_factory import MovieFactory
-from services.trakt_client import TraktClient
 
 # Configure logging
 logging.basicConfig(
@@ -169,7 +168,6 @@ class DatabaseSeeder:
         self.qdrant = QdrantService()
         self.embedding_service = EmbeddingService()
         self.omdb = OMDbClient()
-        self.trakt = TraktClient()
         self.factory = MovieFactory(self.tmdb, self.omdb, self.embedding_service)
         self.processed_count = 0
         self.error_count = 0
@@ -316,53 +314,6 @@ class DatabaseSeeder:
             page += 1
         pbar.close()
         return candidates
-
-    async def _trakt_loop(
-        self,
-        existing_ids: set,
-        trakt_method,
-        desc: str,
-        max_pages: int = 100,
-    ) -> List[Dict]:
-        """Pages through a Trakt list endpoint, extracting tmdb_ids and deduping."""
-        if not self.trakt.enabled:
-            logger.error("TRAKT_CLIENT_ID not set — cannot use trakt_* strategies")
-            return []
-
-        candidates = []
-        page = 1
-        pbar = tqdm(total=self.limit, desc=desc)
-        while len(candidates) < self.limit and page <= max_pages:
-            try:
-                items = await trakt_method(page=page, limit=100)
-                if not items:
-                    break
-                for movie in items:
-                    tmdb_id = movie.get("ids", {}).get("tmdb")
-                    if not tmdb_id:
-                        continue
-                    if tmdb_id in existing_ids:
-                        continue
-                    candidates.append({"id": tmdb_id})
-                    existing_ids.add(tmdb_id)
-                    pbar.update(1)
-                    if len(candidates) >= self.limit:
-                        break
-                page += 1
-            except Exception as e:
-                logger.error(f"Error fetching {desc} page {page}: {e}")
-                break
-        pbar.close()
-        return candidates
-
-    async def fetch_trakt_popular(self, existing_ids: set) -> List[Dict]:
-        return await self._trakt_loop(existing_ids, self.trakt.popular, "Finding NEW Trakt-popular movies")
-
-    async def fetch_trakt_trending(self, existing_ids: set) -> List[Dict]:
-        return await self._trakt_loop(existing_ids, self.trakt.trending, "Finding NEW Trakt-trending movies")
-
-    async def fetch_trakt_anticipated(self, existing_ids: set) -> List[Dict]:
-        return await self._trakt_loop(existing_ids, self.trakt.anticipated, "Finding NEW Trakt-anticipated movies")
 
     async def fetch_by_company_movies(self, existing_ids: set) -> List[Dict]:
         """All movies from a TMDB production company. Sorted by vote_count.desc
@@ -648,12 +599,6 @@ class DatabaseSeeder:
             return await self.fetch_classic_movies(existing_ids)
         if self.strategy == "trending":
             return await self.fetch_trending_movies(existing_ids)
-        if self.strategy == "trakt_popular":
-            return await self.fetch_trakt_popular(existing_ids)
-        if self.strategy == "trakt_trending":
-            return await self.fetch_trakt_trending(existing_ids)
-        if self.strategy == "trakt_anticipated":
-            return await self.fetch_trakt_anticipated(existing_ids)
         if self.strategy == "by_company":
             return await self.fetch_by_company_movies(existing_ids)
         if self.strategy == "by_collection":
@@ -715,7 +660,6 @@ class DatabaseSeeder:
         """Close all external clients. Call once after all seed_batch() calls."""
         await self.tmdb.aclose()
         await self.omdb.close()
-        await self.trakt.aclose()
 
     async def run(self):
         """One-shot entry: init, seed one batch with current strategy, close."""
@@ -747,7 +691,7 @@ class DatabaseSeeder:
         if not movie:
             return None
 
-        if self.strategy in ("upcoming", "trakt_anticipated"):
+        if self.strategy == "upcoming":
             from datetime import date
             release_dates = await self.tmdb.get_release_dates(tmdb_id)
             us_str = release_dates.get("us")
@@ -769,7 +713,6 @@ async def main():
         "--strategy",
         choices=[
             "popular", "recent", "upcoming", "top_rated", "by_language", "classic", "trending",
-            "trakt_popular", "trakt_trending", "trakt_anticipated",
             "by_company", "by_collection", "from_file",
         ],
         default="popular",
@@ -778,7 +721,6 @@ async def main():
             "top_rated: vote_average.desc with vote_count>=1000 | "
             "by_language: requires --language <iso-639-1> | "
             "classic: pre-1990 by vote_count | trending: /trending/movie/week | "
-            "trakt_popular | trakt_trending | trakt_anticipated (require TRAKT_CLIENT_ID) | "
             "by_company: requires --company-id <N> | "
             "by_collection: requires --collection-id <N> (enumerates the whole saga) | "
             "from_file: requires --file <TSV: Pos/Rank/Title/Director/Year/Country/Mins>"

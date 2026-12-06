@@ -26,7 +26,6 @@ from config import AsyncSessionLocal
 from models.database import Movie, UserRating, UserCluster, User
 from services.qdrant_service import QdrantService
 from services.tmdb_client import TMDBClient
-from services.trakt_client import get_trakt_client
 
 logging.basicConfig(level=logging.WARNING, format="%(message)s")
 logger = logging.getLogger("debug_movie")
@@ -293,101 +292,10 @@ async def _signal_auteur_analysis(movie: Movie, user_id: int, db) -> None:
 
 
 async def _signal_c_analysis(movie: Movie, user_id: int, db, qdrant: QdrantService) -> None:
-    """Signal C ('Crowd') — Trakt-based collaborative filter.
-
-    Picks up to 8 seeds (★≥4.0 OR liked) per recommendation_service constants,
-    queries Trakt /movies/{slug}/related for each, applies the cross-validation
-    gate (vec_sim ≥ 0.40 AND genre overlap with seed). Mirrors
-    services/recommendation_service.py _compute_crowd_signal_raw.
-    """
-    import numpy as np
-
-    trakt = get_trakt_client()
-    _print("Signal C (Trakt — Crowd):")
-    if not trakt.enabled:
-        _print("  → TRAKT_CLIENT_ID not set; Signal C disabled.")
-        return
-
-    stmt = (
-        select(Movie)
-        .join(UserRating, Movie.id == UserRating.movie_id)
-        .where(UserRating.user_id == user_id)
-        .where(or_(UserRating.rating >= 4.0, UserRating.is_liked.is_(True)))
-        .order_by(desc(UserRating.rating), desc(UserRating.watched_date))
-        .limit(8)
-    )
-    seeds = (await db.execute(stmt)).scalars().all()
-    if not seeds:
-        _print("  → no high-quality seeds (★≥4.0 OR liked).")
-        return
-
-    target_vec = await qdrant.get_vector(movie.tmdb_id)
-    target_genres = set(movie.genres or [])
-    seed_vec_map = await qdrant.get_vectors_batch([s.tmdb_id for s in seeds])
-
-    found_via = []  # (seed_title, vec_sim, genre_overlap, gate_pass)
-    for seed in seeds:
-        try:
-            related = await trakt.related_by_tmdb(seed.tmdb_id, limit=10)
-        except Exception as e:
-            _print(f"  → Trakt /related failed for '{seed.title}': {e}")
-            continue
-        related_tmdb_ids = {
-            r.get("ids", {}).get("tmdb") for r in related if r.get("ids", {}).get("tmdb")
-        }
-        if movie.tmdb_id not in related_tmdb_ids:
-            continue
-
-        # Cross-validation gate: vec_sim ≥ 0.40 AND genre overlap with seed
-        sv = seed_vec_map.get(seed.tmdb_id)
-        vec_sim = None
-        if sv and target_vec:
-            a, b = np.array(sv), np.array(target_vec)
-            denom = float(np.linalg.norm(a) * np.linalg.norm(b))
-            if denom > 0:
-                vec_sim = float(np.dot(a, b) / denom)
-
-        seed_genres = set(seed.genres or [])
-        genre_overlap = bool(target_genres & seed_genres)
-
-        gate = (vec_sim is not None and vec_sim >= 0.40) and genre_overlap
-        found_via.append((seed.title, vec_sim, genre_overlap, gate))
-
-    if not found_via:
-        _print(f"  → not in Trakt /related of any of {len(seeds)} seeds.")
-        return
-
-    _print(f"  → appears in Trakt /related via {len(found_via)} seed(s):")
-    any_passed = False
-    for title, vec_sim, overlap, gate in found_via:
-        sim_str = f"{vec_sim:.3f}" if vec_sim is not None else "n/a"
-        _print(
-            f"      via '{title}'  vec_sim={sim_str}  genre_overlap={overlap}  "
-            f"cross-val={'PASS' if gate else 'FAIL'}"
-        )
-        if gate:
-            any_passed = True
-
-    # User's watched count → dynamic min_score for Signal C
-    watch_count_stmt = (
-        select(func.count())
-        .select_from(UserRating)
-        .where(UserRating.user_id == user_id, UserRating.is_watched.is_(True))
-    )
-    user_watch_count = (await db.execute(watch_count_stmt)).scalar() or 0
-    if user_watch_count < 30:
-        min_score = 60
-    elif user_watch_count < 100:
-        min_score = 65
-    else:
-        min_score = 68
-    quality_pass = (movie.vectorbox_score or 0) >= min_score
-    _print(
-        f"  → quality gate (VBS {movie.vectorbox_score} >= {min_score} for "
-        f"{user_watch_count} watched films): {'YES' if quality_pass else 'NO'}"
-    )
-    surfaces = any_passed and quality_pass
-    _print(f"  → would surface via Signal C: {'YES' if surfaces else 'NO'}")
+    """Signal C ('Crowd') — retired Trakt diagnostic note (Signal C uses TMDB /recommendations)."""
+    _print("Signal C (TMDB — Crowd):")
+    _print("  → Trakt client retired; Signal C runs via TMDB /movie/{id}/recommendations.")
+    return
 
 
 async def _print_cluster_membership(movie: Movie, user_id: int, db, qdrant: QdrantService) -> None:
@@ -538,7 +446,6 @@ async def main():
         parser.error("Provide either a title or --tmdb-id")
 
     qdrant = QdrantService()
-    trakt = get_trakt_client()
 
     try:
         async with AsyncSessionLocal() as db:
@@ -564,7 +471,6 @@ async def main():
                 await _print_signal_membership(movie, args.user_id, db, qdrant)
                 await _print_summary(movie, args.user_id, db)
     finally:
-        await trakt.aclose()
         await qdrant.client.close()
 
 

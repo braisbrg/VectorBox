@@ -468,6 +468,7 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
                                 key={item.id}
                                 id={item.id}
                                 title={item.title}
+                                title_es={item.title_es}
                                 posterPath={item.poster_url}
                                 year={item.year}
                                 runtime={item.runtime}

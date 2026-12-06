@@ -119,7 +119,7 @@ export function MovieCard({
                             alt={title}
                             fill
                             className="object-cover transition-[filter] duration-150 group-hover:brightness-110"
-                            sizes="(max-width: 640px) 50vw, (max-width: 1024px) 33vw, 20vw"
+                            sizes="(max-width: 767px) 118px, 180px"
                             priority={priority}
                             onError={() => setImageError(true)}
                         />

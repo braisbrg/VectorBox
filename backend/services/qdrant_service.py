@@ -279,7 +279,7 @@ class QdrantService:
     FILTER_KEYS = frozenset({
         "include_unenriched", "year_min", "year_max", "genres", "include_genres",
         "min_runtime", "max_runtime", "min_rating", "min_vote_count",
-        "max_vote_count", "max_popularity", "popularity_vibe", "original_language",
+        "max_vote_count", "popularity_vibe", "original_language",
         "include_keywords", "include_tmdb_ids", "exclude_tmdb_ids",
         "min_vectorbox_score", "min_imdb_rating", "min_metacritic",
         # Payload-backed since 2026-07-29 (see scripts/sync_qdrant_payload.py).
@@ -554,23 +554,8 @@ class QdrantService:
                         )
                     )
 
-                # 11. VectorBox Score Filter
-                if "min_vectorbox_score" in filters and filters["min_vectorbox_score"]:
-                    must_conditions.append(
-                        FieldCondition(
-                            key="vectorbox_score",
-                            range={"gte": filters["min_vectorbox_score"]}
-                        )
-                    )
-                
-                # 12. TMDB Popularity Filter (for Hidden Gems - Hype Ceiling)
-                if "max_popularity" in filters and filters["max_popularity"]:
-                    must_conditions.append(
-                        FieldCondition(
-                            key="popularity",
-                            range={"lte": filters["max_popularity"]}
-                        )
-                    )
+                # 11-12. (Dead duplicate min_vectorbox_score + unindexed max_popularity removed;
+                # min_vectorbox_score is enforced in step 7b above.)
 
                 # 13. Country / language / certification / awards / adult —
                 # payload-backed since 2026-07-29. They used to be post-filtered
@@ -745,7 +730,8 @@ class QdrantService:
             points = await self.client.retrieve(
                 collection_name=self.COLLECTION_NAME,
                 ids=[movie_id],
-                with_vectors=True
+                with_payload=False,
+                with_vectors=[""],
             )
 
             if points:
@@ -767,7 +753,8 @@ class QdrantService:
             points = await self.client.retrieve(
                 collection_name=self.COLLECTION_NAME,
                 ids=movie_ids,
-                with_vectors=True
+                with_payload=False,
+                with_vectors=[""],
             )
             return {p.id: self._dense_of(p.vector) for p in points
                     if self._dense_of(p.vector) is not None}
