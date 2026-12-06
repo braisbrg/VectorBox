@@ -598,47 +598,45 @@ class RSSService:
         # watchlist pool was <50 candidates, which made group recs literally
         # "the registered member's watchlist" for anyone with a full watchlist.
         # The whole catalogue competes now; the watchlist keeps a small bonus.
-        if True:
-            # Discovery Mode: Union of Individual Searches
-            # Instead of searching for the "Average User" (which might be nobody),
-            # we search for movies similar to EACH user and combine them.
-            # This ensures every candidate is strongly liked by at least one person.
+        # Discovery Mode: Union of Individual Searches — instead of searching
+        # for the "Average User" (which might be nobody), search for movies
+        # similar to EACH user and combine them so every candidate is strongly
+        # liked by at least one person.
+        discovery_candidates = set()
 
-            discovery_candidates = set()
+        # We need to fetch enough items to survive filtering
+        per_user_limit = max(50, int(400 / len(user_vectors)))
 
-            # We need to fetch enough items to survive filtering
-            per_user_limit = max(50, int(400 / len(user_vectors)))
+        logger.info(f"Discovery Mode: Union of Individual Searches (Limit {per_user_limit}/user) on top of {len(final_candidates)} watchlist candidates.")
 
-            logger.info(f"Discovery Mode: Union of Individual Searches (Limit {per_user_limit}/user) on top of {len(final_candidates)} watchlist candidates.")
+        for i, u_vec in enumerate(user_vectors):
+            try:
+                # Search for this specific user
+                user_results = await self.qdrant.search_similar(
+                    query_vector=u_vec.tolist(),
+                    limit=per_user_limit,
+                    score_threshold=0.0,
+                    filters={"exclude_tmdb_ids": list(excluded_ids)}
+                )
+                
+                count = 0
+                for res in user_results:
+                    if res['movie_id'] not in final_candidates and res['movie_id'] not in excluded_ids:
+                        discovery_candidates.add(res['movie_id'])
+                        count += 1
+                        
+                logger.info(f"User {i+1} Discovery: Found {count} unique candidates.")
+                
+            except Exception as e:
+                logger.error(f"Error in discovery search for user {i}: {e}")
 
-            for i, u_vec in enumerate(user_vectors):
-                try:
-                    # Search for this specific user
-                    user_results = await self.qdrant.search_similar(
-                        query_vector=u_vec.tolist(),
-                        limit=per_user_limit,
-                        score_threshold=0.0,
-                        filters={"exclude_tmdb_ids": list(excluded_ids)}
-                    )
-                    
-                    count = 0
-                    for res in user_results:
-                        if res['movie_id'] not in final_candidates and res['movie_id'] not in excluded_ids:
-                            discovery_candidates.add(res['movie_id'])
-                            count += 1
-                            
-                    logger.info(f"User {i+1} Discovery: Found {count} unique candidates.")
-                    
-                except Exception as e:
-                    logger.error(f"Error in discovery search for user {i}: {e}")
-
-            # Add unique discovery items to final candidates
-            initial_count = len(final_candidates)
-            for mid in discovery_candidates:
-                if mid not in final_candidates:
-                    final_candidates.append(mid)
-            
-            logger.info(f"Discovery complete. Added {len(final_candidates) - initial_count} items. Total candidates: {len(final_candidates)}")
+        # Add unique discovery items to final candidates
+        initial_count = len(final_candidates)
+        for mid in discovery_candidates:
+            if mid not in final_candidates:
+                final_candidates.append(mid)
+        
+        logger.info(f"Discovery complete. Added {len(final_candidates) - initial_count} items. Total candidates: {len(final_candidates)}")
         
         # 3. Scoring
         scored_results = []

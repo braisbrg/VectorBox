@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, constr
-from typing import List, Optional
+from pydantic import BaseModel, ConfigDict, Field, constr
+from typing import List, Literal, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 import logging
 import asyncio
@@ -51,10 +51,20 @@ router = APIRouter()
 class SearchRequest(BaseModel):
     query: constr(min_length=1, max_length=500)  # M-4: Prevent abuse via long queries
     use_deep_analysis: Optional[bool] = False
-    country_code: Optional[str] = "ES"
+    country_code: Optional[str] = Field("ES", pattern=r"^[A-Za-z]{2}$")
     forced_intent: Optional[MovieSearchIntent] = None
     # Conmutador explícito. Se SUMA a la detección de frase: pedirlo por escrito y
     # pedirlo con el botón son la misma intención, y basta con una de las dos.
+    watchlist: Optional[bool] = False
+
+
+class PublicSearchRequest(BaseModel):
+    """Public request schema for POST /natural — rejects internal bypass fields."""
+    model_config = ConfigDict(extra="forbid")
+
+    query: constr(min_length=1, max_length=500)
+    use_deep_analysis: Optional[bool] = False
+    country_code: Optional[str] = Field("ES", pattern=r"^[A-Za-z]{2}$")
     watchlist: Optional[bool] = False
 
 class SearchResponse(BaseModel):
@@ -488,7 +498,7 @@ async def _run_natural_search(
                 # one predicate (parse_failed) covers every route into this state.
                 intent = finalize_intent(MovieSearchIntent(
                     semantic_query=search_req.query,
-                    reasoning=f"LLM unavailable: {e}",
+                    reasoning="LLM unavailable",
                 ), search_req.query)
         logger.info(f"Parsed intent: {intent}")
         logger.info(f"Reasoning: {intent.reasoning}")
@@ -949,9 +959,18 @@ async def _run_natural_search(
         if missing_details_ids:
             tasks = [tmdb.get_movie_details(mid) for mid in missing_details_ids]
             results_details = await asyncio.gather(*tasks, return_exceptions=True)
+            details_failures = 0
             for tmdb_id, res in zip(missing_details_ids, results_details):
-                if not isinstance(res, Exception) and res:
+                if isinstance(res, Exception):
+                    details_failures += 1
+                elif res:
                     tmdb_details_map[tmdb_id] = res
+            if details_failures:
+                logger.warning(
+                    "TMDB detail enrichment failed for %d/%d candidates",
+                    details_failures,
+                    len(missing_details_ids),
+                )
 
         for r in raw_results:
             metadata = r.get("metadata", {})
@@ -1038,26 +1057,32 @@ async def _run_natural_search(
         # 6. Fetch Streaming Providers
         try:
             provider_service = ProviderService(db, tmdb)
-            
-            # Get IDs
-            result_ids = [r["movie_id"] for r in results if r["movie_id"]]
-            
-            # Fetch batch (use country_code from request, fallback to ES)
+
+            # ProviderService operates on internal PostgreSQL Movie.id values, whereas
+            # `results[*]["movie_id"]` holds TMDB IDs. Map TMDB -> internal ID first.
+            tmdb_to_internal = {
+                int(r["movie_id"]): db_movies[int(r["movie_id"])].id
+                for r in results
+                if r.get("movie_id") and int(r["movie_id"]) in db_movies
+            }
+            internal_ids = list(dict.fromkeys(tmdb_to_internal.values()))
+            country = (search_req.country_code or "ES").upper()
+
             providers_map = await provider_service.get_providers_batch(
-                result_ids, search_req.country_code or "ES"
+                internal_ids, country
             )
-            
+
             # Attach to results
             for r in results:
-                mid = r["movie_id"]
-                if mid in providers_map:
-                    # Extract provider names
-                    all_providers = [p["provider_name"] for p in providers_map[mid]]
-                    r["streaming_providers"] = filter_es_providers(all_providers)
+                mid = r.get("movie_id")
+                internal_id = tmdb_to_internal.get(int(mid)) if mid else None
+                if internal_id and internal_id in providers_map:
+                    all_providers = [p["provider_name"] for p in providers_map[internal_id]]
+                    r["streaming_providers"] = (
+                        filter_es_providers(all_providers) if country == "ES" else all_providers
+                    )
                 else:
                     r["streaming_providers"] = []
-                    
-            
         except Exception as e:
             logger.error(f"Failed to fetch providers for search results: {e}")
             for r in results:
@@ -1134,7 +1159,7 @@ async def _run_natural_search(
 @limiter.limit("10/minute")
 async def natural_language_search(
     request: Request,  # required by slowapi
-    search_req: SearchRequest,
+    search_req: PublicSearchRequest,
     current_user: TokenResponse = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
     tmdb: TMDBClient = Depends(get_tmdb_client),
@@ -1147,8 +1172,15 @@ async def natural_language_search(
     Auth is required again as of Fase 3 — the docstring said so all along while
     the signature said `get_optional_current_user`. Guests get `/try` below.
     """
+    internal_req = SearchRequest(
+        query=search_req.query,
+        use_deep_analysis=search_req.use_deep_analysis,
+        country_code=search_req.country_code,
+        watchlist=search_req.watchlist,
+        forced_intent=None,
+    )
     return await _run_natural_search(
-        search_req, current_user, db, tmdb, qdrant, embedding_service, redis
+        internal_req, current_user, db, tmdb, qdrant, embedding_service, redis
     )
 
 
@@ -1166,7 +1198,7 @@ class TrySearchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     query: constr(min_length=1, max_length=TRY_MAX_QUERY_LENGTH)
-    country_code: Optional[str] = "ES"
+    country_code: Optional[str] = Field("ES", pattern=r"^[A-Za-z]{2}$")
     # Deliberately absent: `use_deep_analysis` (Tier-2 is the expensive LLM call)
     # and `forced_intent` (an internal bypass — accepting it from the public
     # would let a caller hand-craft filters and skip every guard we have).
@@ -1209,7 +1241,7 @@ async def try_search(
 async def showcase_search(
     request: Request,
     slug: str,
-    lang: str = "es",
+    lang: Literal["en", "es"] = "es",
     redis=Depends(get_redis),
 ):
     """The landing's canned queries. Reads Redis and nothing else.

@@ -672,9 +672,8 @@ async def enrich_movies_background(
                     logger.warning(f"Cache invalidation failed: {e}")
 
         finally:
-            # Close the shared TMDB HTTP client
-            await tmdb_client.aclose()
-            # FIX 5: Close the shared Groq client
+            # Never close the shared TMDB singleton mid-request/background task;
+            # dependencies.close_services() owns its lifecycle.
             if groq_client:
                 await groq_client.close()
 
@@ -701,9 +700,9 @@ async def enrich_movies_background(
         logger.error(f"Background enrichment failed for user {user_id}: {e}")
         if task_id:
             try:
-                await task_store.update_progress(task_id, -1, f"Error: {str(e)}")
-            except Exception:
-                pass
+                await task_store.update_progress(task_id, -1, "Error: Upload processing failed")
+            except Exception as progress_err:
+                logger.warning(f"Failed to record upload error state for task {task_id}: {progress_err}")
 
 
 
@@ -746,6 +745,9 @@ async def upload_export(
         import posixpath
 
         content = await file.read()
+        if len(content) > MAX_FILE_SIZE:
+            raise HTTPException(status_code=413, detail="File too large (Max 10MB)")
+
         # Per-entry and aggregate caps. A real Letterboxd export is well under
         # both — these are paranoid limits, not user-facing knobs.
         MAX_ENTRY_SIZE = 50 * 1024 * 1024     # 50MB single CSV
@@ -754,15 +756,6 @@ async def upload_export(
             with zipfile.ZipFile(io.BytesIO(content)) as zf:
                 total_size = 0
                 for info in zf.infolist():
-                    # Per-entry cap (defeats zip bombs that bury the payload
-                    # in a single inner file).
-                    if info.file_size > MAX_ENTRY_SIZE:
-                        raise HTTPException(
-                            status_code=400,
-                            detail="ZIP entry exceeds 50MB cap",
-                        )
-                    total_size += info.file_size
-
                     # Path traversal: normalize and reject anything that
                     # escapes the implied root or uses an absolute path.
                     # Covers '..', '..\\', 'C:\\foo', '/etc/passwd', NTFS
@@ -779,14 +772,36 @@ async def upload_export(
                             detail="Malicious path in ZIP detected",
                         )
 
-                if total_size > MAX_TOTAL_UNCOMPRESSED:
-                    raise HTTPException(
-                        status_code=400,
-                        detail="Decompression bomb detected",
-                    )
+                    if info.is_dir():
+                        continue
 
-            # Reset file cursor for DataProcessor
-            file.file.seek(0)
+                    # Fast-reject spoofed/declared huge sizes, then enforce the
+                    # cap on ACTUAL streamed decompressed bytes (ZipInfo.file_size
+                    # is attacker-controlled central-directory metadata).
+                    if info.file_size > MAX_ENTRY_SIZE:
+                        raise HTTPException(
+                            status_code=400,
+                            detail="ZIP entry exceeds 50MB cap",
+                        )
+
+                    entry_bytes = 0
+                    with zf.open(info, "r") as entry_stream:
+                        while True:
+                            chunk = entry_stream.read(65536)
+                            if not chunk:
+                                break
+                            entry_bytes += len(chunk)
+                            total_size += len(chunk)
+                            if entry_bytes > MAX_ENTRY_SIZE:
+                                raise HTTPException(
+                                    status_code=400,
+                                    detail="ZIP entry exceeds 50MB cap",
+                                )
+                            if total_size > MAX_TOTAL_UNCOMPRESSED:
+                                raise HTTPException(
+                                    status_code=400,
+                                    detail="Decompression bomb detected",
+                                )
 
         except zipfile.BadZipFile:
              raise HTTPException(status_code=400, detail="Invalid ZIP file")
@@ -815,7 +830,7 @@ async def upload_export(
                 },
             )
 
-        movies_data, errors = await DataProcessor.process_zip_export(file)
+        movies_data, errors = await DataProcessor.process_zip_export(file, raw_bytes=content)
 
         if not movies_data:
             raise HTTPException(

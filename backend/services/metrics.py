@@ -57,6 +57,7 @@ async def bump(redis, event: str, *, lang: str = "-") -> None:
         return
     if redis is None:
         return
+    lang = lang if lang in {"en", "es"} else "-"
     key = f"metrics:{date.today().isoformat()}:{event}:{lang}"
     try:
         await redis.incr(key)

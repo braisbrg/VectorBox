@@ -16,7 +16,7 @@
 import Image from "next/image";
 import { useQuery } from "@tanstack/react-query";
 import { Download, ExternalLink, Loader2 } from "lucide-react";
-import { api, getTMDBImageUrl } from "@/lib/api";
+import { api, getLetterboxdUrl, getTMDBImageUrl } from "@/lib/api";
 
 interface WebWatch {
     tmdb_id: number;
@@ -147,7 +147,7 @@ export function WebWatchesPanel() {
                         </div>
                         {film.letterboxd_uri && (
                             <a
-                                href={film.letterboxd_uri}
+                                href={film.letterboxd_uri.startsWith("https://") ? film.letterboxd_uri : getLetterboxdUrl(film.tmdb_id)}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="text-fg-2 hover:text-primary"

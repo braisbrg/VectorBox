@@ -4,6 +4,7 @@ import os
 import random
 import re
 from typing import Dict, List, Optional
+from urllib.parse import urlparse
 
 import httpx
 import redis.asyncio as aioredis
@@ -36,6 +37,8 @@ _BACKOFF_STATUS = {429, 403, 503}
 # segment within a plausible range, ignoring sequel suffixes like
 # `the-devil-wears-prada-2` (single digit, not a year).
 _SLUG_YEAR_RE = re.compile(r"-((?:19|20)\d{2})(?:-\d+)?$")
+_SAFE_SLUG_RE = re.compile(r"^[a-zA-Z0-9-]+$")
+_SAFE_SHORT_PATH_RE = re.compile(r"^/[A-Za-z0-9_-]+$")
 
 
 def _year_from_slug(slug: str) -> Optional[int]:
@@ -330,6 +333,8 @@ class ScraperService:
                 div_poster = container.find("div", class_="film-poster")
                 if div_poster:
                     film_slug = div_poster.get("data-film-slug")
+                    if film_slug and not _SAFE_SLUG_RE.match(film_slug):
+                        film_slug = None
                     film_year = div_poster.get("data-film-release-year")
                     parsed_year: Optional[int] = None
                     if film_year:
@@ -359,7 +364,7 @@ class ScraperService:
         cached as MISS for 7 days so a single bad film doesn't keep
         thrashing the scrape path on every re-sync.
         """
-        if not film_slug:
+        if not film_slug or not _SAFE_SLUG_RE.match(film_slug):
             return None
         r = await self._get_redis()
         cached = await get_cached_tmdb_id(film_slug, r)
@@ -397,10 +402,15 @@ class ScraperService:
         """
         if not url:
             return None
-        slug = re.search(r"letterboxd\.com/(?:[^/]+/)?film/([^/]+)/?", url)
+        slug = re.search(r"letterboxd\.com/(?:[^/]+/)?film/([a-zA-Z0-9-]+)/?", url)
         if slug:
             return await self.get_tmdb_id(slug.group(1))
-        if "boxd.it/" not in url:
+        parsed = urlparse(url)
+        if (
+            parsed.scheme != "https"
+            or parsed.netloc not in {"boxd.it", "www.boxd.it"}
+            or not _SAFE_SHORT_PATH_RE.fullmatch(parsed.path or "")
+        ):
             return None
         r = await self._get_redis()
         cached = await get_cached_tmdb_id(url, r)

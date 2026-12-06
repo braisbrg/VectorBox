@@ -13,9 +13,31 @@ logger = logging.getLogger(__name__)
 class DataProcessor:
     REQUIRED_FILES = ['ratings.csv', 'watchlist.csv', 'watched.csv']
     OPTIONAL_FILES = ['likes/films.csv', 'diary.csv'] # Sometimes just 'likes.csv' depending on export version
+    MAX_ENTRY_SIZE = 50 * 1024 * 1024
+    MAX_TOTAL_UNCOMPRESSED = 100 * 1024 * 1024
 
     @staticmethod
-    async def process_zip_export(file: UploadFile) -> Tuple[List[Dict], List[str]]:
+    def _read_zip_entry(z: zipfile.ZipFile, name: str, remaining_budget: int) -> Tuple[io.BytesIO, int]:
+        """Read a ZIP CSV entry enforcing actual decompressed byte bounds."""
+        cap = min(DataProcessor.MAX_ENTRY_SIZE, remaining_budget)
+        chunks: List[bytes] = []
+        total = 0
+        with z.open(name, "r") as stream:
+            while True:
+                chunk = stream.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > DataProcessor.MAX_ENTRY_SIZE or total > cap:
+                    raise HTTPException(status_code=400, detail="Decompression bomb detected")
+                chunks.append(chunk)
+        return io.BytesIO(b"".join(chunks)), total
+
+    @staticmethod
+    async def process_zip_export(
+        file: UploadFile,
+        raw_bytes: Optional[bytes] = None,
+    ) -> Tuple[List[Dict], List[str]]:
         """
         Process a Letterboxd export ZIP file.
         Returns a merged list of movie data and any errors.
@@ -24,13 +46,14 @@ class DataProcessor:
         overwritten by a later ratings/diary pass.
         Order: ratings → watchlist → watched → diary → reviews → likes (always last)
         """
-        if not file.filename.endswith('.zip'):
+        if not (file.filename or "").endswith('.zip'):
             raise HTTPException(status_code=400, detail="Invalid file format. Please upload a ZIP file.")
 
-        content = await file.read()
+        content = raw_bytes if raw_bytes is not None else await file.read()
 
         movies_map: Dict[str, Dict] = {} # Key: Title+Year, Value: Movie Data
         errors = []
+        remaining = DataProcessor.MAX_TOTAL_UNCOMPRESSED
 
         try:
             with zipfile.ZipFile(io.BytesIO(content)) as z:
@@ -38,43 +61,51 @@ class DataProcessor:
 
                 # 1. Process Ratings (Primary Signal)
                 if 'ratings.csv' in file_list:
-                    with z.open('ratings.csv') as f:
-                        ratings_df = pd.read_csv(f)
-                        DataProcessor._process_ratings(ratings_df, movies_map)
+                    buf, used = DataProcessor._read_zip_entry(z, 'ratings.csv', remaining)
+                    remaining -= used
+                    ratings_df = pd.read_csv(buf)
+                    DataProcessor._process_ratings(ratings_df, movies_map)
                 else:
                     errors.append("ratings.csv not found in ZIP")
 
                 # 2. Process Watchlist (Plan to Watch)
                 if 'watchlist.csv' in file_list:
-                    with z.open('watchlist.csv') as f:
-                        watchlist_df = pd.read_csv(f)
-                        DataProcessor._process_watchlist(watchlist_df, movies_map)
+                    buf, used = DataProcessor._read_zip_entry(z, 'watchlist.csv', remaining)
+                    remaining -= used
+                    watchlist_df = pd.read_csv(buf)
+                    DataProcessor._process_watchlist(watchlist_df, movies_map)
 
                 # 3. Process Watched (History)
                 if 'watched.csv' in file_list:
-                    with z.open('watched.csv') as f:
-                        watched_df = pd.read_csv(f)
-                        DataProcessor._process_watched(watched_df, movies_map)
+                    buf, used = DataProcessor._read_zip_entry(z, 'watched.csv', remaining)
+                    remaining -= used
+                    watched_df = pd.read_csv(buf)
+                    DataProcessor._process_watched(watched_df, movies_map)
 
                 # 4. Process Diary (Accurate Watch Dates + rewatch count)
                 if 'diary.csv' in file_list:
-                    with z.open('diary.csv') as f:
-                        diary_df = pd.read_csv(f)
-                        DataProcessor._process_diary(diary_df, movies_map)
+                    buf, used = DataProcessor._read_zip_entry(z, 'diary.csv', remaining)
+                    remaining -= used
+                    diary_df = pd.read_csv(buf)
+                    DataProcessor._process_diary(diary_df, movies_map)
 
                 # 5. Process Reviews (optional)
                 if 'reviews.csv' in file_list:
-                    with z.open('reviews.csv') as f:
-                        reviews_df = pd.read_csv(f)
-                        DataProcessor._process_reviews(reviews_df, movies_map)
+                    buf, used = DataProcessor._read_zip_entry(z, 'reviews.csv', remaining)
+                    remaining -= used
+                    reviews_df = pd.read_csv(buf)
+                    DataProcessor._process_reviews(reviews_df, movies_map)
 
                 # 6. Process Likes — ALWAYS LAST so is_liked is never overwritten
                 likes_file = next((f for f in file_list if 'likes/films.csv' in f or f == 'likes.csv'), None)
                 if likes_file:
-                    with z.open(likes_file) as f:
-                        likes_df = pd.read_csv(f)
-                        DataProcessor._process_likes(likes_df, movies_map)
+                    buf, used = DataProcessor._read_zip_entry(z, likes_file, remaining)
+                    remaining -= used
+                    likes_df = pd.read_csv(buf)
+                    DataProcessor._process_likes(likes_df, movies_map)
 
+        except HTTPException:
+            raise
         except zipfile.BadZipFile:
             raise HTTPException(status_code=400, detail="Corrupt or invalid ZIP file")
         except Exception as e:

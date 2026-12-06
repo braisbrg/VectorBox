@@ -17,7 +17,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field, conlist, constr
 from sqlalchemy import select, func, desc, delete, literal_column, or_
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -222,9 +222,11 @@ def _apply_tag_exclude_filters(query, avoided_tags: List[str]):
 # ---------------------------------------------------------------------------
 
 @router.get("/movies")
+@limiter.limit("30/minute")
 async def get_onboarding_movies(
+    request: Request,
     avoided_tags: str = "",
-    page: int = 1,
+    page: int = Query(1, ge=1, le=200),
     exclude_ids: str = "",
     db: AsyncSession = Depends(get_db),
     current_user: TokenResponse = Depends(get_current_or_anonymous_user),
@@ -275,7 +277,15 @@ async def get_onboarding_movies(
         avoided_tags_list = []
 
     if page > 1:
-        shown_ids = [int(x) for x in exclude_ids.split(",") if x.strip()]
+        shown_ids: list[int] = []
+        if exclude_ids:
+            raw_parts = [x.strip() for x in exclude_ids.split(",") if x.strip()]
+            if len(raw_parts) > 500:
+                raise HTTPException(status_code=400, detail="Too many exclude_ids (max 500)")
+            try:
+                shown_ids = [int(x) for x in raw_parts]
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Invalid exclude_ids parameter")
 
         # Combine: films shown in current session + films already rated globally.
         # The page-1 path applies rated_movie_ids — page-2+ was missing this,
@@ -619,28 +629,9 @@ async def rate_movie(
 
 
 async def _invalidate_after_rate(uid: int) -> None:
-    """Sweep the user's feed + signal caches after a carousel rate or undo.
-    Background task: owns its Redis client and never re-raises."""
-    import os
-    import redis.asyncio as aioredis
-    from config import FEED_CACHE_VERSION
-    from services.cache_service import scan_and_delete
-    try:
-        r = aioredis.from_url(
-            os.environ.get("REDIS_URL", "redis://redis:6379"),
-            decode_responses=True,
-        )
-        try:
-            for pattern in (
-                f"section:{FEED_CACHE_VERSION}:{uid}:*",
-                f"signal_cache:{uid}:*",
-            ):
-                await scan_and_delete(r, pattern)
-            await r.delete(f"cluster_rotation:{FEED_CACHE_VERSION}:{uid}")
-        finally:
-            await r.close()
-    except Exception as e:
-        logger.warning(f"[rate] Cache invalidation failed for user {uid}: {e}")
+    """Sweep the user's feed + signal caches after a carousel rate or undo."""
+    from services.cache_service import invalidate_user_cache
+    await invalidate_user_cache(uid)
 
 
 async def remove_carousel_rating(db: AsyncSession, user_id: int, tmdb_id: int) -> int:

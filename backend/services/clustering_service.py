@@ -417,7 +417,8 @@ class ClusteringService:
         
         from sklearn.preprocessing import normalize
         try:
-            X_normalized = normalize(X)
+            loop = asyncio.get_running_loop()
+            X_normalized = await loop.run_in_executor(None, normalize, X)
         except Exception as e:
             logger.error(f"Normalization failed: {e}")
             return []
@@ -472,24 +473,22 @@ class ClusteringService:
         # vectors by weight — multiplying distorts the vector space (puts low-weight
         # films closer to origin, creating spurious "small magnitude" clusters).
         # sample_weight only re-weights the centroid means, leaving vector positions intact.
-        n_clusters = self.calculate_optimal_clusters(
-            len(vectors), X=X_normalized, sample_weights=weights_array
-        )
-
-        kmeans = KMeans(
-            n_clusters=n_clusters,
-            random_state=42,
-            n_init=10,
-            max_iter=300,
-        )
+        def _fit_clusters_sync():
+            k = self.calculate_optimal_clusters(
+                len(vectors), X=X_normalized, sample_weights=weights_array
+            )
+            km = KMeans(
+                n_clusters=k,
+                random_state=42,
+                n_init=10,
+                max_iter=300,
+            )
+            return km.fit_predict(X_normalized, sample_weight=weights_array), k
 
         loop = asyncio.get_running_loop()
         start_time = time.perf_counter()
 
-        cluster_labels = await loop.run_in_executor(
-            None,
-            functools.partial(kmeans.fit_predict, X_normalized, sample_weight=weights_array),
-        )
+        cluster_labels, n_clusters = await loop.run_in_executor(None, _fit_clusters_sync)
         
         duration = time.perf_counter() - start_time
         logger.info(f"K-Means clustering for user {user_id} took {duration:.4f}s")
@@ -1294,34 +1293,3 @@ class ClusteringService:
                 break
                 
         return selected
-
-    async def clear_user_cache(self, user_id: int):
-        """
-        Manually invalidate the Redis cache for this user's recommendations
-        after cluster regeneration. Covers feed sections, signal cache, and
-        cluster rotation key. Uses SCAN to avoid blocking.
-        """
-        import os
-        import redis.asyncio as redis
-        from config import FEED_CACHE_VERSION
-
-        redis_url = os.getenv("REDIS_URL", "redis://localhost:6379")
-        r = None
-        try:
-            from services.cache_service import scan_and_delete
-            r = redis.from_url(redis_url, encoding="utf-8", decode_responses=True)
-            total_deleted = 0
-            for pattern in (
-                f"fastapi-cache:*{user_id}*",
-                f"section:{FEED_CACHE_VERSION}:{user_id}:*",
-                f"signal_cache:{user_id}:*",
-            ):
-                total_deleted += await scan_and_delete(r, pattern)
-            await r.delete(f"cluster_rotation:{FEED_CACHE_VERSION}:{user_id}")
-            if total_deleted:
-                logger.info(f"Cleared {total_deleted} cache keys due to cluster regeneration (user_id={user_id}).")
-        except Exception as e:
-            logger.error(f"Failed to clear user cache: {e}")
-        finally:
-            if r:
-                await r.close()

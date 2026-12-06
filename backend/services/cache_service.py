@@ -30,8 +30,7 @@ async def invalidate_user_cache(user_id: int):
     Uses direct Redis SCAN — does not depend on fastapi-cache2.
     """
     try:
-        from config import REDIS_URL
-        from services.feed_service import FEED_CACHE_VERSION
+        from config import FEED_CACHE_VERSION, REDIS_URL
 
         r = aioredis.from_url(REDIS_URL, decode_responses=True)
         try:

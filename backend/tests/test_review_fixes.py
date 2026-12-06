@@ -119,29 +119,14 @@ def test_watched_and_reject_routes_use_atomic_upsert():
 # ---------------------------------------------------------------------------
 
 def test_recommendation_service_builds_no_trakt_client():
-    """Inverted 2026-08-19. Signal C moved back to TMDB /recommendations on
-    2026-08-11, but the service kept building the Trakt singleton for another
-    eight days: `TraktClient.__init__` opens an `httpx.AsyncClient` eagerly,
-    RecommendationService is constructed several times per feed request, and
-    nothing ever called it — `close()` doesn't touch it and `close_services()`
-    doesn't know about it. Trakt itself has answered 403 to every key since
-    2026-08-06.
-
-    Singleton reuse was the right fix for the wrong problem: the client should
-    not be here at all. Asserted on behaviour, not on a source scan — the module
-    still carries a long comment about why Signal C left Trakt, and that history
-    is worth keeping."""
-    import services.trakt_client as tc
+    """Trakt integration was retired completely after Signal C moved back to TMDB."""
+    import importlib
     from services.recommendation_service import RecommendationService
 
-    tc._singleton = None
     svc = RecommendationService(db=Mock(), tmdb=Mock(), qdrant=Mock())
-
     assert not hasattr(svc, "trakt"), "RecommendationService re-grew a Trakt client"
-    assert tc._singleton is None, (
-        "constructing RecommendationService built a TraktClient — an unused, "
-        "never-closed httpx.AsyncClient per instance"
-    )
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module("services.trakt_client")
 
 
 # ---------------------------------------------------------------------------
@@ -189,11 +174,10 @@ def test_all_service_clients_expose_aclose():
     from services.omdb_client import OMDbClient
     from services.tmdb_client import TMDBClient
     from services.qdrant_service import QdrantService
-    from services.trakt_client import TraktClient
     from services.trending_service import TrendingService
     from services.scraper_service import ScraperService
 
-    for cls in (OMDbClient, TMDBClient, QdrantService, TraktClient,
+    for cls in (OMDbClient, TMDBClient, QdrantService,
                 TrendingService, ScraperService):
         assert callable(getattr(cls, "aclose", None)), f"{cls.__name__} missing aclose()"
 

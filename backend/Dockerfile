@@ -44,10 +44,8 @@ RUN --mount=type=cache,target=/root/.cache/pip \
         --extra-index-url https://download.pytorch.org/whl/cpu \
         -r requirements.lock
 
-# Copy application code
-COPY . .
-
-# Pre-download AI Model. `google/embeddinggemma-300m` is a gated HF model;
+# Pre-download AI Model BEFORE copying app code so backend edits don't invalidate
+# the 1.2 GB HuggingFace layer. `google/embeddinggemma-300m` is a gated HF model;
 # the download step needs a HuggingFace token but we must NOT bake it into
 # the image. Use a BuildKit secret mount so the value lives only for the
 # duration of the RUN layer and never lands in `docker history`.
@@ -55,6 +53,7 @@ COPY . .
 # Build with:
 #   DOCKER_BUILDKIT=1 docker build --secret id=hf_token,env=HF_TOKEN ...
 # or via compose: build.secrets: [hf_token]
+COPY download_model.py .
 ENV SENTENCE_TRANSFORMERS_HOME=/models_cache
 # Download + fix ownership + purge credentials in ONE layer. Three reasons it
 # must be a single RUN:
@@ -77,6 +76,9 @@ RUN --mount=type=secret,id=hf_token,mode=0444 \
     python download_model.py && \
     rm -rf /root/.cache/huggingface /home/vectorbox/.cache/huggingface && \
     chown -R vectorbox:vectorbox /models_cache
+
+# Copy application code after the heavy model layer for clean layer caching.
+COPY . .
 
 # Switch to non-root user
 USER vectorbox

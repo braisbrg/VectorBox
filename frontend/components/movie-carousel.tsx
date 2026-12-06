@@ -15,6 +15,7 @@ import { scheduleFeedInvalidation } from "@/lib/feed-invalidation";
 interface FeedItem {
     id: number;
     title: string;
+    title_es?: string;
     poster_url?: string;
     match_score: number | null;
     streaming_providers: string[];
@@ -287,12 +288,13 @@ export function MovieCarousel({ title, items, userId, sectionId, type, titlePref
                     ref={scrollContainerRef}
                     className="flex snap-x snap-mandatory gap-2.5 overflow-x-auto px-1 pb-4 scrollbar-hide md:gap-3 md:px-2"
                 >
-                    {localItems.map((movie) => (
+                    {localItems.map((movie, idx) => (
                         // 118px = handoff .pcard width (~3 cards visible at 390px)
                         <div key={movie.id} className={cn("w-[118px] flex-none snap-start md:w-[180px]", movie.id === heroId && "lg:hidden")}>
                             <MovieCard
                                 id={movie.id}
                                 title={movie.title}
+                                title_es={movie.title_es}
                                 posterPath={movie.poster_url}
                                 matchScore={movie.match_score}
                                 rating={movie.rating}
@@ -300,6 +302,7 @@ export function MovieCarousel({ title, items, userId, sectionId, type, titlePref
                                 runtime={movie.runtime}
                                 contributors={movie.contributors}
                                 href={getLetterboxdUrl(movie.id)}
+                                priority={priority && idx < 4}
                                 vectorbox_score={movie.vectorbox_score}
                                 letterboxd_rating={movie.letterboxd_rating}
                                 hudRight={sectionId === "popular_letterboxd" && movie.letterboxd_rating != null ? `★ ${movie.letterboxd_rating.toFixed(1)}` : undefined}

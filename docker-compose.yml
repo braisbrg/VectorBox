@@ -95,7 +95,6 @@ services:
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - OMDB_API_KEY=${OMDB_API_KEY}
-      - TRAKT_CLIENT_ID=${TRAKT_CLIENT_ID:-}
       # Streaming Availability (MovieOfTheNight), vía DIRECTA: base
       # https://api.movieofthenight.com/v4 y cabecera X-Api-Key. NO es la de
       # RapidAPI, que usa otra URL y otra cabecera. Ponerla sólo en .env no basta:
