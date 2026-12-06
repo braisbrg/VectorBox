@@ -542,6 +542,102 @@ class RecommendationEngine:
             backdrop_url=movie.backdrop_path,
         )
 
+    async def _rerank_with_mmr(
+        self,
+        mmr_candidates: list[dict],
+        limit: int,
+        lambda_param: float,
+        *,
+        vectors_by_tmdb: Optional[Dict[int, list]] = None,
+        pool_limit: Optional[int] = None,
+    ) -> list[dict]:
+        """Run CPU-bound MMR reranking in executor and optionally append deep-pool tail."""
+        if not mmr_candidates:
+            return []
+        try:
+            if vectors_by_tmdb is None:
+                vectors_by_tmdb = await self.qdrant.get_vectors_batch([c["tmdb_id"] for c in mmr_candidates])
+            vectors_map = {
+                c["movie_id"]: np.array(vectors_by_tmdb[c["tmdb_id"]])
+                for c in mmr_candidates
+                if c["tmdb_id"] in vectors_by_tmdb
+            }
+            mmr_func = functools.partial(self.clustering.mmr_rerank, mmr_candidates, vectors_map, limit, lambda_param=lambda_param)
+            results = await asyncio.get_running_loop().run_in_executor(None, mmr_func)
+        except Exception as e:
+            logger.error(f"MMR failed, falling back to top-{limit}: {e}")
+            results = mmr_candidates[:limit]
+
+        if pool_limit and len(results) < pool_limit:
+            picked_ids = {c["movie_id"] for c in results}
+            tail = sorted(
+                (c for c in mmr_candidates if c["movie_id"] not in picked_ids),
+                key=lambda c: c["score"],
+                reverse=True,
+            )
+            results = list(results) + tail[: pool_limit - len(results)]
+        return results
+
+    async def _select_byw_anchors(self, user_id: int, db: AsyncSession) -> list[tuple[float, UserRating, Movie]]:
+        """Score and rank rated/liked anchor candidates using median neutral recency decay."""
+        rows = (
+            await db.execute(
+                select(UserRating, Movie)
+                .join(Movie, UserRating.movie_id == Movie.id)
+                .where(
+                    UserRating.user_id == user_id,
+                    or_(UserRating.rating >= 3.5, UserRating.is_liked.is_(True)),
+                    or_(Movie.embedding_quality_score >= 0.25, Movie.embedding_quality_score.is_(None)),
+                )
+                .order_by(UserRating.rating.desc().nullslast(), UserRating.watched_date.desc().nullslast())
+                .limit(500)
+            )
+        ).all()
+        if not rows:
+            return []
+
+        now = datetime.now(timezone.utc)
+        decays = [
+            0.5 ** (max(0, (now - (ur.watched_date.replace(tzinfo=timezone.utc) if ur.watched_date.tzinfo is None else ur.watched_date)).days) / 730)
+            for ur, _ in rows
+            if ur.watched_date is not None
+        ]
+        neutral_decay = float(np.median(decays)) if decays else 0.5
+        scored = [
+            (
+                _score_anchor_candidate(
+                    neutral_decay=neutral_decay,
+                    rating=ur.rating,
+                    watched_date=ur.watched_date,
+                    now=now,
+                    watch_count=getattr(ur, "watch_count", 1) or 1,
+                ),
+                ur,
+                movie,
+            )
+            for ur, movie in rows
+        ]
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return scored
+
+    async def _get_anchor_vector(self, anchor_movie: Movie, anchor_vectors_map: dict, qdrant: QdrantService, tmdb: TMDBClient):
+        vec = anchor_vectors_map.get(anchor_movie.tmdb_id) or await qdrant.get_vector(anchor_movie.tmdb_id)
+        if vec or not self.embedding_service:
+            return vec
+        keywords = (await tmdb.get_movie_keywords(anchor_movie.tmdb_id) or []) if anchor_movie.keywords is None else anchor_movie.keywords
+        return await asyncio.get_running_loop().run_in_executor(
+            None,
+            lambda: self.embedding_service.generate_embedding(
+                {
+                    "title": anchor_movie.title,
+                    "overview": anchor_movie.overview or "",
+                    "genres": anchor_movie.genres or [],
+                    "keywords": keywords,
+                },
+                text_override=anchor_movie.cinematic_description or None,
+            ).tolist(),
+        )
+
     async def get_because_you_watched_section(
         self,
         user_id: int,
@@ -551,331 +647,122 @@ class RecommendationEngine:
         seen_ids: Set[int],
         country: str,
         provider_service: ProviderService = None,
-        background_tasks = None,
-        precomputed_anti_vector = None,
+        background_tasks=None,
+        precomputed_anti_vector=None,
         filters: Dict = None,
         pool_limit: int = None,
         include_shorts: bool = False,
     ) -> FeedSection:
-        """Signal A: Because you watched [Movie X] — Item-Item Collaborative Filtering"""
+        """Signal A: Because you watched [Movie X] — Item-Item Collaborative Filtering."""
+        from utils.genre_utils import GENERIC_GENRES, get_distinctive_user_genres
+
         with _tracer.start_as_current_span("trident.signal_a.because_you_watched") as span:
             span.set_attribute("user_id", user_id)
             span.set_attribute("country", country)
 
-            # FIX 6: Pre-order in SQL by (rating DESC NULLS LAST, watched_date DESC NULLS LAST)
-            # so the top-N truncation cannot drop a 5.0★ recent watch. Without ordering, an
-            # arbitrary heap slice was being returned and high-quality anchors (e.g. Hamnet)
-            # never reached the Python re-scoring step. Python still re-scores with the full
-            # formula (recency decay + rewatch boost) — SQL just guarantees the best are present.
-            # T-03: Prefer movies with healthy embeddings (or unchecked NULL) — corrupt vectors
-            # produce nonsensical anchors that drag the whole row off-topic.
-            result = await db.execute(
-                select(UserRating, Movie)
-                .join(Movie, UserRating.movie_id == Movie.id)
-                .where(
-                    UserRating.user_id == user_id,
-                    or_(
-                        UserRating.rating >= 3.5,
-                        UserRating.is_liked.is_(True)
-                    )
-                )
-                .where(
-                    or_(
-                        Movie.embedding_quality_score >= 0.25,
-                        Movie.embedding_quality_score.is_(None)
-                    )
-                )
-                .order_by(
-                    UserRating.rating.desc().nullslast(),
-                    UserRating.watched_date.desc().nullslast(),
-                )
-                .limit(500)
-            )
-
-            candidates = result.all()
-            if not candidates:
+            scored_candidates = await self._select_byw_anchors(user_id, db)
+            if not scored_candidates:
                 span.set_attribute("result_count", 0)
-                # Imp 9: Cold start fallback
                 return await self._get_genre_fallback_section(user_id, db, tmdb, seen_ids, country, provider_service)
 
-            # Sort entirely in Python — _score_anchor_candidate handles rating=None and NULL dates
-            now = datetime.now(timezone.utc)
-            # Neutro de las filas sin fecha: la mediana del decay de las fechadas de ESTE
-            # usuario. Un 0.5 fijo castiga el dato ausente — ver el docstring del scorer.
-            _decays = [
-                0.5 ** (max(0, (now - (ur.watched_date.replace(tzinfo=timezone.utc)
-                                       if ur.watched_date.tzinfo is None else ur.watched_date)).days) / 730)
-                for ur, _ in candidates if ur.watched_date is not None
-            ]
-            neutral_decay = float(np.median(_decays)) if _decays else 0.5
-            scored_candidates = []
-            for row in candidates:
-                user_rating, movie = row
-                anchor_score = _score_anchor_candidate(
-                    neutral_decay=neutral_decay,
-                    rating=user_rating.rating,
-                    # NO `or created_at`: `created_at` es la fecha de IMPORT, y tras
-                    # una re-subida son todas hoy — 787 filas del user 212 pasaban a
-                    # parecer vistas hoy y se comían la selección de anclas
-                    # (2026-08-11). El scorer ya trata None como neutro (730 días).
-                    watched_date=user_rating.watched_date,
-                    now=now,
-                    watch_count=getattr(user_rating, 'watch_count', 1) or 1
-                )
-                scored_candidates.append((anchor_score, user_rating, movie))
-
-            scored_candidates.sort(key=lambda x: x[0], reverse=True)
-
-            # Log the top 3 scored candidates so anchor selection is auditable from prod logs
-            top_preview = ", ".join(
-                f"{m.title} ({round(s, 3)})"
-                for s, _, m in scored_candidates[:3]
-            )
-            logger.info(f"[Because you watched] Top 3 anchor candidates: {top_preview}")
-
-            # FIX 4: Reuse precomputed anti-vector if available (avoids second Qdrant/DB round-trip)
             anti_vector = precomputed_anti_vector if precomputed_anti_vector is not None else await self._get_anti_vector(user_id, db, qdrant)
             anti_vector_np = np.array(anti_vector) if anti_vector else None
-
-            # N+1 FIX: Batch-fetch vectors for top anchor candidates in a single Qdrant call
-            # instead of one get_vector() per iteration. We cap at 10 anchors since Signal A
-            # returns on the first anchor that produces sufficient results.
-            _top_anchor_tmdb_ids = [m.tmdb_id for _, _, m in scored_candidates[:10]]
-            _anchor_vectors_map: Dict[int, list] = await qdrant.get_vectors_batch(_top_anchor_tmdb_ids)
+            anchor_vectors_map = await qdrant.get_vectors_batch([m.tmdb_id for _, _, m in scored_candidates[:10]])
+            distinctive_genres = await get_distinctive_user_genres(user_id, db)
 
             for _, user_rating, anchor_movie in scored_candidates:
-                logger.info(f"[Because you watched] Anchor: {anchor_movie.title} ({anchor_movie.year}) rating={user_rating.rating} watch_count={getattr(user_rating, 'watch_count', 1)}")
-
-                # Prefer the stored Qdrant vector — it was built from cinematic_description
-                # (Groq-enriched, no title) and is the canonical encoding for the catalogue.
-                # Regenerating on the fly creates a different vector space and produces
-                # off-theme neighbours. Only fall back to fresh encoding when the anchor
-                # has no stored vector (e.g. just-ingested film).
-                # Use the pre-fetched batch map; fall back to a live call only for anchors
-                # outside the initial top-10 window (rare — Signal A exits on first hit).
-                anchor_vector = _anchor_vectors_map.get(anchor_movie.tmdb_id) or await qdrant.get_vector(anchor_movie.tmdb_id)
-
-                if not anchor_vector and self.embedding_service:
-                    text_override = anchor_movie.cinematic_description if anchor_movie.cinematic_description else None
-                    if anchor_movie.keywords is None:
-                        keywords = await tmdb.get_movie_keywords(anchor_movie.tmdb_id) or []
-                    else:
-                        keywords = anchor_movie.keywords
-                    loop = asyncio.get_running_loop()
-                    anchor_vector = await loop.run_in_executor(
-                        None,
-                        lambda: self.embedding_service.generate_embedding({
-                            "title": anchor_movie.title,
-                            "overview": anchor_movie.overview or "",
-                            "genres": anchor_movie.genres or [],
-                            "keywords": keywords,
-                        }, text_override=text_override).tolist()
-                    )
-
+                anchor_vector = await self._get_anchor_vector(anchor_movie, anchor_vectors_map, qdrant, tmdb)
                 if not anchor_vector:
                     continue
 
-                similar_results = await qdrant.search_similar(
-                    query_vector=anchor_vector,
-                    limit=500,
-                    filters=filters,  # F8: rail constraints applied inside the search (no starvation)
-                )
-                
+                similar_results = await qdrant.search_similar(query_vector=anchor_vector, limit=500, filters=filters)
                 found_tmdb_ids = [res["movie_id"] for res in similar_results]
-                
-                existing_movies_result = await db.execute(
-                    select(Movie.tmdb_id).where(Movie.tmdb_id.in_(found_tmdb_ids))
-                )
-                existing_tmdb_ids = set(existing_movies_result.scalars().all())
-                
-                missing_ids = [mid for mid in found_tmdb_ids if mid not in existing_tmdb_ids]
-                
-                if missing_ids:
-                    ids_to_ingest = missing_ids[:5]
+                existing_tmdb_ids = set((await db.execute(select(Movie.tmdb_id).where(Movie.tmdb_id.in_(found_tmdb_ids)))).scalars().all())
+
+                for mid in [m for m in found_tmdb_ids if m not in existing_tmdb_ids][:5]:
                     if background_tasks:
-                        for mid in ids_to_ingest:
-                            background_tasks.add_task(_ingest_movie_background, mid)
+                        background_tasks.add_task(_ingest_movie_background, mid)
                     else:
-                        for mid in ids_to_ingest:
-                            try:
-                                await _ingest_movie_background(mid)
-                            except Exception as e:
-                                logger.error(f"Failed to auto-ingest movie {mid}: {e}")
-                
-                target_ids = []
-                for res in similar_results:
-                    mid = res["movie_id"]
-                    if mid not in seen_ids and mid != anchor_movie.tmdb_id:
-                        target_ids.append(mid)
-                
-                target_ids = target_ids[:100]
-                
-                if target_ids:
-                    movies_result = await db.execute(
+                        try:
+                            await _ingest_movie_background(mid)
+                        except Exception as e:
+                            logger.error(f"Failed to auto-ingest movie {mid}: {e}")
+
+                target_ids = [r["movie_id"] for r in similar_results if r["movie_id"] not in seen_ids and r["movie_id"] != anchor_movie.tmdb_id][:100]
+                if not target_ids:
+                    continue
+
+                fetched_movies = (
+                    await db.execute(
                         select(Movie)
-                        .where(Movie.tmdb_id.in_(target_ids))
-                        .where(*movie_quality_gate(include_shorts))
-                        .where(Movie.vectorbox_score >= BYW_MIN_VBS)
+                        .where(Movie.tmdb_id.in_(target_ids), *movie_quality_gate(include_shorts), Movie.vectorbox_score >= BYW_MIN_VBS)
                     )
-                    fetched_movies = movies_result.scalars().all()
-                    movie_map = {m.tmdb_id: m for m in fetched_movies}
+                ).scalars().all()
+                movie_map = {m.tmdb_id: m for m in fetched_movies}
 
-                    if provider_service:
-                        valid_internal_ids = [m.id for m in fetched_movies]
-                        providers_map = await provider_service.get_providers_batch(valid_internal_ids, country)
-                    else:
-                        providers_map = {}
-                else:
-                    movie_map = {}
-                    providers_map = {}
-
-                # Imp 5: Apply anti-vector penalty to similarity scores
                 scores_map = {res["movie_id"]: res["score"] for res in similar_results}
                 if anti_vector_np is not None:
-                    # Batch fetch candidate vectors for anti-vector comparison
-                    candidate_tmdb_ids = [tid for tid in target_ids if tid in movie_map]
-                    if candidate_tmdb_ids:
-                        candidate_vectors = await qdrant.get_vectors_batch(candidate_tmdb_ids)
-                        cos_by_id = {}
-                        for tid, vec in candidate_vectors.items():
-                            vec_np = np.array(vec)
-                            norm_product = np.linalg.norm(vec_np) * np.linalg.norm(anti_vector_np)
-                            if norm_product > 0:
-                                cos_by_id[tid] = float(np.dot(vec_np, anti_vector_np) / norm_product)
-                        # Aquí había dos cosenos a pelo, 0.80 (×0.3) y 0.65 (×0.6).
-                        # Medidos el 2026-09-01 sobre los vecinos reales de las
-                        # anclas de 6 usuarios (84-100 candidatos cada uno): el de
-                        # 0.80 **no disparó ni una vez** —máximo observado 0.794— y
-                        # el de 0.65 tocaba del 11,0% al 61,9% según el usuario. Un
-                        # coseno absoluto no significa lo mismo para dos personas en
-                        # este espacio; el decil de la propia lista sí. Ver
-                        # `utils.anti_vector.most_anti_similar`.
+                    cand_ids = [tid for tid in target_ids if tid in movie_map]
+                    if cand_ids:
+                        cand_vecs = await qdrant.get_vectors_batch(cand_ids)
+                        anti_norm = float(np.linalg.norm(anti_vector_np))
+                        cos_by_id = {
+                            tid: float(np.dot(np.array(vec), anti_vector_np) / (np.linalg.norm(np.array(vec)) * anti_norm))
+                            for tid, vec in cand_vecs.items()
+                            if anti_norm > 0 and np.linalg.norm(np.array(vec)) > 0
+                        }
                         for tid in most_anti_similar(cos_by_id):
                             scores_map[tid] = scores_map.get(tid, 0) * BYW_ANTI_VECTOR_DEMOTE_FACTOR
 
-                # Build intermediate candidate dicts for MMR
                 mmr_candidates = []
                 for res in similar_results:
-                    movie_id = res["movie_id"]
-                    if movie_id in seen_ids or movie_id == anchor_movie.tmdb_id:
+                    mid = res["movie_id"]
+                    if mid in seen_ids or mid == anchor_movie.tmdb_id or mid not in movie_map:
                         continue
-                    
-                    movie = movie_map.get(movie_id)
-                    if movie:
-                        penalized_score = scores_map.get(movie_id, res["score"])
-                        mmr_candidates.append({
-                            "movie_id": movie.id,  # internal ID for MMR vectors_map
-                            "tmdb_id": movie.tmdb_id,
-                            "score": penalized_score,
-                            "movie": movie,
-                        })
-                        # NOTE: keep this cap FIXED at 50 — it feeds MMR, and a bigger
-                        # MMR input would reshuffle the displayed top-15 vs the live feed
-                        # (greedy diversity). The F8 deep tail draws from these same 50.
-                        if len(mmr_candidates) >= 50:
-                            break
+                    movie = movie_map[mid]
+                    mmr_candidates.append({
+                        "movie_id": movie.id,
+                        "tmdb_id": movie.tmdb_id,
+                        "score": scores_map.get(mid, res["score"]),
+                        "movie": movie,
+                    })
+                    if len(mmr_candidates) >= 50:
+                        break
 
                 if not mmr_candidates:
                     continue
 
-                # Genre coherence: drop candidates that share no distinctive genre
-                # with the user's rated history. Prevents generic blockbusters from
-                # surfacing through anchor proximity alone.
-                from utils.genre_utils import get_distinctive_user_genres, GENERIC_GENRES
-                distinctive_genres = await get_distinctive_user_genres(user_id, db)
                 if distinctive_genres and len(mmr_candidates) >= 5:
-                    coherent = []
-                    for c in mmr_candidates:
-                        m_genres = set(c["movie"].genres or [])
-                        # Allow through: no genre metadata, or all genres are generic
-                        if not m_genres or not (m_genres - GENERIC_GENRES):
-                            coherent.append(c)
-                            continue
-                        # Allow through: shares at least one distinctive genre
-                        if m_genres & distinctive_genres:
-                            coherent.append(c)
-                            continue
+                    coherent = [
+                        c for c in mmr_candidates
+                        if not (mg := set(c["movie"].genres or [])) or not (mg - GENERIC_GENRES) or (mg & distinctive_genres)
+                    ]
                     if len(coherent) >= 5:
-                        logger.info(
-                            f"[BYW] Genre coherence: {len(mmr_candidates)} → "
-                            f"{len(coherent)} candidates, "
-                            f"distinctive={sorted(distinctive_genres)}"
-                        )
                         mmr_candidates = coherent
 
-                # Imp 6: Apply MMR reranking
-                try:
-                    mmr_tmdb_ids = [c["tmdb_id"] for c in mmr_candidates]
-                    mmr_vectors_raw = await qdrant.get_vectors_batch(mmr_tmdb_ids)
-                    # Map tmdb_id → internal_id for vectors_map
-                    tmdb_to_internal = {c["tmdb_id"]: c["movie_id"] for c in mmr_candidates}
-                    vectors_map_mmr = {
-                        tmdb_to_internal[tid]: np.array(v)
-                        for tid, v in mmr_vectors_raw.items()
-                        if tid in tmdb_to_internal
-                    }
-                    
-                    loop = asyncio.get_running_loop()
-                    # lambda=0.8 (relevance-dominant): "Because you watched X" is a
-                    # SIMILARITY row — its whole point is that items resemble the
-                    # anchor. The MMR diversity term is kept only to break up
-                    # near-duplicates (saga/sequel flooding), which it still does
-                    # at 0.2 weight. At lambda=0.5 it was demoting genuinely on-
-                    # theme neighbours for being "too similar" and pulling weaker,
-                    # off-theme films up to fill the row (e.g. Howl's anchor: 0.85
-                    # surfaces NeverEnding Story / Bridge to Terabithia / Tinker
-                    # Bell over Dreams / Donkey Skin / Green Knight at 0.5).
-                    mmr_func = functools.partial(
-                        self.clustering.mmr_rerank,
-                        mmr_candidates, vectors_map_mmr, 15, lambda_param=0.8
-                    )
-                    mmr_results = await loop.run_in_executor(None, mmr_func)
-                except Exception as e:
-                    logger.error(f"MMR failed in Signal A, falling back to top-15: {e}")
-                    mmr_results = mmr_candidates[:15]
-
-                # F8 deep pool (filtered feed only): append the remaining candidates in
-                # score order below the untouched MMR top-15 — output-filter fodder only.
-                if pool_limit and len(mmr_results) < pool_limit:
-                    picked_ids = {c["movie_id"] for c in mmr_results}
-                    tail = sorted(
-                        (c for c in mmr_candidates if c["movie_id"] not in picked_ids),
-                        key=lambda c: c["score"], reverse=True,
-                    )
-                    mmr_results = list(mmr_results) + tail[: pool_limit - len(mmr_results)]
-
-                items = []
-                for cand in mmr_results:
-                    movie = cand["movie"]
-                    p_data = providers_map.get(movie.id, [])
-                    s_providers = [p["provider_name"] for p in p_data]
-
-                    item = await self.create_feed_item(
-                        movie, None, country, tmdb,
-                        provider_service=provider_service,
-                        streaming_providers=s_providers,
-                        contributors=[{
-                            "type": "anchor",
-                            "seed_title": anchor_movie.title,
-                            "seed_year": anchor_movie.year,
-                            "seed_rating": float(user_rating.rating or 0),
-                            "similarity": round(cand["score"], 3)
-                        }]
-                    )
-                    items.append(item)
-                    seen_ids.add(movie.tmdb_id)
-
+                mmr_results = await self._rerank_with_mmr(mmr_candidates, 15, 0.8, pool_limit=pool_limit)
+                score_by_id = {c["movie_id"]: c["score"] for c in mmr_results}
+                items = await hydrate_feed_items(
+                    self,
+                    [c["movie"] for c in mmr_results],
+                    country,
+                    tmdb,
+                    provider_service=provider_service,
+                    contributors_fn=lambda m: [{
+                        "type": "anchor",
+                        "seed_title": anchor_movie.title,
+                        "seed_year": anchor_movie.year,
+                        "seed_rating": float(user_rating.rating or 0),
+                        "similarity": round(score_by_id[m.id], 3),
+                    }],
+                    seen_ids=seen_ids,
+                )
                 if items:
                     span.set_attribute("result_count", len(items))
                     span.set_attribute("anchor_movie", anchor_movie.title)
-                    return FeedSection(
-                        id="because_you_watched",
-                        title=f"Because you watched {anchor_movie.title}",
-                        items=items
-                    )
-                    
+                    return FeedSection(id="because_you_watched", title=f"Because you watched {anchor_movie.title}", items=items)
+
             span.set_attribute("result_count", 0)
-            # Imp 9: Cold start fallback instead of empty section
             return await self._get_genre_fallback_section(user_id, db, tmdb, seen_ids, country, provider_service)
 
     async def get_niche_picks_section(
@@ -1200,30 +1087,11 @@ class RecommendationEngine:
             mmr_candidates.sort(key=lambda x: x["score"], reverse=True)
             mmr_candidates = mmr_candidates[:50] # Limit for MMR pool
 
-            # Step 5: Apply MMR Diversity — reuse candidate_vectors_map from Step 4 (FIX 7)
-            try:
-                vectors_map_mmr = {
-                    c["movie_id"]: np.array(candidate_vectors_map[c["tmdb_id"]])
-                    for c in mmr_candidates if c["tmdb_id"] in candidate_vectors_map
-                }
-                
-                loop = asyncio.get_running_loop()
-                mmr_func = functools.partial(
-                    self.clustering.mmr_rerank,
-                    mmr_candidates, vectors_map_mmr, 10, lambda_param=0.8 # Less diversity, focus on the top candidates
-                )
-                mmr_results = await loop.run_in_executor(None, mmr_func)
-            except Exception as e:
-                logger.error(f"MMR failed in Hidden Gems: {e}")
-                mmr_results = mmr_candidates[:10]
-
-            # F8 deep pool (filtered feed only): append remaining candidates in score
-            # order below the untouched MMR top-10 — output-filter fodder only.
-            if pool_limit and len(mmr_results) < pool_limit:
-                picked_ids = {c["movie_id"] for c in mmr_results}
-                mmr_results = list(mmr_results) + [
-                    c for c in mmr_candidates if c["movie_id"] not in picked_ids
-                ][: pool_limit - len(mmr_results)]
+            mmr_results = await self._rerank_with_mmr(
+                mmr_candidates, 10, 0.8,
+                vectors_by_tmdb=candidate_vectors_map,
+                pool_limit=pool_limit,
+            )
 
             items = await hydrate_feed_items(
                 self,
@@ -1286,45 +1154,14 @@ class RecommendationEngine:
                 if available_providers:
                     vb = movie.vectorbox_score
                     va = movie.vote_average
-                    # Skip movies with no real score data — no inflated defaults
                     if not vb and not va:
                         continue
-                    # Esta fila ordena por CALIDAD, que es lo único que mide: lo
-                    # mejor valorado de tu watchlist que está en tus plataformas.
-                    # El número vivía en `match_score` — un campo de similitud — y
-                    # esto era el ÚNICO sitio del backend que lo leía. Ahora es una
-                    # variable local con su nombre, y el campo va a None como en el
-                    # resto de filas que no comparan con nada.
-                    # Sin Q, al final: el Q es la única calidad que hay. Hasta el
-                    # 2026-11-21 la sustituía una fórmula sobre `vote_average`, la
-                    # media de TMDB que el VBS rechaza por debajo de 10 votos, y una
-                    # película con un solo voto de 10 salía con 85, por encima del
-                    # 77% de la watchlist con Q del único usuario que la tenía.
                     calidad = min(99, vb) if vb and vb > 0 else 0.0
-
                     orden.append(calidad)
-                    items.append(FeedItem(
-                        id=movie.tmdb_id,
-                        title=movie.title,
-                        poster_url=movie.poster_path,
-                        match_score=None,
-                        streaming_providers=list(set(available_providers)),
-                        year=movie.year,
-                        runtime=movie.runtime,
-                        letterboxd_uri=movie.letterboxd_uri,
-                        rating=va,
-                        vectorbox_score=vb,
-                        imdb_rating=movie.imdb_rating,
-                        metacritic_rating=movie.metacritic_rating,
-                        backdrop_url=movie.backdrop_path,
-
-                        title_es=movie.title_es,
-                        overview_es=movie.overview_es,
-                        overview=movie.overview,
-                        contributors=[{
-                            "type": "watchlist",
-                            "label": "In your watchlist",
-                        }],
+                    items.append(await self.create_feed_item(
+                        movie, None, country, tmdb,
+                        streaming_providers=available_providers,
+                        contributors=[{"type": "watchlist", "label": "In your watchlist"}],
                     ))
                     seen_ids.add(movie.tmdb_id)
 

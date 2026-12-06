@@ -15,7 +15,12 @@ from models.schemas import (
     FeedItem,
     FilteredSearchRequest
 )
-from services.clustering_service import ClusteringService
+from services.explain_service import (
+    build_vector_space,
+    build_why_explanation,
+    space_queries as _space_queries,
+    why_library_query as _why_library_query,
+)
 from services.mood_axes import QUADRANTS
 from services.tmdb_client import TMDBClient
 from services.qdrant_service import QdrantService
@@ -101,27 +106,6 @@ async def filtered_feed(
         raise HTTPException(status_code=500, detail="Failed to generate filtered feed")
 
 
-def _why_library_query(user_id: int, tmdb_id: int):
-    """The rated films "why this film" explains from, capped at 300 for the vector fetch.
-
-    Best-rated first, then most recently watched: anchors and the auteur count read
-    the 4★+ films, so those are the ones the cap must keep. It ordered by
-    `created_at` (the import timestamp) until 2026-11-21, and for the one user over
-    the cap (1.737 rated) the 300 it kept held 26 of their 275 films rated 4.5★+.
-    """
-    return (
-        select(UserRating, Movie)
-        .join(Movie, Movie.id == UserRating.movie_id)
-        .where(
-            UserRating.user_id == user_id,
-            UserRating.rating.isnot(None),
-            Movie.tmdb_id != tmdb_id,
-        )
-        .order_by(desc(UserRating.rating), desc(UserRating.watched_date).nullslast(), UserRating.id)
-        .limit(300)
-    )
-
-
 @router.get("/why/{tmdb_id}")
 @limiter.limit("30/minute")
 async def why_this_film(
@@ -131,220 +115,8 @@ async def why_this_film(
     db: AsyncSession = Depends(get_db),
     qdrant: QdrantService = Depends(get_qdrant_service),
 ):
-    """Recommendation-legibility breakdown for one film vs the current user.
-
-    Feeds the ACID UI's why-this surfaces (rail D1 / dossier D2 / /why page D3):
-      - trident:   {vibe, auteur, gems} presentation-layer split (sums to 1).
-                   Heuristic over real signals — vibe = nearest-anchor cosine,
-                   auteur = director overlap with the user's 4★+ films,
-                   gems = quality x low-popularity. NOT the engine's internal
-                   RRF weights (those aren't persisted per film).
-      - anchors:   the user's rated films most similar to this one (weights
-                   normalized over the top 3).
-      - neighbors: nearest films in the user's rated library by cosine distance.
-      - cluster:   the user's taste cluster whose medoid is nearest this film.
-      - rank/rank_pool: null — no persisted per-day ranked pool yet (UI hides).
-    """
-    import numpy as np
-
-    user_id = current_user.user_id
-
-    movie = (
-        await db.execute(select(Movie).where(Movie.tmdb_id == tmdb_id))
-    ).scalar_one_or_none()
-    if not movie:
-        raise HTTPException(status_code=404, detail="Movie not in catalogue")
-
-    # Stored catalogue vector only — regenerating on the fly creates an
-    # asymmetric vector space (see CLAUDE.md embedding hygiene).
-    target_vec = await qdrant.get_vector(tmdb_id)
-
-    rated_rows = (await db.execute(_why_library_query(user_id, tmdb_id))).all()
-
-    neighbors: list[dict] = []
-    anchors: list[dict] = []
-    max_sim = 0.0
-
-    if target_vec is not None and rated_rows:
-        rated_tmdb_ids = [m.tmdb_id for _, m in rated_rows]
-        vec_map = await qdrant.get_vectors_batch(rated_tmdb_ids)
-
-        scored = []  # (sim, rating_row, movie_row)
-        t = np.asarray(target_vec, dtype=np.float32)
-        t_norm = np.linalg.norm(t) or 1.0
-        for rating_row, movie_row in rated_rows:
-            v = vec_map.get(movie_row.tmdb_id)
-            if v is None:
-                continue
-            v = np.asarray(v, dtype=np.float32)
-            sim = float(np.dot(t, v) / (t_norm * (np.linalg.norm(v) or 1.0)))
-            scored.append((sim, rating_row, movie_row))
-        scored.sort(key=lambda s: s[0], reverse=True)
-
-        if scored:
-            max_sim = max(0.0, scored[0][0])
-
-        neighbors = [
-            {
-                "tmdb_id": m.tmdb_id,
-                "title": m.title,
-                "year": m.year,
-                "dist": round(max(0.0, 1.0 - sim), 2),
-                "poster_url": m.poster_path,
-            }
-            for sim, _, m in scored[:5]
-        ]
-
-        anchor_pool = [(sim, r, m) for sim, r, m in scored if (r.rating or 0) >= 3.5][:3]
-        weight_total = sum(max(s, 0.0) for s, _, _ in anchor_pool) or 1.0
-        anchors = [
-            {
-                "tmdb_id": m.tmdb_id,
-                "title": m.title,
-                "year": m.year,
-                "rating": r.rating,
-                "weight": round(max(sim, 0.0) / weight_total, 2),
-                "reason": (
-                    f"rewatched {r.watch_count}x" if (r.watch_count or 0) > 1
-                    else f"rated {r.rating:g}★"
-                    + (f" · {r.watched_date.strftime('%b %Y').lower()}" if r.watched_date else "")
-                ),
-                "poster_url": m.poster_path,
-            }
-            for sim, r, m in anchor_pool
-        ]
-
-    # Cluster: nearest medoid among the user's taste clusters.
-    cluster_out = None
-    clusters = (
-        await db.execute(select(UserCluster).where(UserCluster.user_id == user_id))
-    ).scalars().all()
-    if target_vec is not None and clusters:
-        medoid_ids = [c.medoid_movie_id for c in clusters if c.medoid_movie_id]
-        if medoid_ids:
-            medoid_movies = (
-                await db.execute(select(Movie).where(Movie.id.in_(medoid_ids)))
-            ).scalars().all()
-            medoid_tmdb = {m.id: m.tmdb_id for m in medoid_movies}
-            medoid_vecs = await qdrant.get_vectors_batch(list(medoid_tmdb.values()))
-            t = np.asarray(target_vec, dtype=np.float32)
-            t_norm = np.linalg.norm(t) or 1.0
-            best = None
-            for c in clusters:
-                mv = medoid_vecs.get(medoid_tmdb.get(c.medoid_movie_id))
-                if mv is None:
-                    continue
-                v = np.asarray(mv, dtype=np.float32)
-                sim = float(np.dot(t, v) / (t_norm * (np.linalg.norm(v) or 1.0)))
-                if best is None or sim > best[0]:
-                    best = (sim, c)
-            if best:
-                c = best[1]
-                cluster_out = {
-                    "id": c.cluster_id,
-                    "name": c.cluster_label,
-                    "movie_count": c.movie_count,
-                    "avg_rating": c.avg_rating,
-                }
-
-    # Auteur signal: does this film's director appear in the user's 4★+ films?
-    auteur_out = None
-    auteur_matches = 0
-    director = (movie.directors or [None])[0]
-    if director and rated_rows:
-        auteur_matches = sum(
-            1
-            for r, m in rated_rows
-            if (r.rating or 0) >= 4.0 and director in (m.directors or [])
-        )
-        if auteur_matches:
-            auteur_out = {
-                "name": director,
-                "films_rated": auteur_matches,
-                "note": f"{auteur_matches} film{'s' if auteur_matches != 1 else ''} of theirs rated 4★+",
-            }
-
-    # Gem signal: high quality x low visibility. The thresholds are IMDb counts; a
-    # film without one is measured by TMDB's, scaled as routers/users.py scales it.
-    # Until 2026-11-21 the TMDB count was read as an IMDb one (~40x too obscure),
-    # and a film with no Q got an invented 50 in the gems leg.
-    fame = movie.imdb_vote_count or (movie.vote_count or 0) * (GEM_IMDB_VOTES // GEM_TMDB_VOTES)
-    quality = (movie.vectorbox_score or 0) / 100.0
-    obscurity = 1.0 if fame < 5000 else 0.6 if fame < 20000 else 0.3 if fame < 100000 else 0.1
-    gem_out = (
-        {"vote_count": movie.imdb_vote_count or movie.vote_count or 0,
-         "note": f"under-watched · Q{round((movie.vectorbox_score or 0)):d}"}
-        if obscurity >= 0.6 and quality >= 0.7
-        else None
-    )
-
-    # Trident: normalize the three raw signals into a presentation split.
-    vibe_raw = max(max_sim, 0.05)
-    auteur_raw = min(1.0, 0.45 * auteur_matches)
-    gems_raw = quality * obscurity
-    total = vibe_raw + auteur_raw + gems_raw
-    trident = {
-        "vibe": round(vibe_raw / total, 2),
-        "auteur": round(auteur_raw / total, 2),
-        "gems": round(gems_raw / total, 2),
-    }
-
-    # Rank within the live picked_for_you pool (TTL-bounded; None on cache miss).
-    from services.feed_service import get_cached_rank
-    rank_info = await get_cached_rank(user_id, tmdb_id)
-
-    return {
-        "tmdb_id": movie.tmdb_id,
-        "title": movie.title,
-        "year": movie.year,
-        "runtime": movie.runtime,
-        "director": director,
-        "q": movie.vectorbox_score,
-        "poster_url": movie.poster_path,
-        "trident": trident,
-        "anchors": anchors,
-        "neighbors": neighbors,
-        "cluster": cluster_out,
-        "auteur": auteur_out,
-        "gem": gem_out,
-        "rank": rank_info[0] if rank_info else None,
-        "rank_pool": rank_info[1] if rank_info else None,
-    }
-
-
-def _space_queries(user_id: int):
-    """The two capped reads behind the taste map: rated films (the map) and watchlist
-    (context), capped separately so a fresh watchlist cannot crowd out the library.
-
-    Recency is `watched_date` for the library and `watchlist_rank` (1 = added last)
-    for the watchlist. Both caps ordered by `created_at` until 2026-11-21, which is
-    the import timestamp: one user's 1.737 rated rows shared 83 distinct seconds, so
-    "the latest 450" was whatever order the ZIP was written in.
-    """
-    rated_q = (
-        select(UserRating, Movie)
-        .join(Movie, Movie.id == UserRating.movie_id)
-        .where(
-            UserRating.user_id == user_id,
-            UserRating.rating.isnot(None),
-            UserRating.is_rejected.is_(False),
-        )
-        .order_by(desc(UserRating.watched_date).nullslast(), desc(UserRating.rating), UserRating.id)
-        .limit(450)
-    )
-    watch_q = (
-        select(UserRating, Movie)
-        .join(Movie, Movie.id == UserRating.movie_id)
-        .where(
-            UserRating.user_id == user_id,
-            UserRating.rating.is_(None),
-            UserRating.is_watchlist.is_(True),
-            UserRating.is_rejected.is_(False),
-        )
-        .order_by(UserRating.watchlist_rank.asc().nulls_last(), UserRating.id)
-        .limit(150)
-    )
-    return rated_q, watch_q
+    """Recommendation-legibility breakdown for one film vs the current user."""
+    return await build_why_explanation(current_user.user_id, tmdb_id, db, qdrant)
 
 
 @router.get("/space")
@@ -355,110 +127,8 @@ async def vector_space(
     db: AsyncSession = Depends(get_db),
     qdrant: QdrantService = Depends(get_qdrant_service),
 ):
-    """2-D projection of the user's taste map for the ACID /space canvas.
-
-    - points: rated films (seen=true) + watchlist films (seen=false), each with
-      normalized [0,1] coords, cluster_id (nearest user-cluster medoid), Q and
-      `dc` = cosine distance to the user's taste centroid in the full 768-d
-      space (drives the "nearest to your centroid" drawer).
-    - centroid: the YOU marker, projected through the same PCA basis.
-    - PCA via numpy SVD: deterministic (sign-fixed), no extra deps.
-      ponytail: linear PCA is the floor; swap to UMAP only if real users say
-      the layout reads poorly.
-    """
-    import numpy as np
-
-    user_id = current_user.user_id
-
-    rated_q, watch_q = _space_queries(user_id)
-    rows = list((await db.execute(rated_q)).all()) + list((await db.execute(watch_q)).all())
-    if len(rows) < 3:
-        return {"points": [], "centroid": None, "clusters": [], "total": 0}
-
-    vec_map = await qdrant.get_vectors_batch([m.tmdb_id for _, m in rows])
-    placed = [(r, m, vec_map[m.tmdb_id]) for r, m in rows if m.tmdb_id in vec_map]
-    if len(placed) < 3:
-        return {"points": [], "centroid": None, "clusters": [], "total": 0}
-
-    clusters = (
-        await db.execute(select(UserCluster).where(UserCluster.user_id == user_id))
-    ).scalars().all()
-    medoid_ids = [c.medoid_movie_id for c in clusters if c.medoid_movie_id]
-    medoid_tmdb: Dict[int, int] = {}
-    if medoid_ids:
-        medoid_movies = (
-            await db.execute(select(Movie).where(Movie.id.in_(medoid_ids)))
-        ).scalars().all()
-        medoid_tmdb = {m.id: m.tmdb_id for m in medoid_movies}
-    medoid_vecs = await qdrant.get_vectors_batch(list(medoid_tmdb.values())) if medoid_tmdb else {}
-
-    def _project():
-        X = np.asarray([v for _, _, v in placed], dtype=np.float32)
-        # Rated-only centroid = the taste center (watchlist shouldn't drag YOU).
-        rated_mask = np.asarray([(r.rating is not None) for r, _, _ in placed])
-        center_of = X[rated_mask] if rated_mask.any() else X
-        centroid_vec = center_of.mean(axis=0)
-
-        mean = X.mean(axis=0)
-        Xc = X - mean
-        # SVD → top-2 principal axes; fix sign so layout is stable across reloads.
-        _, _, Vt = np.linalg.svd(Xc, full_matrices=False)
-        basis = Vt[:2]
-        for i in range(2):
-            if basis[i][np.argmax(np.abs(basis[i]))] < 0:
-                basis[i] = -basis[i]
-        coords = Xc @ basis.T                      # (n, 2)
-        c_xy = (centroid_vec - mean) @ basis.T     # (2,)
-
-        # Normalize everything into [0,1] with a small margin.
-        all_xy = np.vstack([coords, c_xy])
-        lo, hi = all_xy.min(axis=0), all_xy.max(axis=0)
-        span = np.where((hi - lo) > 1e-6, hi - lo, 1.0)
-        norm = lambda p: ((p - lo) / span * 0.9 + 0.05)  # noqa: E731
-        coords_n = norm(coords)
-        c_n = norm(c_xy)
-
-        # Cosine distance to centroid in full 768-d.
-        cn = centroid_vec / (np.linalg.norm(centroid_vec) or 1.0)
-        Xn = X / np.maximum(np.linalg.norm(X, axis=1, keepdims=True), 1e-9)
-        dc = 1.0 - Xn @ cn
-
-        # Cluster per point via nearest medoid (cosine).
-        cluster_ids = [None] * len(placed)
-        if medoid_vecs:
-            order = [c for c in clusters if medoid_tmdb.get(c.medoid_movie_id) in medoid_vecs]
-            M = np.asarray([medoid_vecs[medoid_tmdb[c.medoid_movie_id]] for c in order], dtype=np.float32)
-            Mn = M / np.maximum(np.linalg.norm(M, axis=1, keepdims=True), 1e-9)
-            sims = Xn @ Mn.T                      # (n, k)
-            nearest = sims.argmax(axis=1)
-            cluster_ids = [order[j].cluster_id for j in nearest]
-
-        return coords_n, c_n, dc, cluster_ids
-
-    loop = asyncio.get_running_loop()
-    coords_n, c_n, dc, cluster_ids = await loop.run_in_executor(None, _project)
-
-    points = [
-        {
-            "tmdb_id": m.tmdb_id,
-            "title": m.title,
-            "year": m.year,
-            "poster_url": m.poster_path,
-            "x": round(float(coords_n[i][0]), 4),
-            "y": round(float(coords_n[i][1]), 4),
-            "cluster_id": cluster_ids[i],
-            "seen": r.rating is not None,
-            "q": m.vectorbox_score,
-            "dc": round(float(dc[i]), 3),
-        }
-        for i, (r, m, _) in enumerate(placed)
-    ]
-    return {
-        "points": points,
-        "centroid": {"x": round(float(c_n[0]), 4), "y": round(float(c_n[1]), 4)},
-        "clusters": [{"id": c.cluster_id, "name": c.cluster_label} for c in clusters],
-        "total": len(points),
-    }
+    """2-D projection of the user's taste map for the /space canvas."""
+    return await build_vector_space(current_user.user_id, db, qdrant)
 
 
 @router.get("/feed", response_model=FeedResponse)
