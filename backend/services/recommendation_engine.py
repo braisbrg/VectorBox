@@ -1490,42 +1490,33 @@ class RecommendationEngine:
             vistas.add(movie.tmdb_id)
             unicas.append((movie, service, effective_at))
 
-        URGENTE_DIAS = 7
-        limite = ahora.date() + timedelta(days=URGENTE_DIAS)
-        urgentes = [c for c in unicas if c[2].date() <= limite]
-        resto = sorted((c for c in unicas if c[2].date() > limite),
+        # Keep at least one entry per service before dropping to score-ordered tail.
+        urgentes = [c for c in unicas if c[2].date() <= ahora.date() + timedelta(days=7)]
+        resto = sorted((c for c in unicas if c[2].date() > ahora.date() + timedelta(days=7)),
                        key=lambda c: c[0].vectorbox_score or 0, reverse=True)
         candidatas = (urgentes + resto)[:12]
-
         if not candidatas:
             return None
 
-        providers_map = {}
-        if provider_service:
-            providers_map = await provider_service.get_providers_batch(
-                [m.id for m, _, _ in candidatas], country
-            )
+        meta_by_id = {m.id: (service, effective_at) for m, service, effective_at in candidatas}
 
-        items = []
-        for movie, service, effective_at in candidatas:
+        def _leaving_contrib(movie):
+            service, effective_at = meta_by_id[movie.id]
             dias = (effective_at.date() - ahora.date()).days
             cuando = "Leaves today" if dias <= 0 else ("Leaves tomorrow" if dias == 1 else f"{dias} days left")
-            items.append(await self.create_feed_item(
-                movie, None, country, tmdb,
-                contributors=[{
-                    "type": "leaving_soon",
-                    "label": f"Leaving {nombre_servicio(service)}",
-                    # La chapa de la carátula lleva SERVICIO y días juntos: sin el
-                    # servicio la fila no dice de dónde se va (que es lo único que la
-                    # hace accionable) y sin los días no se distingue lo de mañana de
-                    # lo de dentro de tres semanas, porque la fila mezcla ambos.
-                    "release_badge": f"{nombre_servicio(service).upper()} · "
-                                     + ("TODAY" if dias <= 0 else f"{dias}D"),
-                    "release_note": f"{cuando} · {effective_at.strftime('%d %b')}",
-                }],
-                streaming_providers=[p["provider_name"] for p in providers_map.get(movie.id, [])],
-            ))
+            svc_label = nombre_servicio(service)
+            return [{
+                "type": "leaving_soon",
+                "label": f"Leaving {svc_label}",
+                "release_badge": f"{svc_label.upper()} · " + ("TODAY" if dias <= 0 else f"{dias}D"),
+                "release_note": f"{cuando} · {effective_at.strftime('%d %b')}",
+            }]
 
+        items = await hydrate_feed_items(
+            self, [m for m, _, _ in candidatas], country, tmdb,
+            provider_service=provider_service,
+            contributors_fn=_leaving_contrib,
+        )
         return FeedSection(id="leaving_soon", title="Leaving Your Services", items=items)
 
     async def get_upcoming_section(
@@ -1620,25 +1611,11 @@ class RecommendationEngine:
                         return float(np.dot(v, cn) / (np.linalg.norm(v) or 1.0))
 
                     tail = sorted(tail, key=affinity, reverse=True)
-        candidates = (headlines + tail)[:20]
+        candidates = [m for m in (headlines + tail)[:20] if m.tmdb_id not in seen_ids]
 
-        if provider_service and candidates:
-            movie_ids = [m.id for m in candidates]
-            providers_map = await provider_service.get_providers_batch(movie_ids, country)
-        else:
-            providers_map = {}
-
-        items = []
-        for movie in candidates:
-            if movie.tmdb_id in seen_ids:
-                continue
-
-            es_date = movie.release_date_es
-            us_date = movie.release_date_us
-
-            release_badge = None
+        def _upcoming_contrib(movie):
+            es_date, us_date = movie.release_date_es, movie.release_date_us
             release_note = None
-
             if es_date and es_date > today:
                 release_badge = f"ES · {es_date.strftime('%d %b').upper()}"
                 if us_date and us_date <= today:
@@ -1650,24 +1627,19 @@ class RecommendationEngine:
                 release_note = "Available in original · Not confirmed for ES"
             else:
                 release_badge = "COMING SOON"
+            return [{
+                "type": "upcoming",
+                "label": "Coming soon",
+                "release_badge": release_badge,
+                "release_note": release_note,
+            }]
 
-            p_data = providers_map.get(movie.id, [])
-            flat_providers = [p["provider_name"] for p in p_data]
-
-            item = await self.create_feed_item(
-                movie, None, country, tmdb,
-                contributors=[{
-                    "type": "upcoming",
-                    "label": "Coming soon",
-                    "release_badge": release_badge,
-                    "release_note": release_note,
-                }],
-                streaming_providers=flat_providers,
-            )
-            seen_ids.add(movie.tmdb_id)
-            items.append(item)
-
+        items = await hydrate_feed_items(
+            self, candidates, country, tmdb,
+            provider_service=provider_service,
+            contributors_fn=_upcoming_contrib,
+            seen_ids=seen_ids,
+        )
         if not items:
             return FeedSection(id="upcoming", title="Coming Soon", items=[])
-
         return FeedSection(id="upcoming", title="On Your Radar", items=items)
