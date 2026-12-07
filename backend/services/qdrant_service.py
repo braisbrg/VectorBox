@@ -26,6 +26,11 @@ class QdrantService:
     COLLECTION_NAME = "movies"
     VECTOR_SIZE = 768  # google/embeddinggemma-300m embedding size
 
+    # Single source of truth for `popularity_vibe` filter thresholds.
+    BLOCKBUSTER_MIN_VOTES = 3000
+    HIDDEN_GEM_MAX_VOTES = 2500
+    HIDDEN_GEM_MIN_RATING = 6.5
+
     # Campos de payload que devuelve la búsqueda. Extraído a constante porque el
     # camino híbrido lo necesita también, y dos listas que deben coincidir acaban
     # no coincidiendo: excluir `overview` aquí ya provocó una vez 20 llamadas a
@@ -127,6 +132,14 @@ class QdrantService:
             # contra 12.3 ms sin filtrar sobre 20.433 puntos.
             ("mood_gravedad", PayloadSchemaType.FLOAT),
             ("mood_humanidad", PayloadSchemaType.FLOAT),
+            # Measured 2026-12-07 on ~21k points: full payload scans cost 27.5-72.2ms p50.
+            ("genres", PayloadSchemaType.KEYWORD),
+            ("runtime", PayloadSchemaType.INTEGER),
+            ("vote_average", PayloadSchemaType.FLOAT),
+            ("imdb_rating", PayloadSchemaType.FLOAT),
+            ("metacritic_rating", PayloadSchemaType.INTEGER),
+            ("original_language", PayloadSchemaType.KEYWORD),
+            ("keywords", PayloadSchemaType.KEYWORD),
         ]
         for field_name, field_schema in indexes:
             try:
@@ -394,26 +407,26 @@ class QdrantService:
                 # 5. POPULARITY VIBE FILTER
                 if "popularity_vibe" in filters:
                     vibe = filters["popularity_vibe"]
-                    
+
                     if vibe == "hidden_gem":
                         must_conditions.append(
                             FieldCondition(
                                 key="vote_count",
-                                range={"lt": 5000}
+                                range={"lt": self.HIDDEN_GEM_MAX_VOTES}
                             )
                         )
                         must_conditions.append(
                             FieldCondition(
                                 key="vote_average",
-                                range={"gte": 7.0}
+                                range={"gte": self.HIDDEN_GEM_MIN_RATING}
                             )
                         )
-                    
+
                     elif vibe == "blockbuster":
                         must_conditions.append(
                             FieldCondition(
                                 key="vote_count",
-                                range={"gte": 10000}
+                                range={"gte": self.BLOCKBUSTER_MIN_VOTES}
                             )
                         )
 

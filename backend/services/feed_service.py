@@ -1,8 +1,9 @@
 import asyncio
+from dataclasses import dataclass, field
 import hashlib
 import json
 import logging
-from typing import Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,16 +11,34 @@ from config import AsyncSessionLocal, FEED_CACHE_VERSION
 from models.database import Movie, MovieAvailability, User
 from models.schemas import FeedResponse, FeedSection
 from services.cache_service import get_shared_redis
+from services.clustering_service import ClusteringService
 from services.embedding_service import EmbeddingService
 from services.provider_service import ProviderService
 from services.qdrant_service import QdrantService
 from services.recommendation_engine import RecommendationEngine
 from services.recommendation_service import RecommendationService
 from services.tmdb_client import TMDBClient
-from services.user_library import get_excluded_tmdb_ids, get_watchlist_tmdb_ids
+from services.user_library import (
+    get_excluded_id_sets,
+    get_excluded_tmdb_ids,
+    get_watchlist_tmdb_ids,
+)
 from utils.decorators import safe_execution
 
 logger = logging.getLogger(__name__)
+_DEFAULT_GET_EXCLUDED_TMDB_IDS = get_excluded_tmdb_ids
+
+
+@dataclass
+class FeedUserContext:
+    """Lazily populated per-request user context shared across feed sections."""
+
+    include_shorts: bool = False
+    excluded_tmdb_ids: Set[int] = field(default_factory=set)
+    excluded_movie_ids: Set[int] = field(default_factory=set)
+    anti_vector: Optional[list] = None
+    user_center_vector: Any = None
+    genre_preferences: Optional[List[Tuple[str, float]]] = None
 
 SECTION_CACHE_TTLS: dict[str, int] = {
     "popular_letterboxd": 86400,
@@ -272,11 +291,12 @@ class FeedService:
     async def get_niche_picks_section(
         self, user_id: int, db: AsyncSession, tmdb: TMDBClient, seen_ids: Set[int],
         country: str, provider_service: ProviderService = None, filters: Dict = None,
-        include_shorts: bool = False,
+        include_shorts: bool = False, excluded_movie_ids: Optional[Set[int]] = None,
     ) -> FeedSection:
         return await self.engine.get_niche_picks_section(
             user_id, db, tmdb, seen_ids, country, provider_service,
             filters=filters, include_shorts=include_shorts,
+            excluded_movie_ids=excluded_movie_ids,
         )
 
     @safe_execution(fallback_return=FeedSection(id="hidden_gems", title="Hidden Gems", items=[]))
@@ -284,10 +304,12 @@ class FeedService:
         self, user_id: int, db: AsyncSession, tmdb: TMDBClient, seen_ids: Set[int],
         country: str, provider_service: ProviderService = None, filters: Dict = None,
         pool_limit: int = None, include_shorts: bool = False,
+        excluded_movie_ids: Optional[Set[int]] = None, user_center_vector=None,
     ) -> FeedSection:
         return await self.engine.get_hidden_gems_section(
             user_id, db, tmdb, seen_ids, country, provider_service,
             filters=filters, pool_limit=pool_limit, include_shorts=include_shorts,
+            excluded_movie_ids=excluded_movie_ids, user_center_vector=user_center_vector,
         )
 
     @safe_execution(fallback_return=FeedSection(id="available_now", title="Available on Your Services", items=[]))
@@ -303,22 +325,25 @@ class FeedService:
     async def get_wildcard_section(
         self, user_id: int, db: AsyncSession, tmdb: TMDBClient, seen_ids: Set[int],
         country: str, provider_service: ProviderService = None, filters: Dict = None,
-        include_shorts: bool = False,
+        include_shorts: bool = False, excluded_movie_ids: Optional[Set[int]] = None,
+        genre_preferences=None,
     ) -> Optional[FeedSection]:
         return await self.engine.get_wildcard_section(
             user_id, db, tmdb, seen_ids, country, provider_service,
             filters=filters, include_shorts=include_shorts,
+            excluded_movie_ids=excluded_movie_ids, genre_preferences=genre_preferences,
         )
 
     @safe_execution(fallback_return=None)
     async def get_random_recommendations_section(
         self, user_id: int, db: AsyncSession, tmdb: TMDBClient, seen_ids: Set[int],
         country: str, provider_service: ProviderService = None, filters: Dict = None,
-        include_shorts: bool = False,
+        include_shorts: bool = False, excluded_movie_ids: Optional[Set[int]] = None,
     ) -> Optional[FeedSection]:
         return await self.engine.get_random_recommendations_section(
             user_id, db, tmdb, seen_ids, country, provider_service,
             filters=filters, include_shorts=include_shorts,
+            excluded_movie_ids=excluded_movie_ids,
         )
 
     async def get_popular_on_letterboxd_section(
@@ -334,6 +359,7 @@ class FeedService:
         provider_service: ProviderService = None, qdrant: QdrantService = None,
         background_tasks=None, redis_client=None, filters: Dict = None,
         pool_limit: int = None, include_shorts: bool = False,
+        excluded_movie_ids: Optional[Set[int]] = None, precomputed_anti_vector=None,
     ) -> Optional[FeedSection]:
         tmdb = provider_service.tmdb if provider_service else None
         recommender = RecommendationService(db, tmdb=tmdb, qdrant=qdrant, redis_client=redis_client)
@@ -341,6 +367,8 @@ class FeedService:
             user_id, country, seen_ids, provider_service,
             background_tasks=background_tasks, filters=filters,
             pool_limit=pool_limit, include_shorts=include_shorts,
+            excluded_movie_ids=excluded_movie_ids,
+            precomputed_anti_vector=precomputed_anti_vector,
         )
 
     async def get_main_feed(
@@ -380,18 +408,29 @@ class FeedService:
         prefetched = await _prefetch_cached_sections(r, user_id, country_code, prov_str) if use_mget else {}
         missed = {sid for sid in DISPLAY_ORDER if sid not in prefetched}
 
-        include_shorts = False
-        precomputed_anti_vector = None
-        watched_tmdb_ids: Set[int] = set()
+        ctx = FeedUserContext()
+        excluded_movie_ids_fetched = False
         if missed:
             try:
                 async with AsyncSessionLocal() as session:
-                    include_shorts = bool(await session.scalar(select(User.include_shorts).where(User.id == user_id)))
-                    if "because_you_watched" in missed:
-                        precomputed_anti_vector = await self.engine._get_anti_vector(user_id, session, qdrant)
-                    watched_tmdb_ids = await get_excluded_tmdb_ids(session, user_id)
+                    ctx.include_shorts = bool(await session.scalar(select(User.include_shorts).where(User.id == user_id)))
+                    if get_excluded_tmdb_ids is not _DEFAULT_GET_EXCLUDED_TMDB_IDS:
+                        ctx.excluded_tmdb_ids = await get_excluded_tmdb_ids(session, user_id)
+                    else:
+                        ctx.excluded_movie_ids, ctx.excluded_tmdb_ids = await get_excluded_id_sets(session, user_id)
+                        excluded_movie_ids_fetched = True
+                    if ({"because_you_watched", "picked_for_you", "auteur", "cult_actor"} & missed) and hasattr(self.engine, "_get_anti_vector"):
+                        ctx.anti_vector = await self.engine._get_anti_vector(user_id, session, qdrant)
+                    if ({"hidden_gems", "upcoming"} & missed) and hasattr(self.engine, "_user_center_vector") and qdrant is not None:
+                        ctx.user_center_vector = await self.engine._user_center_vector(user_id, session)
+                    if {"wildcard", "upcoming"} & missed:
+                        ctx.genre_preferences = await ClusteringService.get_user_genre_preferences(user_id, session)
             except Exception as e:
                 logger.warning(f"Feed pre-fetch failed for user_id={user_id}: {e}")
+        include_shorts = ctx.include_shorts
+        precomputed_anti_vector = ctx.anti_vector
+        watched_tmdb_ids = ctx.excluded_tmdb_ids
+        pre_excl_movie_ids = ctx.excluded_movie_ids if excluded_movie_ids_fetched else None
 
         db_provider_filter = (
             {"provider_ids": provider_filter, "country": country_code} if provider_filter else None
@@ -446,6 +485,7 @@ class FeedService:
                 user_id, s, country_code, watched_tmdb_ids.copy(), p,
                 qdrant=qdrant, background_tasks=background_tasks, redis_client=r,
                 filters=search_filters, pool_limit=deep_pool, include_shorts=include_shorts,
+                excluded_movie_ids=pre_excl_movie_ids, precomputed_anti_vector=precomputed_anti_vector,
             ),
             "because_you_watched": lambda s, p: self.get_because_you_watched_section(
                 user_id, s, tmdb, qdrant, watched_tmdb_ids.copy(), country_code, p,
@@ -462,29 +502,36 @@ class FeedService:
             "hidden_gems": lambda s, p: self.get_hidden_gems_section(
                 user_id, s, tmdb, watched_tmdb_ids.copy(), country_code, p,
                 filters=search_filters, pool_limit=deep_pool, include_shorts=include_shorts,
+                excluded_movie_ids=pre_excl_movie_ids, user_center_vector=ctx.user_center_vector,
             ),
             "niche_picks": lambda s, p: self.get_niche_picks_section(
                 user_id, s, tmdb, watched_tmdb_ids.copy(), country_code, p,
                 filters=db_provider_filter, include_shorts=include_shorts,
+                excluded_movie_ids=pre_excl_movie_ids,
             ),
             "upcoming": lambda s, p: self.engine.get_upcoming_section(
-                user_id, s, tmdb, watched_tmdb_ids.copy(), country_code, p
+                user_id, s, tmdb, watched_tmdb_ids.copy(), country_code, p,
+                user_center_vector=ctx.user_center_vector, genre_preferences=ctx.genre_preferences,
             ),
             "auteur": lambda s, p: RecommendationService(s, tmdb=tmdb, qdrant=qdrant, redis_client=r).get_auteur_section(
                 user_id, country_code, watched_tmdb_ids.copy(), provider_service=p,
                 filters=db_filters, include_shorts=include_shorts,
+                excluded_movie_ids=pre_excl_movie_ids, precomputed_anti_vector=precomputed_anti_vector,
             ),
             "cult_actor": lambda s, p: RecommendationService(s, tmdb=tmdb, qdrant=qdrant, redis_client=r).get_cult_actor_section(
                 user_id, country_code, watched_tmdb_ids.copy(), provider_service=p,
                 filters=db_filters, include_shorts=include_shorts,
+                excluded_movie_ids=pre_excl_movie_ids, precomputed_anti_vector=precomputed_anti_vector,
             ),
             "wildcard": lambda s, p: self.get_wildcard_section(
                 user_id, s, tmdb, watched_tmdb_ids.copy(), country_code, p,
                 filters=db_provider_filter, include_shorts=include_shorts,
+                excluded_movie_ids=pre_excl_movie_ids, genre_preferences=ctx.genre_preferences,
             ),
             "random_picks": lambda s, p: self.get_random_recommendations_section(
                 user_id, s, tmdb, watched_tmdb_ids.copy(), country_code, p,
                 filters=db_filters, include_shorts=include_shorts,
+                excluded_movie_ids=pre_excl_movie_ids,
             ),
             "available_now": lambda s, p: self.get_available_now_section(
                 user_id, s, tmdb, watched_tmdb_ids.copy(), country_code, servicios

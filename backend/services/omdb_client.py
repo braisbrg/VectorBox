@@ -59,15 +59,12 @@ class OMDbClient:
 
     async def _get_redis(self) -> redis.Redis:
         if not self.redis_client:
-            self.redis_client = redis.from_url(
-                self.redis_url, encoding="utf-8", decode_responses=True
-            )
+            from services.cache_service import get_shared_redis
+            self.redis_client = get_shared_redis(self.redis_url)
         return self.redis_client
 
     async def close(self):
-        if self.redis_client:
-            await self.redis_client.close()
-            self.redis_client = None
+        self.redis_client = None
         if not self._external_client:
             await self.client.aclose()
 

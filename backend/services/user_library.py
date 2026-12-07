@@ -55,6 +55,21 @@ async def get_excluded_tmdb_ids(db: AsyncSession, user_id: int) -> Set[int]:
     return set(rows.scalars().all())
 
 
+async def get_excluded_id_sets(db: AsyncSession, user_id: int) -> tuple[Set[int], Set[int]]:
+    """Fetch both internal `Movie.id` and `Movie.tmdb_id` excluded sets in one query."""
+    rows = (
+        await db.execute(
+            select(UserRating.movie_id, Movie.tmdb_id)
+            .join(Movie, UserRating.movie_id == Movie.id)
+            .where(UserRating.user_id == user_id)
+            .where(or_(UserRating.is_watched.is_(True), UserRating.is_rejected.is_(True)))
+        )
+    ).all()
+    movie_ids = {mid for mid, _ in rows if mid is not None}
+    tmdb_ids = {tid for _, tid in rows if tid is not None}
+    return movie_ids, tmdb_ids
+
+
 async def get_watched_tmdb_ids(db: AsyncSession, user_id: int) -> Set[int]:
     """TMDB ID set of films watched by `user_id`."""
     rows = await db.execute(

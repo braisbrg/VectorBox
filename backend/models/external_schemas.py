@@ -57,6 +57,8 @@ class QdrantPayload(BaseModel):
     # Spanish Metadata
     title_es: Optional[str] = None
     overview_es: Optional[str] = None
+    original_title: Optional[str] = None
+    collection_name: Optional[str] = None
     
     # Credits
     directors: List[str] = Field(default_factory=list)
@@ -117,6 +119,8 @@ def qdrant_payload(movie, *, enriched: Optional[bool] = None, **overrides) -> di
         "metacritic_rating": movie.metacritic_rating,
         "title_es": movie.title_es,
         "overview_es": movie.overview_es,
+        "original_title": movie.original_title,
+        "collection_name": movie.collection_name,
         "has_enriched_embedding": (
             bool(movie.has_enriched_embedding) if enriched is None else enriched
         ),

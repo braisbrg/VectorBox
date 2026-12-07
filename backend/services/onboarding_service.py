@@ -12,7 +12,7 @@ The function is idempotent and self-throttling — it short-circuits if the
 flag is already True, and recomputes the denormalised counter from the
 authoritative `user_ratings` row count so it can't drift.
 """
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.database import User, UserRating
@@ -20,6 +20,26 @@ from models.database import User, UserRating
 # Same threshold used by the carousel `/rate` endpoint (routers/onboarding.py:517).
 # Centralising it here so any future tuning is one-line change.
 ONBOARDING_THRESHOLD = 15
+
+
+def real_onboarding_rating_clause():
+    """Count only genuine taste signals (explicit rating or explicit like).
+
+    Bare watchlist adds and 'not interested' rejections do not qualify for
+    onboarding completion or carousel progress.
+    """
+    return or_(UserRating.rating.isnot(None), UserRating.is_liked.is_(True))
+
+
+async def count_real_onboarding_ratings(db: AsyncSession, user_id: int) -> int:
+    """Count rated or liked UserRating rows for `user_id`."""
+    count = await db.scalar(
+        select(func.count(UserRating.id)).where(
+            UserRating.user_id == user_id,
+            real_onboarding_rating_clause(),
+        )
+    )
+    return count or 0
 
 
 async def maybe_complete_onboarding(
@@ -31,9 +51,9 @@ async def maybe_complete_onboarding(
 ) -> bool:
     """Promote a user out of onboarding when they have enough ratings.
 
-    Refreshes `onboarding_ratings_count` from the authoritative row count and
-    flips `onboarding_completed=True` once the threshold is met. No-op when
-    the flag is already True.
+    Refreshes `onboarding_ratings_count` from the authoritative real-rating/like
+    count and flips `onboarding_completed=True` once the threshold is met.
+    No-op when the flag is already True.
 
     Returns True if the flag was just flipped, False otherwise.
 
@@ -44,10 +64,7 @@ async def maybe_complete_onboarding(
     if user is None or user.onboarding_completed:
         return False
 
-    count = await db.scalar(
-        select(func.count(UserRating.id)).where(UserRating.user_id == user_id)
-    )
-    count = count or 0
+    count = await count_real_onboarding_ratings(db, user_id)
 
     user.onboarding_ratings_count = count
     flipped = False

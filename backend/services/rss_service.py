@@ -726,10 +726,14 @@ class RSSService:
                         continue
                     c = np.mean(mv, axis=0)
                 centroids.append(c / (np.linalg.norm(c) or 1.0))
-            for tid, vec in zip(ranked, vectors):
-                v = np.asarray(vec, dtype=np.float32)
-                v = v / (np.linalg.norm(v) or 1.0)
-                sims[tid] = [float(np.dot(v, c)) for c in centroids]
+            if centroids:
+                c_mat = np.asarray(centroids, dtype=np.float32)
+                v_mat = np.asarray(vectors, dtype=np.float32)
+                v_norms = np.linalg.norm(v_mat, axis=1)
+                v_norms = np.where(v_norms > 0, v_norms, 1.0)
+                sim_mat = (v_mat / v_norms[:, None]) @ c_mat.T
+                for tid, row in zip(ranked, sim_mat):
+                    sims[tid] = [float(s) for s in row]
 
         logger.info("[group-fusion] %d members, %d seeds, pool %d -> %d films",
                     len(seeds), len(wanted), len(pool), len(ranked))

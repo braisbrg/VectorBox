@@ -42,7 +42,7 @@ from services import metrics
 from routers.search import _match_expression, _normalize_needle
 from services.recommendation_engine import movie_quality_gate
 from services.qdrant_service import QdrantService
-from services.onboarding_service import ONBOARDING_THRESHOLD
+from services.onboarding_service import ONBOARDING_THRESHOLD, count_real_onboarding_ratings
 from services.user_library import get_movie_by_tmdb_or_404, get_rated_tmdb_ids, get_user_or_404
 
 logger = logging.getLogger(__name__)
@@ -512,9 +512,7 @@ async def rate_movie(
     user_result = await db.execute(select(User).where(User.id == user_id))
     user = user_result.scalar_one_or_none()
     if user:
-        new_count = await db.scalar(
-            select(func.count(UserRating.id)).where(UserRating.user_id == user_id)
-        ) or 0
+        new_count = await count_real_onboarding_ratings(db, user_id)
         user.onboarding_ratings_count = new_count
         if new_count >= ONBOARDING_THRESHOLD:
             user.onboarding_completed = True
@@ -574,9 +572,7 @@ async def remove_carousel_rating(db: AsyncSession, user_id: int, tmdb_id: int) -
             UserRating.watch_count == 0,
         )
     )
-    count = await db.scalar(
-        select(func.count(UserRating.id)).where(UserRating.user_id == user_id)
-    ) or 0
+    count = await count_real_onboarding_ratings(db, user_id)
     user = await db.get(User, user_id)
     if user is not None:
         user.onboarding_ratings_count = count

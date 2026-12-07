@@ -24,13 +24,10 @@ class TaskStore:
         self._redis = None
     
     async def _get_redis(self) -> aioredis.Redis:
-        """Lazy Redis connection"""
+        """Return shared loop-scoped Redis client."""
         if self._redis is None:
-            self._redis = aioredis.from_url(
-                self.redis_url, 
-                encoding="utf8", 
-                decode_responses=True
-            )
+            from services.cache_service import get_shared_redis
+            self._redis = get_shared_redis(self.redis_url)
         return self._redis
     
     def generate_task_id(self) -> str:
