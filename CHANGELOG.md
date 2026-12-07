@@ -31,6 +31,8 @@ not just what changed. Where a number appears, it was taken from the running sys
     guidelines (`X25519MLKEM768` + larger header buffers for future PQC JWTs).
 
 ### Fixed
+- **Trident v3 — Signal C P0 seed ordering fix (December 2026):**
+  - Added `.nullslast()` to `desc(UserRating.rating)` and tied-liked preference (`desc(UserRating.is_liked).nullslast()`) in `RecommendationService._compute_crowd_signal_raw` (`backend/services/recommendation_service.py`) so unrated `is_liked=True` rows no longer sort ahead of 5★ ratings in PostgreSQL `DESC` (`NULLS FIRST`) and hijack Signal C seeds (`8/8` on user `1844`, `4/8` on user `210`).
 - **Block 2B — Onboarding gating, Groq token efficiency, search quality & feed hot-path optimization (December 2026):**
   - Required real taste signals (`rating IS NOT NULL OR is_liked IS TRUE`) instead of bare watchlist additions in `onboarding_service.maybe_complete_onboarding` and `routers/onboarding.py` (`rate_movie`, `remove_carousel_rating`).
   - Slashed Magic Box parser prompt + tool schema size by `46.5%` (`9,219 -> 4,936` chars; `2,304 -> 1,234` est. tokens), added a constraint-partitioned in-RAM Gemma semantic intent cache (`cosine > 0.96`), added deterministic PG/syntax fast-paths (`try_parse_simple_intent`, `_try_director_fast_path`), gated exact-title/TMDB lookups with `_could_be_exact_title()`, and added multi-film JSON batching (`generate_cinematic_descriptions_batch`, `--llm-batch-size 5`) in `cinematic_enricher` / `enrich_vectors.py`.
