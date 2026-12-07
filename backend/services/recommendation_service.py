@@ -25,6 +25,8 @@ from services.user_library import get_excluded_movie_ids
 from telemetry import get_tracer
 from utils.anti_vector import most_anti_similar
 from utils.decorators import safe_execution
+from utils.genre_utils import GENERIC_GENRES
+from utils.scoring import batch_cosine_similarities
 
 logger = logging.getLogger(__name__)
 _tracer = get_tracer("recommendation_service")
@@ -39,7 +41,6 @@ SIGNAL_C_PER_SEED_TAKE = 5
 SIGNAL_C_RRF_WEIGHT = 0.7
 AUTEUR_MIN_SCORE = 2.5
 
-GENERIC_GENRES = {"Action", "Drama", "Comedy", "Adventure", "Thriller"}
 ANTI_VECTOR_DEMOTE_FACTOR = 0.5
 ANTI_VECTOR_BATCH_LIMIT = 30
 
@@ -116,6 +117,8 @@ class RecommendationService:
         filters: Dict = None,
         pool_limit: int = None,
         include_shorts: bool = False,
+        excluded_movie_ids: Optional[Set[int]] = None,
+        precomputed_anti_vector=None,
     ) -> FeedSection:
         """Main entry point for The Trident row."""
         async def measure_signal(name: str, method_name: str, *args, **kwargs):
@@ -127,9 +130,20 @@ class RecommendationService:
             return res
 
         results = await asyncio.gather(
-            measure_signal("A (Vibe)", "get_signal_a_vibe", user_id, exclude_ids=seen_ids, background_tasks=background_tasks, filters=filters),
-            measure_signal("Auteur", "get_signal_b_auteur", user_id, exclude_ids=seen_ids),
-            measure_signal("C (Crowd)", "get_signal_c_crowd", user_id, exclude_ids=seen_ids, background_tasks=background_tasks),
+            measure_signal(
+                "A (Vibe)", "get_signal_a_vibe", user_id,
+                exclude_ids=seen_ids, background_tasks=background_tasks, filters=filters,
+                precomputed_anti_vector=precomputed_anti_vector,
+            ),
+            measure_signal(
+                "Auteur", "get_signal_b_auteur", user_id,
+                exclude_ids=seen_ids, excluded_movie_ids=excluded_movie_ids,
+            ),
+            measure_signal(
+                "C (Crowd)", "get_signal_c_crowd", user_id,
+                exclude_ids=seen_ids, background_tasks=background_tasks,
+                excluded_movie_ids=excluded_movie_ids,
+            ),
             return_exceptions=True,
         )
 
@@ -174,16 +188,24 @@ class RecommendationService:
         self, user: User, signal_type: str, params: Dict[str, Any], compute_method
     ) -> List[Movie]:
         """Fetch a signal using Redis cache with atomic SETNX stampede protection."""
+        exclude_set = set(params.get("exclude_ids") or ())
         if not self.redis:
-            return await compute_method(user.id, **params)
+            res = await compute_method(user.id, **params)
+            return [m for m in res if m.tmdb_id not in exclude_set] if exclude_set else res
 
-        serializable = {k: v for k, v in params.items() if k != "background_tasks"}
+        # Exclude transient user-seen sets and request-scoped objects from the cache
+        # key so set ordering or a single new watch does not fragment signal_cache.
+        _SKIP_HASH_KEYS = {"background_tasks", "exclude_ids", "excluded_movie_ids", "precomputed_anti_vector"}
+        serializable = {k: v for k, v in params.items() if k not in _SKIP_HASH_KEYS}
         params_hash = hashlib.md5(json.dumps(serializable, sort_keys=True).encode()).hexdigest()[:12]
         cache_key = f"signal_cache:{user.id}:{signal_type}:{params_hash}"
 
+        def _apply_exclusions(items: List[Movie]) -> List[Movie]:
+            return [m for m in items if m.tmdb_id not in exclude_set] if exclude_set else items
+
         cached = await self.redis.get(cache_key)
         if cached:
-            return await self._load_cached_signal_movies(cached)
+            return _apply_exclusions(await self._load_cached_signal_movies(cached))
 
         lock_key = f"lock:{cache_key}"
         lock_token = uuid.uuid4().hex
@@ -192,7 +214,7 @@ class RecommendationService:
                 result = await compute_method(user.id, **params)
                 payload = [{"movie_id": s.id, "score": 1.0} for s in result]
                 await self.redis.setex(cache_key, 86400, json.dumps(payload))
-                return result
+                return _apply_exclusions(result)
             finally:
                 await self.redis.eval(
                     "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
@@ -203,16 +225,25 @@ class RecommendationService:
             await asyncio.sleep(0.1)
             cached = await self.redis.get(cache_key)
             if cached:
-                return await self._load_cached_signal_movies(cached)
-        return await compute_method(user.id, **params)
+                return _apply_exclusions(await self._load_cached_signal_movies(cached))
+        return _apply_exclusions(await compute_method(user.id, **params))
 
     async def get_signal_a_vibe(
-        self, user_id: int, exclude_ids: Set[int], background_tasks=None, filters: Dict = None
+        self,
+        user_id: int,
+        exclude_ids: Set[int],
+        background_tasks=None,
+        filters: Dict = None,
+        precomputed_anti_vector=None,
     ) -> List[Movie]:
         user_obj = await self.db.get(User, user_id)
         if not user_obj:
             return []
-        params = {"exclude_ids": list(exclude_ids), "background_tasks": background_tasks}
+        params = {
+            "exclude_ids": list(exclude_ids),
+            "background_tasks": background_tasks,
+            "precomputed_anti_vector": precomputed_anti_vector,
+        }
         if filters:
             params["filters"] = filters
         return await self._get_signal_with_cache_and_lock(user_obj, "vibe", params, self._compute_vibe_signal_raw)
@@ -227,21 +258,8 @@ class RecommendationService:
         """Compute cosine similarity of each tmdb_id against `anti_vector`."""
         if not anti_vector or not tmdb_ids:
             return {}
-        anti_np = np.array(anti_vector)
-        anti_norm = float(np.linalg.norm(anti_np))
-        if anti_norm == 0:
-            return {}
         vectors_map = await self.qdrant.get_vectors_batch(tmdb_ids)
-        cos_by_id: Dict[int, float] = {}
-        for tid in tmdb_ids:
-            vec = vectors_map.get(tid)
-            if vec is None:
-                continue
-            cand_np = np.array(vec)
-            denom = float(np.linalg.norm(cand_np)) * anti_norm
-            if denom > 0:
-                cos_by_id[tid] = float(np.dot(cand_np, anti_np) / denom)
-        return cos_by_id
+        return batch_cosine_similarities(vectors_map, anti_vector)
 
     async def _filter_by_anti_vector(
         self, items: List[Tuple[Movie, str]], anti_vector: Optional[List[float]], drop_threshold: float = 0.75
@@ -257,7 +275,7 @@ class RecommendationService:
         return await get_distinctive_user_genres(user_id, self.db)
 
     async def _compute_vibe_signal_raw(
-        self, user_id: int, exclude_ids: Set[int], background_tasks=None, filters: Dict = None
+        self, user_id: int, exclude_ids: Set[int], background_tasks=None, filters: Dict = None, precomputed_anti_vector=None
     ) -> List[Movie]:
         raw_recs = await self.clustering.get_user_centric_recommendations(
             user_id=user_id,
@@ -267,7 +285,7 @@ class RecommendationService:
             background_tasks=background_tasks,
         )
 
-        anti_vector = await self._get_anti_vector(user_id)
+        anti_vector = precomputed_anti_vector if precomputed_anti_vector is not None else await self._get_anti_vector(user_id)
         if anti_vector and raw_recs:
             head = raw_recs[:ANTI_VECTOR_BATCH_LIMIT]
             tail = raw_recs[ANTI_VECTOR_BATCH_LIMIT:]
@@ -309,14 +327,19 @@ class RecommendationService:
             if m.embedding_quality_score is None or m.embedding_quality_score >= MIN_EMBED_QUALITY_SCORE
         ]
 
-    async def get_signal_b_auteur(self, user_id: int, exclude_ids: Set[int]) -> List[Movie]:
+    async def get_signal_b_auteur(
+        self, user_id: int, exclude_ids: Set[int], excluded_movie_ids: Optional[Set[int]] = None
+    ) -> List[Movie]:
         with _tracer.start_as_current_span("trident.signal_b.auteur") as span:
             span.set_attribute("user_id", user_id)
             user_obj = await self.db.get(User, user_id)
             if not user_obj:
                 return []
             return await self._get_signal_with_cache_and_lock(
-                user_obj, "auteur", {"exclude_ids": list(exclude_ids)}, self._compute_auteur_signal_raw
+                user_obj,
+                "auteur",
+                {"exclude_ids": list(exclude_ids), "excluded_movie_ids": excluded_movie_ids},
+                self._compute_auteur_signal_raw,
             )
 
     async def _compute_person_scores(
@@ -374,7 +397,9 @@ class RecommendationService:
     async def _compute_director_scores(self, user_id: int) -> Dict[str, float]:
         return await self._compute_person_scores(user_id, attr="directors", min_rating=3.0)
 
-    async def _compute_auteur_signal_raw(self, user_id: int, exclude_ids: Set[int]) -> List[Movie]:
+    async def _compute_auteur_signal_raw(
+        self, user_id: int, exclude_ids: Set[int], excluded_movie_ids: Optional[Set[int]] = None
+    ) -> List[Movie]:
         from services.recommendation_engine import movie_quality_gate
 
         director_scores = await self._compute_director_scores(user_id)
@@ -399,11 +424,15 @@ class RecommendationService:
             )
         ).scalars().all()
 
-        excluded_internal = await get_excluded_movie_ids(self.db, user_id)
+        excluded_internal = excluded_movie_ids if excluded_movie_ids is not None else await get_excluded_movie_ids(self.db, user_id)
         return [m for m in candidates if m.tmdb_id not in exclude_ids and m.id not in excluded_internal][:50]
 
     async def get_signal_c_crowd(
-        self, user_id: int, exclude_ids: Set[int], background_tasks=None
+        self,
+        user_id: int,
+        exclude_ids: Set[int],
+        background_tasks=None,
+        excluded_movie_ids: Optional[Set[int]] = None,
     ) -> List[Movie]:
         user_obj = await self.db.get(User, user_id)
         if not user_obj:
@@ -411,12 +440,20 @@ class RecommendationService:
         return await self._get_signal_with_cache_and_lock(
             user_obj,
             "crowd",
-            {"exclude_ids": list(exclude_ids), "background_tasks": background_tasks},
+            {
+                "exclude_ids": list(exclude_ids),
+                "background_tasks": background_tasks,
+                "excluded_movie_ids": excluded_movie_ids,
+            },
             self._compute_crowd_signal_raw,
         )
 
     async def _compute_crowd_signal_raw(
-        self, user_id: int, exclude_ids: Set[int], background_tasks=None
+        self,
+        user_id: int,
+        exclude_ids: Set[int],
+        background_tasks=None,
+        excluded_movie_ids: Optional[Set[int]] = None,
     ) -> List[Movie]:
         if not self.tmdb:
             return []
@@ -477,7 +514,7 @@ class RecommendationService:
                         cross_val_pass.add(m.tmdb_id)
                         break
 
-        rejected_internal = await get_excluded_movie_ids(self.db, user_id)
+        rejected_internal = excluded_movie_ids if excluded_movie_ids is not None else await get_excluded_movie_ids(self.db, user_id)
         seen_local: Set[int] = set()
         unique: List[Movie] = []
         for m in existing_movies:
@@ -639,6 +676,7 @@ class RecommendationService:
     async def get_auteur_section(
         self, user_id: int, country: str, seen_ids: Set[int],
         provider_service: ProviderService = None, filters: Dict = None, include_shorts: bool = False,
+        excluded_movie_ids: Optional[Set[int]] = None, precomputed_anti_vector=None,
     ) -> FeedSection:
         from services.recommendation_engine import (
             FILTERED_PERSON_FALLBACK_DEPTH, PERSON_FALLBACK_DEPTH, apply_rail_filters, movie_quality_gate,
@@ -650,7 +688,7 @@ class RecommendationService:
         if not top_directors:
             return FeedSection(id="auteur", title="From Your Favorite Directors", items=[])
 
-        excluded_internal = await get_excluded_movie_ids(self.db, user_id)
+        excluded_internal = excluded_movie_ids if excluded_movie_ids is not None else await get_excluded_movie_ids(self.db, user_id)
         all_items: List[Tuple[Movie, str]] = []
         seen_local: Set[int] = set()
         directors_used: List[str] = []
@@ -690,7 +728,8 @@ class RecommendationService:
                     break
                 await _collect_for_director(d, per_cap=7, limit=7)
 
-        all_items, _ = await self._filter_by_anti_vector(all_items, await self._get_anti_vector(user_id))
+        anti_vec = precomputed_anti_vector if precomputed_anti_vector is not None else await self._get_anti_vector(user_id)
+        all_items, _ = await self._filter_by_anti_vector(all_items, anti_vec)
         if not all_items:
             return FeedSection(id="auteur", title="From Your Favorite Directors", items=[])
 
@@ -712,6 +751,7 @@ class RecommendationService:
     async def get_cult_actor_section(
         self, user_id: int, country: str, seen_ids: Set[int],
         provider_service: ProviderService = None, filters: Dict = None, include_shorts: bool = False,
+        excluded_movie_ids: Optional[Set[int]] = None, precomputed_anti_vector=None,
     ) -> FeedSection:
         from services.recommendation_engine import (
             FILTERED_PERSON_FALLBACK_DEPTH, PERSON_FALLBACK_DEPTH, apply_rail_filters, movie_quality_gate,
@@ -724,7 +764,7 @@ class RecommendationService:
 
         ranked_actors = sorted(actor_scores.items(), key=lambda x: x[1], reverse=True)
         top_actors = [name for name, _ in ranked_actors[:3]]
-        excluded_internal = await get_excluded_movie_ids(self.db, user_id)
+        excluded_internal = excluded_movie_ids if excluded_movie_ids is not None else await get_excluded_movie_ids(self.db, user_id)
         all_items: List[Tuple[Movie, str]] = []
         seen_local: Set[int] = set()
 
@@ -763,7 +803,8 @@ class RecommendationService:
             extended = [n for n, s in ranked_actors if s >= 1.5 and n not in set(top_actors)][:depth]
             await _assign_cohort(extended, limit_mult=5, overall_cap=9)
 
-        all_items, _ = await self._filter_by_anti_vector(all_items, await self._get_anti_vector(user_id))
+        anti_vec = precomputed_anti_vector if precomputed_anti_vector is not None else await self._get_anti_vector(user_id)
+        all_items, _ = await self._filter_by_anti_vector(all_items, anti_vec)
         if not all_items:
             return FeedSection(id="cult_actor", title="Cast Picks", items=[])
 

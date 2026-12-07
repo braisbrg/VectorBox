@@ -276,6 +276,40 @@ class MultiSeedRequest(BaseModel):
     country_code: str = Field("ES", pattern=r"^[A-Za-z]{2}$")
 
 
+def compute_multi_seed_scores(
+    ordered_ids: List[int],
+    queries: list,
+    cosines_by_id: dict,
+    candidate_vectors: dict,
+) -> dict[int, float]:
+    """Mean cosine across all query vectors so 1-seed hits never outscore multi-seed consensus."""
+    if not ordered_ids:
+        return {}
+    n_queries = max(len(queries), 1)
+    if n_queries == 1:
+        return {rid: float(cosines_by_id[rid][0]) for rid in ordered_ids if cosines_by_id.get(rid)}
+
+    q_arr = np.asarray(queries, dtype=np.float32)
+    q_norms = np.linalg.norm(q_arr, axis=1, keepdims=True)
+    q_norms = np.where(q_norms > 0, q_norms, 1.0)
+    q_unit = q_arr / q_norms
+
+    vec_ids = [rid for rid in ordered_ids if candidate_vectors.get(rid) is not None]
+    scores: dict[int, float] = {}
+    if vec_ids:
+        c_arr = np.asarray([candidate_vectors[rid] for rid in vec_ids], dtype=np.float32)
+        c_norms = np.linalg.norm(c_arr, axis=1, keepdims=True)
+        c_norms = np.where(c_norms > 0, c_norms, 1.0)
+        mean_cos = ((c_arr / c_norms) @ q_unit.T).mean(axis=1)
+        for rid, val in zip(vec_ids, mean_cos):
+            scores[rid] = float(val)
+
+    for rid in ordered_ids:
+        if rid not in scores and cosines_by_id.get(rid):
+            scores[rid] = float(sum(cosines_by_id[rid]) / n_queries)
+    return scores
+
+
 @router.post("/similar/multi")
 @limiter.limit("20/minute")
 async def get_similar_multi(
@@ -331,11 +365,12 @@ async def get_similar_multi(
             cosines.setdefault(rid, []).append(r["score"])
 
     ordered_ids: List[int] = sorted(fused, key=lambda i: -fused[i])
-    # Displayed score stays a real cosine — the mean over the queries that
-    # actually retrieved this film. The RRF value decides the ORDER; showing it
-    # would put a rank in a slot the UI labels "% match". With one query (single
-    # seed, or the coherent branch) RRF preserves that query's own order.
-    score_by_id = {rid: sum(cs) / len(cs) for rid, cs in cosines.items()}
+    cand_vecs = (
+        await qdrant.get_vectors_batch(ordered_ids[: body.limit * QUALITY_GATE_OVERFETCH])
+        if len(queries) > 1 and ordered_ids
+        else {}
+    )
+    score_by_id = compute_multi_seed_scores(ordered_ids, queries, cosines, cand_vecs)
 
     by_id = await _fetch_gated_similar_movies(db, ordered_ids)
     seed_titles = {

@@ -88,6 +88,9 @@ EXPECTED_PAYLOAD_INDEXES = {
     "vectorbox_score", "vote_count", "year", "popularity",
     "has_enriched_embedding", "countries", "spoken_languages",
     "mpaa_rating", "oscar_wins", "is_adult",
+    "mood_gravedad", "mood_humanidad",
+    "genres", "runtime", "vote_average", "imdb_rating",
+    "metacritic_rating", "original_language", "keywords",
 }
 
 

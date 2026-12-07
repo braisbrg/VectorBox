@@ -22,6 +22,10 @@ encima del ruido de SU población". Es la recta única la que mentía en un extr
 en el otro.
 """
 
+from typing import Any, Dict
+
+import numpy as np
+
 # ── consulta → película ──────────────────────────────────────────────────────
 # Anclas históricas, NO medidas por percentiles. Se conservan tal cual porque son
 # las que tienen calibrado encima el golden set (nDCG 0.874) y las filas reales
@@ -89,3 +93,32 @@ def normalize_film_similarity_score(score: float) -> float:
     if score <= FILM_NEIGH_TOP:
         return 88.0 + (score - FILM_NEIGH_P50) / (FILM_NEIGH_TOP - FILM_NEIGH_P50) * 10.0
     return 99.0
+
+
+def batch_cosine_similarities(vectors_map: Dict[int, Any], target_unit: Any) -> Dict[int, float]:
+    """Compute cosine similarity against a target vector in one BLAS matrix product."""
+    if not vectors_map or target_unit is None:
+        return {}
+    t = np.asarray(target_unit, dtype=np.float32)
+    t_norm = float(np.linalg.norm(t))
+    if t_norm <= 0:
+        return {}
+    t = t / t_norm
+
+    ids: list[int] = []
+    rows: list[Any] = []
+    for k, v in vectors_map.items():
+        if v is not None:
+            ids.append(k)
+            rows.append(v)
+    if not rows:
+        return {}
+
+    mat = np.asarray(rows, dtype=np.float32)
+    norms = np.linalg.norm(mat, axis=1)
+    valid = norms > 0
+    if not np.any(valid):
+        return {k: 0.0 for k in ids}
+    sims = np.zeros(len(ids), dtype=np.float32)
+    sims[valid] = (mat[valid] / norms[valid, None]) @ t
+    return {k: float(s) for k, s in zip(ids, sims)}

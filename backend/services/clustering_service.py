@@ -82,8 +82,9 @@ def _score_rated_rows(rows, half_life_days: float = 730.0) -> Tuple[List[Tuple[f
     return scored, now
 
 
+from utils.genre_utils import GENERIC_GENRES as _GENERIC_GENRES
+
 _RATING_WEIGHT_TIERS = ((4.5, 1.0), (4.0, 0.85), (3.5, 0.65), (3.0, 0.35), (2.0, 0.15))
-_GENERIC_GENRES = {"Action", "Drama", "Comedy", "Adventure", "Thriller"}
 
 
 def _compute_kmeans_weights(ratings_movies, ratings: List[float], use_recency_bias: bool) -> np.ndarray:
@@ -694,39 +695,44 @@ class ClusteringService:
         return 1 / (1 + math.exp(-0.15 * (score - 65)))
 
     def mmr_rerank(self, candidates: List[Dict], vectors_map: Dict[int, np.ndarray], limit: int, lambda_param: float = 0.7) -> List[Dict]:
-        """
-        Maximal Marginal Relevance (MMR) Reranking
-        """
-        selected = []
-        pool = candidates.copy()
-        
-        while len(selected) < limit and pool:
-            best_item = None
-            best_mmr_score = -1.0
-            
-            for item in pool:
-                relevance = item["score"]
-                max_sim_to_selected = 0.0
-                item_vec = vectors_map.get(item["movie_id"])
-                
-                if item_vec is not None and selected:
-                    for selected_item in selected:
-                        sel_vec = vectors_map.get(selected_item["movie_id"])
-                        if sel_vec is not None:
-                            sim = np.dot(item_vec, sel_vec) / (np.linalg.norm(item_vec) * np.linalg.norm(sel_vec))
-                            if sim > max_sim_to_selected:
-                                max_sim_to_selected = sim
-                
-                mmr_score = (lambda_param * relevance) - ((1 - lambda_param) * max_sim_to_selected)
-                
-                if mmr_score > best_mmr_score:
-                    best_mmr_score = mmr_score
-                    best_item = item
-            
-            if best_item:
-                selected.append(best_item)
-                pool.remove(best_item)
-            else:
+        """Vectorized Maximal Marginal Relevance (MMR) reranking."""
+        if not candidates or limit <= 0:
+            return []
+        n = len(candidates)
+        relevances = np.array([c["score"] for c in candidates], dtype=np.float32)
+        available = np.ones(n, dtype=bool)
+        max_sim = np.zeros(n, dtype=np.float32)
+
+        vec_indices: list[int] = []
+        raw_vecs: list[np.ndarray] = []
+        for idx, item in enumerate(candidates):
+            vec = vectors_map.get(item["movie_id"])
+            if vec is not None:
+                arr = np.asarray(vec, dtype=np.float32)
+                norm = float(np.linalg.norm(arr))
+                if norm > 0:
+                    vec_indices.append(idx)
+                    raw_vecs.append(arr / norm)
+
+        unit_by_idx: dict[int, int] = {orig_i: row_i for row_i, orig_i in enumerate(vec_indices)}
+        unit_mat = np.vstack(raw_vecs) if raw_vecs else None
+
+        selected: List[Dict] = []
+        while len(selected) < limit and np.any(available):
+            mmr_scores = np.where(
+                available,
+                (lambda_param * relevances) - ((1.0 - lambda_param) * max_sim),
+                -np.inf,
+            )
+            best_idx = int(np.argmax(mmr_scores))
+            if float(mmr_scores[best_idx]) <= -1.0:
                 break
-                
+            selected.append(candidates[best_idx])
+            available[best_idx] = False
+            if unit_mat is not None and best_idx in unit_by_idx:
+                sims_to_chosen = unit_mat @ unit_mat[unit_by_idx[best_idx]]
+                for orig_i, row_i in unit_by_idx.items():
+                    if available[orig_i] and sims_to_chosen[row_i] > max_sim[orig_i]:
+                        max_sim[orig_i] = sims_to_chosen[row_i]
+
         return selected

@@ -4,6 +4,7 @@ Uses Groq (AsyncOpenAI-compatible) to produce tone/theme/style descriptions
 that replace the shallow title+genre concatenation for vector similarity.
 """
 import asyncio
+import json
 import logging
 import os
 import re
@@ -272,3 +273,167 @@ async def generate_cinematic_description(
 
     logger.warning(f"All Groq models exhausted for '{title}', using legacy fallback")
     return fallback, None
+
+
+_JSON_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE | re.MULTILINE)
+
+
+async def generate_cinematic_descriptions_batch(
+    movies_meta: list[dict],
+    groq_client,
+    *,
+    force_model: str = None,
+    model_chain_override: list[str] | None = None,
+) -> dict[int, tuple[str, str | None]]:
+    """Generate cinematic descriptions for 5-10 films in a single LLM call.
+
+    Shares the v2 style/name-ban prompt once across the batch to slash TPM usage,
+    validates each JSON entry (> 20 chars), and falls back per-film via
+    `generate_cinematic_description` for any missing or short entries.
+    """
+    results: dict[int, tuple[str, str | None]] = {}
+    eligible: list[dict] = []
+    for item in movies_meta:
+        tid = int(item["tmdb_id"])
+        overview = item.get("overview") or ""
+        fallback = _build_legacy_text(
+            item.get("title") or "",
+            overview,
+            item.get("genres") or [],
+            item.get("keywords") or [],
+        )
+        if groq_client is None or len(overview.strip()) < MIN_OVERVIEW_CHARS:
+            results[tid] = (fallback, None)
+        else:
+            eligible.append(item)
+
+    if not eligible:
+        return results
+
+    if len(eligible) == 1:
+        m = eligible[0]
+        results[int(m["tmdb_id"])] = await generate_cinematic_description(
+            title=m.get("title") or "",
+            overview=m.get("overview") or "",
+            genres=m.get("genres") or [],
+            keywords=m.get("keywords") or [],
+            directors=m.get("directors") or [],
+            cast=m.get("cast") or [],
+            year=m.get("year") or 0,
+            groq_client=groq_client,
+            force_model=force_model,
+            model_chain_override=model_chain_override,
+        )
+        return results
+
+    system_content = (
+        "You are a cinematic analyst writing concise English descriptions for "
+        "film-recommendation embeddings. Return ONLY a valid JSON object mapping "
+        'each film\'s numeric id string (e.g. "123") to a plain-prose description '
+        "(<=80 words, no markdown, no clichés, ending with 'Mood: w1, w2, w3, w4, w5.').\n\n"
+        "STRICT NAME-BAN: write NO proper noun of any kind — no title, director, actor, "
+        "character, place, studio, franchise, or other film. Describe style ONLY via "
+        "movements, subgenres, or categories (e.g. 'magic realism', 'slow-burn folk horror')."
+    )
+
+    blocks = []
+    for m in eligible:
+        yr = m.get("year") or 0
+        decade = f"{(yr // 10) * 10}s" if yr else "unspecified era"
+        blocks.append(
+            f"ID: {m['tmdb_id']}\n"
+            f"Title (DO NOT write): {m.get('title') or ''}\n"
+            f"Decade: {decade} | Genres: {', '.join(m.get('genres') or []) or 'Unknown'}\n"
+            f"Keywords: {', '.join((m.get('keywords') or [])[:10]) or 'None'}\n"
+            f"Director (DO NOT write): {', '.join(m.get('directors') or []) or 'Unknown'} | "
+            f"Cast (DO NOT write): {', '.join((m.get('cast') or [])[:3]) or 'Unknown'}\n"
+            f"Synopsis (do NOT copy names): {m.get('overview') or ''}"
+        )
+
+    prompt = (
+        "Style reference (no proper nouns):\n"
+        "A dreamlike anti-fascist fable that weaves brutal wartime violence with baroque "
+        "dark fantasy through painterly amber-and-blue cinematography. Pacing alternates "
+        "between tense encounters and contemplative reverie. For viewers drawn to magic "
+        "realism and historical allegory. Mood: haunting, melancholic, mythic, brutal, transcendent.\n\n"
+        f"Write descriptions for these {len(eligible)} films and return ONLY JSON "
+        '{"<id>": "<description>"}:\n\n' + "\n---\n".join(blocks)
+    )
+
+    models = (
+        [force_model]
+        if force_model
+        else (model_chain_override if model_chain_override is not None else _get_model_chain())
+    )
+    messages = [
+        {"role": "system", "content": system_content},
+        {"role": "user", "content": prompt},
+    ]
+    max_tokens = min(2800, 320 * len(eligible))
+
+    parsed_map: dict[str, str] = {}
+    used_model: str | None = None
+    for model_id in models:
+        effort = _REASONING_EFFORT.get(model_id)
+        extra_body = {"reasoning_effort": effort} if effort else None
+
+        async def _call():
+            return await groq_client.chat.completions.create(
+                model=model_id,
+                messages=messages,
+                temperature=0.4,
+                max_tokens=max_tokens,
+                extra_body=extra_body,
+            )
+
+        for attempt in range(2):
+            try:
+                resp = await _call()
+                raw = _JSON_FENCE_RE.sub("", _strip_think(resp.choices[0].message.content or "")).strip()
+                data = json.loads(raw)
+                if isinstance(data, dict):
+                    parsed_map = data
+                    used_model = model_id
+                    break
+            except Exception as e:
+                err = str(e)
+                if "429" in err:
+                    if _is_daily_limit(err):
+                        if force_model:
+                            raise DailyLimitExhausted(f"Daily limit reached for forced model: {force_model}")
+                        break
+                    wait_secs = _parse_retry_after(err)
+                    if attempt == 0 and wait_secs and wait_secs < 120:
+                        await asyncio.sleep(wait_secs + 1)
+                        continue
+                    break
+                logger.warning("Batch enrich failed on %s: %s", model_id, e)
+                break
+        if used_model:
+            break
+
+    missing_or_short: list[dict] = []
+    for m in eligible:
+        tid = int(m["tmdb_id"])
+        candidate = parsed_map.get(str(tid)) or parsed_map.get(tid)  # type: ignore[arg-type]
+        cleaned = _strip_think(candidate) if isinstance(candidate, str) else ""
+        if used_model and len(cleaned) > 20:
+            results[tid] = (cleaned, used_model)
+        else:
+            missing_or_short.append(m)
+
+    for m in missing_or_short:
+        tid = int(m["tmdb_id"])
+        results[tid] = await generate_cinematic_description(
+            title=m.get("title") or "",
+            overview=m.get("overview") or "",
+            genres=m.get("genres") or [],
+            keywords=m.get("keywords") or [],
+            directors=m.get("directors") or [],
+            cast=m.get("cast") or [],
+            year=m.get("year") or 0,
+            groq_client=groq_client,
+            force_model=force_model,
+            model_chain_override=model_chain_override,
+        )
+    return results

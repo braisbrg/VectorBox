@@ -12,6 +12,7 @@ from services.magic_search_ranking import (
     RELAXED_MIN_ROW,
     SEARCH_RESULT_LIMIT,
     compute_relevance,
+    is_low_confidence,
     movie_passes_post_filter,
     relaxable_dimension,
     relaxed_filters,
@@ -68,10 +69,8 @@ def build_qdrant_filters(
         if val is not None and val != []:
             qdrant_filters[qdrant_key] = val
 
-    if intent.popularity_vibe == "blockbuster":
-        qdrant_filters["min_vote_count"] = 3000
-    elif intent.popularity_vibe == "hidden_gem":
-        qdrant_filters["max_vote_count"] = 1000
+    if intent.popularity_vibe in ("blockbuster", "hidden_gem"):
+        qdrant_filters["popularity_vibe"] = intent.popularity_vibe
 
     if intent.safe_mode:
         qdrant_filters["exclude_adult"] = True
@@ -132,13 +131,24 @@ async def catalogue_selection(
     top_ranked: bool = False,
 ):
     """Select quality-gated films directly from Postgres when vector search is bypassed."""
-    q = select(Movie).where(Movie.vectorbox_score >= floor, Movie.poster_path.is_not(None))
-    if genres:
-        q = q.where(Movie.genres.overlap(genres))
-    q = q.order_by(Movie.vectorbox_score.desc().nulls_last()) if top_ranked else q.order_by(func.random())
-    picks = (await db.execute(q.limit(CATALOGUE_SELECTION_POOL))).scalars().all()
     if top_ranked:
+        q = select(Movie).where(Movie.vectorbox_score >= floor, Movie.poster_path.is_not(None))
+        if genres:
+            q = q.where(Movie.genres.overlap(genres))
+        picks = (await db.execute(q.order_by(Movie.vectorbox_score.desc().nulls_last()).limit(CATALOGUE_SELECTION_POOL))).scalars().all()
         picks = random.sample(picks, min(len(picks), CATALOGUE_SELECTION_POOL))
+    else:
+        from services.recommendation_engine import _sample_cached_movie_ids
+        base_id_q = select(Movie.id).where(Movie.vectorbox_score >= floor, Movie.poster_path.is_not(None))
+        if genres:
+            base_id_q = base_id_q.where(Movie.genres.overlap(genres))
+        tag = f"catalogue:{floor}:{','.join(sorted(genres or []))}"
+        sampled_ids = await _sample_cached_movie_ids(db, base_id_q, tag, CATALOGUE_SELECTION_POOL)
+        if not sampled_ids:
+            return []
+        rows = (await db.execute(select(Movie).where(Movie.id.in_(sampled_ids)))).scalars().all()
+        by_id = {m.id: m for m in rows}
+        picks = [by_id[mid] for mid in sampled_ids if mid in by_id]
     if genres:
         return picks[:CATALOGUE_SELECTION_SIZE]
 
@@ -215,6 +225,14 @@ def names_one_director(director_lists, lower: str) -> bool:
     )
 
 
+def _passes_basic_quality(hit: dict, *, safe_mode: bool = True) -> bool:
+    """Fast payload-level quality & adult gate before relaxation-threshold decisions."""
+    meta = hit.get("metadata") or {}
+    if safe_mode and meta.get("is_adult"):
+        return False
+    return (meta.get("vote_count") or 0) >= 10 and (meta.get("vote_average") or 0) >= 4.0
+
+
 async def relax_and_trim_results(
     raw_results: list[dict],
     intent: MovieSearchIntent,
@@ -222,39 +240,60 @@ async def relax_and_trim_results(
     query_vector: list[float],
     qdrant_filters: dict,
     watched_tmdb_ids: list[int],
+    *,
+    lexical_terms: Optional[List[str]] = None,
 ) -> tuple[list[dict], Optional[str]]:
-    """Apply per-channel relevance cliff and relax one dimension if the row is short."""
-    dense_hits = [r for r in raw_results if not r.get("lexical_match")]
-    lexical_hits = [r for r in raw_results if r.get("lexical_match")]
+    """Quality-gate, apply per-channel relevance cliff, and relax when short or low-confidence."""
+    gated = [r for r in raw_results if _passes_basic_quality(r, safe_mode=intent.safe_mode)]
+    dense_hits = [r for r in gated if not r.get("lexical_match")]
+    lexical_hits = [r for r in gated if r.get("lexical_match")]
     trimmed = trim_to_relevant(dense_hits) + trim_to_relevant(lexical_hits)
 
     relaxed_dimension: Optional[str] = None
-    if len(trimmed) < RELAXED_MIN_ROW:
+    cosines = [r.get("score") or 0.0 for r in trimmed]
+    needs_relax = len(trimmed) < RELAXED_MIN_ROW or is_low_confidence(cosines)
+    if needs_relax:
         dimension = relaxable_dimension(intent)
         if dimension:
             seen_ids = {int(r.get("metadata", {}).get("tmdb_id") or r["movie_id"]) for r in trimmed}
-            extra = await qdrant.search_similar(
-                query_vector=query_vector,
-                limit=search_fetch_limit(intent),
-                score_threshold=0.3,
-                filters={
-                    **relaxed_filters(qdrant_filters, dimension),
-                    "exclude_tmdb_ids": list(seen_ids | set(watched_tmdb_ids)),
-                },
-            )
-            extra = trim_to_relevant(extra)
+            relaxed_qdrant = {
+                **relaxed_filters(qdrant_filters, dimension),
+                "exclude_tmdb_ids": list(seen_ids | set(watched_tmdb_ids)),
+            }
+            extra_dense = [
+                r for r in await qdrant.search_similar(
+                    query_vector=query_vector,
+                    limit=search_fetch_limit(intent),
+                    score_threshold=0.3,
+                    filters=relaxed_qdrant,
+                )
+                if _passes_basic_quality(r, safe_mode=intent.safe_mode)
+            ]
+            extra = trim_to_relevant(extra_dense)
+            if lexical_terms:
+                extra_lex = [
+                    r for r in await qdrant.search_similar(
+                        query_vector=query_vector,
+                        limit=search_fetch_limit(intent),
+                        score_threshold=0.3,
+                        filters={**relaxed_qdrant, "include_keywords": lexical_terms},
+                    )
+                    if _passes_basic_quality(r, safe_mode=intent.safe_mode)
+                ]
+                seen_extra = {int(r.get("metadata", {}).get("tmdb_id") or r["movie_id"]) for r in extra}
+                for r in trim_to_relevant(extra_lex):
+                    tid = int(r.get("metadata", {}).get("tmdb_id") or r["movie_id"])
+                    if tid not in seen_extra:
+                        r["lexical_match"] = True
+                        extra.append(r)
+                        seen_extra.add(tid)
             if extra:
                 for r in extra:
                     r["outside_filters"] = dimension
                 relaxed_dimension = dimension
                 trimmed = trimmed + extra
 
-    quality_filtered = [
-        r for r in trimmed
-        if (r.get("metadata", {}).get("vote_count") or 0) >= 10
-        and (r.get("metadata", {}).get("vote_average") or 0) >= 4.0
-    ]
-    return quality_filtered, relaxed_dimension
+    return trimmed, relaxed_dimension
 
 
 async def hydrate_and_rank_results(

@@ -1,8 +1,10 @@
-import logging
-import random
 import asyncio
-import math
 import functools
+import hashlib
+import json
+import logging
+import math
+import random
 from collections import Counter
 from datetime import datetime, timezone, date, timedelta
 from typing import List, Dict, Set, Optional
@@ -11,7 +13,8 @@ from sqlalchemy import select, desc, func, or_, and_
 import numpy as np
 
 from utils.anti_vector import most_anti_similar
-from utils.scoring import normalize_film_similarity_score
+from utils.genre_utils import GENERIC_GENRES
+from utils.scoring import batch_cosine_similarities, normalize_film_similarity_score
 
 from models.database import UserRating, Movie, UserCluster, MovieAvailability
 from models.schemas import FeedSection, FeedItem
@@ -243,11 +246,7 @@ GLOBAL_THEMES = [
     },
 ]
 
-# Genres too generic to be useful discriminators for cluster filtering
-GENERIC_GENRES = {"Action", "Drama", "Comedy", "Adventure", "Thriller"}
-
-# Genre exclusion pairs: (movie_must_not_have, unless_cluster_has)
-# If a movie has a niche genre the cluster doesn't, exclude it
+# Generic genres deduplicated via utils.genre_utils.GENERIC_GENRES.
 EXCLUSION_PAIRS = [
     ({"Family", "Animation"}, {"Family", "Animation"}),
     ({"Documentary"}, {"Documentary"}),
@@ -279,10 +278,10 @@ def _get_signal_c_thresholds(user_movie_count: int) -> dict:
     return next((cfg for ceil, cfg in _SIGNAL_C_TIERS if user_movie_count < ceil), _SIGNAL_C_RICH)
 
 def _score_anchor_candidate(rating, watched_date, now, watch_count: int = 1,
-                            neutral_decay: float = 0.5) -> float:
+                            neutral_decay: float = 0.5, *, is_liked: bool = False) -> float:
     """Combine rating quality, 730d recency decay (neutral_decay when undated), and rewatch boost."""
     from datetime import timezone
-    effective_rating = rating if rating is not None else 3.5
+    effective_rating = rating if rating is not None else (4.5 if is_liked else 3.5)
 
     if watched_date and watched_date.tzinfo is None:
         watched_date = watched_date.replace(tzinfo=timezone.utc)
@@ -301,11 +300,46 @@ NICHE_ERA_ALPHA = 4.0
 
 
 
-def _cosine_sim(vec, center_norm: np.ndarray) -> float:
-    """Cosine similarity against a pre-normalized unit vector."""
-    v = np.asarray(vec, dtype=np.float32)
-    denom = float(np.linalg.norm(v))
-    return float(np.dot(v, center_norm) / denom) if denom > 0 else 0.0
+async def _sample_cached_movie_ids(
+    db: AsyncSession,
+    base_id_query,
+    cache_tag: str,
+    sample_size: int,
+    *,
+    excluded_internal_ids: Set[int] = frozenset(),
+    pool_size: int = 400,
+    ttl: int = 1800,
+) -> List[int]:
+    """Sample candidate Movie.id values from a Redis-cached ranked pool instead of ORDER BY random()."""
+    pool_ids: Optional[List[int]] = None
+    cache_key = f"sample_pool:{FEED_CACHE_VERSION}:{cache_tag}"
+    r = None
+    try:
+        r = get_shared_redis()
+        raw = await r.get(cache_key)
+        if raw:
+            loaded = json.loads(raw)
+            if isinstance(loaded, list):
+                pool_ids = loaded
+    except Exception:
+        r = None
+
+    if pool_ids is None:
+        pool_ids = list(
+            (await db.execute(base_id_query.order_by(Movie.vectorbox_score.desc().nullslast()).limit(pool_size)))
+            .scalars()
+            .all()
+        )
+        if r is not None and pool_ids:
+            try:
+                await r.setex(cache_key, ttl, json.dumps(pool_ids))
+            except Exception:
+                pass
+
+    eligible = [mid for mid in pool_ids if mid not in excluded_internal_ids]
+    if not eligible:
+        return []
+    return random.sample(eligible, min(sample_size, len(eligible)))
 
 
 def _apply_exoticism_boost(score: float, original_language: str) -> float:
@@ -538,6 +572,7 @@ class RecommendationEngine:
                     watched_date=ur.watched_date,
                     now=now,
                     watch_count=getattr(ur, "watch_count", 1) or 1,
+                    is_liked=bool(getattr(ur, "is_liked", False)),
                 ),
                 ur,
                 movie,
@@ -628,13 +663,12 @@ class RecommendationEngine:
                 movie_map = {m.tmdb_id: m for m in fetched_movies}
 
                 scores_map = {res["movie_id"]: res["score"] for res in similar_results}
+                cand_vecs: Optional[Dict[int, list]] = None
                 if anti_vector_np is not None:
                     cand_ids = [tid for tid in target_ids if tid in movie_map]
-                    anti_norm = float(np.linalg.norm(anti_vector_np))
-                    if cand_ids and anti_norm > 0:
+                    if cand_ids and float(np.linalg.norm(anti_vector_np)) > 0:
                         cand_vecs = await qdrant.get_vectors_batch(cand_ids)
-                        anti_unit = anti_vector_np / anti_norm
-                        cos_by_id = {tid: _cosine_sim(vec, anti_unit) for tid, vec in cand_vecs.items()}
+                        cos_by_id = batch_cosine_similarities(cand_vecs, anti_vector_np)
                         for tid in most_anti_similar(cos_by_id):
                             scores_map[tid] = scores_map.get(tid, 0) * BYW_ANTI_VECTOR_DEMOTE_FACTOR
 
@@ -664,7 +698,14 @@ class RecommendationEngine:
                     if len(coherent) >= 5:
                         mmr_candidates = coherent
 
-                mmr_results = await self._rerank_with_mmr(mmr_candidates, 15, 0.8, pool_limit=pool_limit)
+                mmr_vecs = (
+                    cand_vecs
+                    if cand_vecs is not None and all(c["tmdb_id"] in cand_vecs for c in mmr_candidates)
+                    else None
+                )
+                mmr_results = await self._rerank_with_mmr(
+                    mmr_candidates, 15, 0.8, vectors_by_tmdb=mmr_vecs, pool_limit=pool_limit
+                )
                 score_by_id = {c["movie_id"]: c["score"] for c in mmr_results}
                 items = await hydrate_feed_items(
                     self,
@@ -699,6 +740,7 @@ class RecommendationEngine:
         provider_service: ProviderService = None,
         filters: Dict = None,
         include_shorts: bool = False,
+        excluded_movie_ids: Optional[Set[int]] = None,
     ) -> FeedSection:
         """
         Global evocative theme recommendations. Rotates through GLOBAL_THEMES.
@@ -716,7 +758,7 @@ class RecommendationEngine:
             logger.warning(f"Redis niche theme rotation failed: {e}")
 
         theme = GLOBAL_THEMES[theme_index]
-        excluded_ids = await get_excluded_movie_ids(db, user_id)
+        excluded_ids = excluded_movie_ids if excluded_movie_ids is not None else await get_excluded_movie_ids(db, user_id)
 
         from sqlalchemy.dialects.postgresql import ARRAY
         from sqlalchemy import cast, String
@@ -858,6 +900,8 @@ class RecommendationEngine:
         filters: Dict = None,
         pool_limit: int = None,
         include_shorts: bool = False,
+        excluded_movie_ids: Optional[Set[int]] = None,
+        user_center_vector=None,
     ) -> FeedSection:
         """Signal C: Hidden Gems — Score-to-Hype Filtering"""
         with _tracer.start_as_current_span("trident.signal_c.hidden_gems") as span:
@@ -871,14 +915,11 @@ class RecommendationEngine:
             user_movie_count = user_count_result.scalar() or 0
             thresholds = _get_signal_c_thresholds(user_movie_count)
             logger.info(f"[Signal C] User {user_id} has {user_movie_count} movies, using thresholds: {thresholds}")
-            
-            excluded_internal_ids = await get_excluded_movie_ids(db, user_id)
 
-            # Step 2a: the user's taste center, needed BEFORE the candidate query
-            # so the pool can be ordered by affinity instead of by score. Mean of
-            # their cluster medoids — medoids are real films, so this centre is
-            # far less hub-prone than the mean of a whole library.
-            global_center = await self._user_center_vector(user_id, db)
+            excluded_internal_ids = excluded_movie_ids if excluded_movie_ids is not None else await get_excluded_movie_ids(db, user_id)
+
+            # Step 2a: the user's taste center, needed BEFORE the candidate query.
+            global_center = user_center_vector if user_center_vector is not None else await self._user_center_vector(user_id, db)
 
             # Order the candidate pool by affinity to user's taste center so quality doesn't surface an identical canon.
             affinity_ids: List[int] = []
@@ -930,16 +971,12 @@ class RecommendationEngine:
                 return FeedSection(id="hidden_gems", title="Hidden Gems", items=[])
 
             candidate_vectors_map = await self.qdrant.get_vectors_batch([m.tmdb_id for m in candidates])
-            center_norm = (
-                global_center / (float(np.linalg.norm(global_center)) or 1.0)
-                if global_center is not None else None
-            )
+            sims_by_tmdb = batch_cosine_similarities(candidate_vectors_map, global_center) if global_center is not None else {}
 
             mmr_candidates = []
             for movie in candidates:
                 quality_score = movie.vectorbox_score / 100.0
-                vec = candidate_vectors_map.get(movie.tmdb_id) if center_norm is not None else None
-                similarity_score = _cosine_sim(vec, center_norm) if vec is not None else 0.5
+                similarity_score = sims_by_tmdb.get(movie.tmdb_id, 0.5)
                 combined_score = (quality_score * 0.7) + (similarity_score * 0.3)
                 mmr_candidates.append({
                     "movie_id": movie.id,
@@ -1049,23 +1086,33 @@ class RecommendationEngine:
         provider_service: ProviderService = None,
         filters: Dict = None,
         include_shorts: bool = False,
+        excluded_movie_ids: Optional[Set[int]] = None,
         section_id: str,
         title: str,
         clauses: list,
         fetch_limit: int,
         contrib_type: str,
         contrib_label: str,
+        cache_scope: str = "",
     ) -> Optional[FeedSection]:
-        """Shared random-sampled discovery section builder."""
-        excluded_internal_ids = await get_excluded_movie_ids(db, user_id)
-        q = apply_rail_filters(
-            select(Movie).where(*movie_quality_gate(include_shorts)).where(*clauses),
+        """Shared Redis-sampled discovery section builder (avoids ORDER BY random())."""
+        excluded_internal_ids = excluded_movie_ids if excluded_movie_ids is not None else await get_excluded_movie_ids(db, user_id)
+        base_id_q = apply_rail_filters(
+            select(Movie.id).where(*movie_quality_gate(include_shorts)).where(*clauses),
             filters,
         )
-        if excluded_internal_ids:
-            q = q.where(Movie.id.notin_(excluded_internal_ids))
-        candidates = (await db.execute(q.order_by(func.random()).limit(fetch_limit))).scalars().all()
-        sample = [m for m in candidates if m.tmdb_id not in seen_ids][:10]
+        sig = hashlib.md5(
+            json.dumps({"s": section_id, "c": cache_scope, "f": filters or {}, "sh": include_shorts}, sort_keys=True, default=str).encode()
+        ).hexdigest()[:12]
+        sampled_ids = await _sample_cached_movie_ids(
+            db, base_id_q, f"{section_id}:{sig}", fetch_limit, excluded_internal_ids=excluded_internal_ids
+        )
+        if not sampled_ids:
+            return None
+        candidates = (await db.execute(select(Movie).where(Movie.id.in_(sampled_ids)))).scalars().all()
+        by_id = {m.id: m for m in candidates}
+        ordered = [by_id[mid] for mid in sampled_ids if mid in by_id]
+        sample = [m for m in ordered if m.tmdb_id not in seen_ids][:10]
         if not sample:
             return None
         items = await hydrate_feed_items(
@@ -1086,16 +1133,19 @@ class RecommendationEngine:
         provider_service: ProviderService = None,
         filters: Dict = None,
         include_shorts: bool = False,
+        excluded_movie_ids: Optional[Set[int]] = None,
+        genre_preferences=None,
     ) -> Optional[FeedSection]:
         """Wildcard Section: Outside Your Comfort Zone (excludes top-3 rating-weighted genres)."""
         from services.clustering_service import ClusteringService
-        prefs = await ClusteringService.get_user_genre_preferences(user_id, db)
+        prefs = genre_preferences if genre_preferences is not None else await ClusteringService.get_user_genre_preferences(user_id, db)
         excluded_genres = [g for g, _ in prefs[:3]]
         if not excluded_genres:
             return None
         return await self._random_discovery_section(
             user_id, db, tmdb, seen_ids, country,
             provider_service=provider_service, filters=filters, include_shorts=include_shorts,
+            excluded_movie_ids=excluded_movie_ids,
             section_id="wildcard", title="Outside Your Comfort Zone",
             clauses=[
                 Movie.vectorbox_score >= 45,
@@ -1104,6 +1154,7 @@ class RecommendationEngine:
                 ~Movie.genres.overlap(excluded_genres),
             ],
             fetch_limit=50, contrib_type="vibe", contrib_label="Outside your comfort zone",
+            cache_scope=",".join(sorted(excluded_genres)),
         )
 
     async def get_random_recommendations_section(
@@ -1116,11 +1167,13 @@ class RecommendationEngine:
         provider_service: ProviderService = None,
         filters: Dict = None,
         include_shorts: bool = False,
+        excluded_movie_ids: Optional[Set[int]] = None,
     ) -> Optional[FeedSection]:
         """Random Picks."""
         return await self._random_discovery_section(
             user_id, db, tmdb, seen_ids, country,
             provider_service=provider_service, filters=filters, include_shorts=include_shorts,
+            excluded_movie_ids=excluded_movie_ids,
             section_id="random_picks", title="Random Picks",
             clauses=[Movie.vectorbox_score.between(1, 99)],
             fetch_limit=30, contrib_type="crowd", contrib_label="High quality discovery",
@@ -1306,6 +1359,8 @@ class RecommendationEngine:
         seen_ids: Set[int],
         country: str,
         provider_service: ProviderService = None,
+        user_center_vector=None,
+        genre_preferences=None,
     ) -> FeedSection:
         """
         Upcoming movies personalized to user taste.
@@ -1316,13 +1371,8 @@ class RecommendationEngine:
         from sqlalchemy import cast, String
         today = date.today()
 
-        # Top-5 most-loved genres (rating-weighted). Wider net than niche_picks /
-        # wildcard because upcoming is mainly mainstream + we want enough films
-        # in the pool — the old path of UNION-of-all-clusters yielded 11 genres
-        # for user 212 (essentially no filter), while top-3 was too tight on
-        # user 210 (cut Star Wars, Avatar etc. from the upcoming pool).
         from services.clustering_service import ClusteringService
-        prefs = await ClusteringService.get_user_genre_preferences(user_id, db)
+        prefs = genre_preferences if genre_preferences is not None else await ClusteringService.get_user_genre_preferences(user_id, db)
         user_genres = [g for g, _ in prefs[:5]]
 
         query = (
@@ -1376,14 +1426,14 @@ class RecommendationEngine:
         headline_ids = {m.tmdb_id for m in headlines}
         tail = [m for m in candidates if m.tmdb_id not in headline_ids]
         if tail:
-            center = await self._user_center_vector(user_id, db)
+            center = user_center_vector if user_center_vector is not None else await self._user_center_vector(user_id, db)
             if center is not None:
                 vecs = await self.qdrant.get_vectors_batch([m.tmdb_id for m in tail])
                 if vecs:
-                    cn = center / (float(np.linalg.norm(center)) or 1.0)
+                    sims_by_tmdb = batch_cosine_similarities(vecs, center)
                     tail = sorted(
                         tail,
-                        key=lambda m: _cosine_sim(vecs[m.tmdb_id], cn) if m.tmdb_id in vecs else -1.0,
+                        key=lambda m: sims_by_tmdb.get(m.tmdb_id, -1.0),
                         reverse=True,
                     )
         candidates = [m for m in (headlines + tail)[:20] if m.tmdb_id not in seen_ids]

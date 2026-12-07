@@ -145,21 +145,16 @@ class TMDBClient:
         self._lock = asyncio.Lock() # Added lock
     
     async def close(self):
-        """Full cleanup: Redis + httpx (whichever this client owns). `aclose()` is an alias.
-
-        Previously closed only httpx, so callers using close() leaked the Redis
-        connection — Redis is now folded in so both methods do the same thing.
-        """
-        if self.redis_client:
-            await self.redis_client.close()
-            self.redis_client = None
+        """Full cleanup: detach shared Redis handle and close owned httpx pool."""
+        self.redis_client = None
         if not self._external_client and self.client:
             await self.client.aclose()
-    
+
     async def _get_redis(self) -> redis.Redis:
-        """Get or create Redis connection."""
+        """Return the shared loop-scoped Redis client."""
         if not self.redis_client:
-            self.redis_client = redis.from_url(self.redis_url, encoding="utf-8", decode_responses=True)
+            from services.cache_service import get_shared_redis
+            self.redis_client = get_shared_redis(self.redis_url)
         return self.redis_client
 
     async def _cached_fetch(self, cache_key: str, ttl: timedelta, fetch_fn, *, default=None):

@@ -218,6 +218,7 @@ async def enrich_embeddings_via_groq(
     limit: int = None,
     model_only: str = None,
     model_chain_override: list[str] | None = None,
+    llm_batch_size: int = 5,
 ):
     """
     Re-processes movies where has_enriched_embedding is False.
@@ -227,14 +228,18 @@ async def enrich_embeddings_via_groq(
         model_only: Force a single model (mutually exclusive with model_chain_override).
         model_chain_override: Restrict the fallback chain to a custom list of model IDs
             (e.g. the top-4 for --smart). Forwarded to generate_cinematic_description.
+        llm_batch_size: Films packed per LLM request (5-10 saves prompt tokens under Groq 8k TPM;
+            1 disables batching).
     """
     import sys
     from openai import AsyncOpenAI
     from services.cinematic_enricher import (
         generate_cinematic_description,
+        generate_cinematic_descriptions_batch,
         DailyLimitExhausted,
         MIN_OVERVIEW_CHARS,
     )
+    llm_batch_size = max(1, min(10, int(llm_batch_size or 1)))
 
     groq_client = create_async_llm_client(timeout=40.0)
     if not groq_client:
@@ -291,6 +296,34 @@ async def enrich_embeddings_via_groq(
         for batch_start in range(0, len(candidates), batch_size):
             batch = candidates[batch_start:batch_start + batch_size]
 
+            # Generate descriptions in sub-batches of `llm_batch_size` (default 5)
+            # to share the v2 system/style prompt across films under Groq 8k TPM.
+            descs_by_tmdb: dict[int, tuple[str, str | None]] = {}
+            if llm_batch_size > 1:
+                for sub_start in range(0, len(batch), llm_batch_size):
+                    sub = batch[sub_start:sub_start + llm_batch_size]
+                    payload_meta = [
+                        {
+                            "tmdb_id": m.tmdb_id,
+                            "title": m.title or "",
+                            "overview": m.overview or "",
+                            "genres": m.genres or [],
+                            "keywords": m.keywords or [],
+                            "directors": m.directors or [],
+                            "cast": m.cast or [],
+                            "year": m.year or 0,
+                        }
+                        for m in sub
+                    ]
+                    descs_by_tmdb.update(
+                        await generate_cinematic_descriptions_batch(
+                            payload_meta,
+                            groq_client,
+                            force_model=model_only,
+                            model_chain_override=model_chain_override,
+                        )
+                    )
+
             for movie in batch:
                 total_processed += 1
                 try:
@@ -308,8 +341,10 @@ async def enrich_embeddings_via_groq(
                             model_chain_override=model_chain_override,
                         )
 
-                    # Generate cinematic description — returns (description, model_id).
-                    description, model_used = await _generate()
+                    if movie.tmdb_id in descs_by_tmdb:
+                        description, model_used = descs_by_tmdb[movie.tmdb_id]
+                    else:
+                        description, model_used = await _generate()
 
                     # model_used is None == every model in the chain returned the
                     # crude legacy concatenation. That happens for two very
@@ -591,6 +626,12 @@ if __name__ == "__main__":
              "--chain qwen3.8-27b,oss-120 --parallel"
     )
     parser.add_argument(
+        "--llm-batch-size",
+        type=int,
+        default=5,
+        help="Films packed per LLM enrichment request (1-10, default 5)."
+    )
+    parser.add_argument(
         "--reset-enrichment",
         action="store_true",
         help="Reset has_enriched_embedding=False and enriched_by_model=None for ALL movies. "
@@ -655,6 +696,7 @@ if __name__ == "__main__":
             limit=args.limit,
             model_only=model_only_id,
             model_chain_override=chain_override,
+            llm_batch_size=args.llm_batch_size,
         ))
     else:
         asyncio.run(enrich_vectors(missing_only=not args.all, limit=args.limit))

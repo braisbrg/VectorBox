@@ -101,28 +101,19 @@ def query_vector(text: str) -> dict[int, float]:
 
 
 def payload_text(payload: dict, *, title_boost: int = 3) -> str:
-    """Lo mismo que `movie_text`, pero desde el payload de Qdrant.
-
-    Existe para que CUALQUIER escritura de un punto pueda re-generar su vector
-    sparse sin consultar Postgres. Hace falta porque un upsert que sólo trae el
-    denso BORRA el sparse del punto — comprobado — así que un re-enriquecido o
-    un re-sync de VBS iría desnudando el índice léxico en silencio, que es
-    exactamente el fallo que CLAUDE.md documenta para `has_enriched_embedding`.
-
-    Indexa MENOS texto que `movie_text`: el payload no lleva `original_title`,
-    `collection_name` ni `cinematic_description`. La diferencia es real y está
-    acotada — "james bond" encuentra las Bond por `collection_name`, así que una
-    película reescrita pierde esa vía hasta que se vuelva a pasar la migración.
-    Igualar ambas fuentes exige añadir campos al payload y tocar los cuatro
-    escritores; es trabajo aparte, no un descuido.
-    """
+    """Parity version of `movie_text` built strictly from a Qdrant payload dict."""
     parts: list[str] = []
     for _ in range(title_boost):
-        parts += [payload.get("title") or "", payload.get("title_es") or ""]
+        parts += [
+            payload.get("title") or "",
+            payload.get("original_title") or "",
+            payload.get("title_es") or "",
+        ]
     for key in ("directors", "cast", "keywords", "genres"):
         value = payload.get(key) or []
         parts.append(" ".join(value[:8] if key == "cast" else value))
-    parts.append(payload.get("overview") or "")
+    parts.append(payload.get("collection_name") or "")
+    parts.append(payload.get("cinematic_description") or payload.get("overview") or "")
     return " ".join(p for p in parts if p)
 
 

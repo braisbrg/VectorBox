@@ -2,7 +2,7 @@ import asyncio
 import logging
 import re
 import unicodedata
-from typing import List, Literal, Optional
+from typing import Dict, List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, constr
 from sqlalchemy import case, func, nulls_last, or_, select
@@ -34,13 +34,16 @@ from services.magic_search_ranking import (
 )
 from services.nlp_search import (
     MovieSearchIntent,
+    _query_names_a_language,
     detectar_watchlist,
     finalize_intent,
     parse_failed,
     parse_user_intent_cached,
+    try_parse_simple_intent,
 )
 from services.provider_service import ProviderService
 from services.qdrant_service import QdrantService
+from services.recommendation_engine import movie_quality_gate
 from services.search_pipeline import (
     AUDIENCE_SELECTION_REASONING,
     CATALOGUE_SELECTION_REASONING,
@@ -107,6 +110,89 @@ async def _item_to_item_search(
 ) -> Optional[SearchResponse]:
     payload = await _item_to_item_search_dict(movie_id, movie_title, qdrant, watchlist_ids)
     return SearchResponse(**payload) if payload else None
+
+
+_NON_TITLE_MARKERS = (
+    ",", "?", "¿", "pelicula", "película", "pelis", "movies", "films",
+    "algo ", "something ", "para ver", "to watch", "como ", "like ",
+    "sobre ", "about ", "sin ", "without ", "de los ", "from the ",
+    "años ", "hidden gem", "joya", "clasic", "clásic", "classic",
+    "best ", "mejor", "acclaimed", "aclamad", "terror ", "horror ",
+    "comedia ", "comedy ", "sci-fi", "sci fi",
+)
+
+
+def _could_be_exact_title(query: str) -> bool:
+    """True only when `query` looks like a film title rather than a prose search."""
+    q = (query or "").strip()
+    if not q or len(q) > 45 or len(q.split()) > 6:
+        return False
+    low = q.lower()
+    if any(m in low for m in _NON_TITLE_MARKERS):
+        return False
+    if re.search(r"\b(?:19|20)?[2-9]0s\b", low):
+        return False
+    return True
+
+
+_DIRECTOR_PREFIX_RE = re.compile(
+    r"^(?:pel[ií]culas?|pelis|cine|movies?|films?)\s+(?:de|by|of|directed\s+by)\s+",
+    re.IGNORECASE,
+)
+
+
+async def _try_director_fast_path(
+    db: AsyncSession,
+    query: str,
+    watchlist_ids: List[int],
+    watched_tmdb_ids: Optional[List[int]] = None,
+) -> Optional[SearchResponse]:
+    """Resolve an unambiguous single-director query in Postgres without calling Groq."""
+    if try_parse_simple_intent(query) is not None:
+        return None
+    stripped = _DIRECTOR_PREFIX_RE.sub("", (query or "").strip()).strip()
+    if not stripped or len(stripped) < 4 or len(stripped.split()) > 4:
+        return None
+    if any(ch.isdigit() for ch in stripped) or _query_names_a_language(stripped):
+        return None
+    low = stripped.lower()
+    if any(m in low for m in _NON_TITLE_MARKERS):
+        return None
+
+    stmt = (
+        select(Movie)
+        .where(*movie_quality_gate())
+        .where(func.array_to_string(Movie.directors, "|").icontains(stripped, autoescape=True))
+        .order_by(nulls_last(Movie.vectorbox_score.desc()))
+        .limit(24)
+    )
+    if watchlist_ids:
+        stmt = stmt.where(Movie.tmdb_id.in_(watchlist_ids))
+    rows = (await db.execute(stmt)).scalars().all()
+    if not rows:
+        return None
+
+    matched = {n for m in rows for n in (m.directors or []) if low in n.lower()}
+    if len(matched) != 1:
+        return None
+    director_name = next(iter(matched))
+    exact_full = director_name.lower() == low
+    single_token_ok = len(stripped.split()) == 1 and _names_one_director([m.directors for m in rows], low)
+    if not (exact_full or single_token_ok):
+        return None
+
+    excluded = set(watched_tmdb_ids or [])
+    picks = [m for m in rows if m.tmdb_id not in excluded][:12]
+    if len(picks) < 2:
+        return None
+    return SearchResponse(
+        results=_catalogue_results(picks),
+        intent={
+            "semantic_query": f"Directed by {director_name}",
+            "reasoning": f"Director fast-path: {director_name}",
+        },
+        watchlist_applied=bool(watchlist_ids),
+    )
 
 
 async def _pick_reference_movie(db: AsyncSession, needle: str, *, substring: bool):
@@ -181,30 +267,48 @@ async def _run_natural_search(
                     )
 
         # 0. Exact title -> Item-to-item shortcut (free, no LLM).
-        local_movie = await _pick_reference_movie(db, search_req.query, substring=False)
-        if local_movie:
-            res = await _item_to_item_search(local_movie.tmdb_id, local_movie.title, qdrant, watchlist_ids)
-            if res:
-                return res
-        else:
-            tmdb_hits = (await tmdb._make_request("/search/movie", {"query": search_req.query}) or {}).get("results") or []
-            if tmdb_hits and tmdb_hits[0]["title"].lower() == search_req.query.lower():
-                res = await _item_to_item_search(tmdb_hits[0]["id"], tmdb_hits[0]["title"], qdrant, watchlist_ids)
+        if _could_be_exact_title(search_req.query):
+            local_movie = await _pick_reference_movie(db, search_req.query, substring=False)
+            if local_movie:
+                res = await _item_to_item_search(local_movie.tmdb_id, local_movie.title, qdrant, watchlist_ids)
                 if res:
                     return res
+            else:
+                tmdb_hits = (await tmdb._make_request("/search/movie", {"query": search_req.query}) or {}).get("results") or []
+                if tmdb_hits and tmdb_hits[0]["title"].lower() == search_req.query.lower():
+                    res = await _item_to_item_search(tmdb_hits[0]["id"], tmdb_hits[0]["title"], qdrant, watchlist_ids)
+                    if res:
+                        return res
 
-        # 1. Parse intent (or use forced_intent)
+        watched_tmdb_ids: list[int] = []
+        if current_user is not None:
+            watched_rows = await db.execute(
+                select(Movie.tmdb_id)
+                .join(UserRating, Movie.id == UserRating.movie_id)
+                .where(UserRating.user_id == current_user.user_id)
+                .where(or_(UserRating.rating.isnot(None), UserRating.is_liked.is_(True), UserRating.is_watched.is_(True)))
+            )
+            watched_tmdb_ids = [r[0] for r in watched_rows.all() if r[0] is not None]
+
+        # 1. Parse intent (forced_intent -> deterministic fast-paths -> cached/semantic/LLM)
         if search_req.forced_intent:
             intent = search_req.forced_intent
         else:
-            try:
-                intent = await parse_user_intent_cached(redis, search_req.query)
-            except Exception as e:
-                logger.warning(f"Groq intent parsing failed, falling back: {e}")
-                intent = finalize_intent(
-                    MovieSearchIntent(semantic_query=search_req.query, reasoning="LLM unavailable"),
-                    search_req.query,
-                )
+            director_res = await _try_director_fast_path(db, search_req.query, watchlist_ids, watched_tmdb_ids)
+            if director_res is not None:
+                return director_res
+            simple_intent = try_parse_simple_intent(search_req.query)
+            if simple_intent is not None:
+                intent = simple_intent
+            else:
+                try:
+                    intent = await parse_user_intent_cached(redis, search_req.query, embedding_service=embedding_service)
+                except Exception as e:
+                    logger.warning(f"Groq intent parsing failed, falling back: {e}")
+                    intent = finalize_intent(
+                        MovieSearchIntent(semantic_query=search_req.query, reasoning="LLM unavailable"),
+                        search_req.query,
+                    )
 
         if intent.reference_movie:
             ref_movie = await _pick_reference_movie(db, intent.reference_movie, substring=True)
@@ -241,16 +345,6 @@ async def _run_natural_search(
                 text_override=intent.semantic_query,
             ).tolist(),
         )
-
-        watched_tmdb_ids: list[int] = []
-        if current_user is not None:
-            watched_rows = await db.execute(
-                select(Movie.tmdb_id)
-                .join(UserRating, Movie.id == UserRating.movie_id)
-                .where(UserRating.user_id == current_user.user_id)
-                .where(or_(UserRating.rating.isnot(None), UserRating.is_liked.is_(True), UserRating.is_watched.is_(True)))
-            )
-            watched_tmdb_ids = [r[0] for r in watched_rows.all() if r[0] is not None]
 
         qdrant_filters = build_qdrant_filters(intent, watchlist_ids, watched_tmdb_ids)
 
@@ -308,7 +402,8 @@ async def _run_natural_search(
 
         # 5. Trim, relax if short, hydrate, rank, and optional Tier-2 deep analysis
         raw_results, relaxed_dimension = await relax_and_trim_results(
-            raw_results, intent, qdrant, query_vector, qdrant_filters, watched_tmdb_ids
+            raw_results, intent, qdrant, query_vector, qdrant_filters, watched_tmdb_ids,
+            lexical_terms=lexical_terms,
         )
         results = await hydrate_and_rank_results(
             raw_results,
