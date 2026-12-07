@@ -463,7 +463,11 @@ class RecommendationService:
                 select(Movie)
                 .join(UserRating, Movie.id == UserRating.movie_id)
                 .where(UserRating.user_id == user_id, or_(UserRating.rating >= 4.0, UserRating.is_liked.is_(True)))
-                .order_by(desc(UserRating.rating), desc(UserRating.watched_date).nullslast())
+                .order_by(
+                    desc(UserRating.rating).nullslast(),
+                    desc(UserRating.is_liked).nullslast(),
+                    desc(UserRating.watched_date).nullslast(),
+                )
                 .limit(SIGNAL_C_MAX_SEEDS)
             )
         ).scalars().all()
