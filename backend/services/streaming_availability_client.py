@@ -96,6 +96,26 @@ class StreamingAvailabilityClient:
         except (TypeError, ValueError):
             pass
 
+    async def _get_json(self, path: str, *, log_label: str, params: Optional[dict] = None) -> Optional[dict]:
+        """Shared HTTP GET with quota header recording and error accounting (off-request only)."""
+        if not self.enabled:
+            logger.info("[streaming] MOVIEOFTHENIGHT_API_KEY no configurada — nada que hacer")
+            return None
+        try:
+            r = await self._client.get(path, params=params)
+            self.requests_made += 1
+            self._registrar_cuota(r.headers)
+            r.raise_for_status()
+            return r.json()
+        except httpx.HTTPStatusError as e:
+            logger.error(f"[streaming] {log_label}: HTTP {e.response.status_code}")
+            self.errors += 1
+            return None
+        except Exception as e:
+            logger.error(f"[streaming] {log_label}: {type(e).__name__} {e}")
+            self.errors += 1
+            return None
+
     async def fetch_changes(
         self,
         country: str,
@@ -103,13 +123,7 @@ class StreamingAvailabilityClient:
         catalogs: List[str],
         max_pages: int = 4,
     ) -> List[dict]:
-        """Devuelve [{tmdb_id, service, change_type, option_type, effective_at, link}].
-
-        `max_pages` acota el gasto: cada página es UNA petición de las 1000 del mes, y la
-        API pagina de 25 en 25 con cursor. Cuatro páginas por tipo y país son 100 cambios,
-        de sobra para un día — y si un día hubiera más, se recogen en la pasada siguiente
-        en vez de vaciar la cuota de golpe.
-        """
+        """Devuelve [{tmdb_id, service, change_type, option_type, effective_at, link}]."""
         if not self.enabled:
             logger.info("[streaming] MOVIEOFTHENIGHT_API_KEY no configurada — nada que hacer")
             return []
@@ -123,30 +137,14 @@ class StreamingAvailabilityClient:
                 "item_type": "show",
                 "show_type": "movie",
                 "catalogs": ",".join(catalogs),
-                # `desc` y no `asc`: con ascendente se piden las MÁS ANTIGUAS de la
-                # ventana, y con `max_pages` cortando a 100 nunca se llega a las de
-                # hoy. Así llegaron 42 "novedades" del 13-17 de julio, un mes viejas,
-                # el 2026-08-12. Para `expiring` da igual el orden —la ventana entera
-                # es futura— pero para `new` es la diferencia entre novedad y archivo.
                 "order_direction": "desc",
             }
             if cursor:
                 params["cursor"] = cursor
-            try:
-                r = await self._client.get("/changes", params=params)
-                self.requests_made += 1
-                self._registrar_cuota(r.headers)
-                r.raise_for_status()
-            except httpx.HTTPStatusError as e:
-                logger.error(f"[streaming] {change_type} {country}: HTTP {e.response.status_code}")
-                self.errors += 1
-                break
-            except Exception as e:
-                logger.error(f"[streaming] {change_type} {country}: {type(e).__name__} {e}")
-                self.errors += 1
+            data = await self._get_json("/changes", log_label=f"{change_type} {country}", params=params)
+            if not data:
                 break
 
-            data = r.json()
             shows = data.get("shows") or {}
             for c in data.get("changes") or []:
                 show = shows.get(str(c.get("showId"))) or {}
@@ -167,6 +165,58 @@ class StreamingAvailabilityClient:
             if not cursor:
                 break
         return salida
+
+    async def fetch_top_shows(
+        self,
+        country: str,
+        service: str,
+        show_type: str = "movie",
+    ) -> List[dict]:
+        """Fetch service Top-10 chart via GET /shows/top (strictly off-request batch use)."""
+        data = await self._get_json(
+            "/shows/top",
+            log_label=f"top_shows {country}/{service}",
+            params={"country": country.lower(), "service": service.lower(), "show_type": show_type},
+        )
+        if not data:
+            return []
+        raw_items = data if isinstance(data, list) else (data.get("shows") or data.get("results") or [])
+        out: List[dict] = []
+        for idx, show in enumerate(raw_items, 1):
+            if not isinstance(show, dict):
+                continue
+            tmdb_id = _tmdb_id_de(show.get("tmdbId"))
+            if tmdb_id is None:
+                continue
+            out.append({
+                "tmdb_id": tmdb_id,
+                "service": service.lower(),
+                "rank": idx,
+                "title": show.get("title") or "",
+                "year": show.get("releaseYear"),
+            })
+        return out
+
+    async def fetch_country_services(self, country: str) -> Dict[str, dict]:
+        """Fetch available streaming services for a country via GET /countries/{country}."""
+        cc = country.lower()
+        data = await self._get_json(f"/countries/{cc}", log_label=f"country {cc}")
+        if not data:
+            return {}
+        services_raw = data.get("services") or {}
+        entries = services_raw.values() if isinstance(services_raw, dict) else services_raw
+        out: Dict[str, dict] = {}
+        for svc in entries:
+            if not isinstance(svc, dict) or not svc.get("id"):
+                continue
+            sid = str(svc["id"]).lower()
+            out[sid] = {
+                "id": sid,
+                "name": svc.get("name") or nombre_servicio(sid),
+                "home_page": svc.get("homePage"),
+                "tmdb_provider_id": SERVICE_TO_TMDB_PROVIDER.get(sid),
+            }
+        return out
 
 
 def _tmdb_id_de(valor: Optional[str]) -> Optional[int]:

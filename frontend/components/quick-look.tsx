@@ -118,11 +118,17 @@ export function QuickLook({ film, context, onClose }: QuickLookProps) {
                                 <div className="mt-1 font-mono text-[10px] text-fg-3">
                                     {film.year || "????"}{runtimeStr ? ` · ${runtimeStr}` : ""}
                                 </div>
-                                {(director || detail?.imdb_rating != null) && (
+                                {(director || detail?.imdb_rating != null || detail?.user_state?.is_watched) && (
                                     <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[10px] text-fg-2">
                                         {director && <span>dir. {director}</span>}
                                         {detail?.imdb_rating != null && <span className="text-fg-3">IMDb {detail.imdb_rating}</span>}
                                         {detail?.metacritic_rating != null && <span className="text-fg-3">Meta {detail.metacritic_rating}</span>}
+                                        {detail?.user_state?.is_watched && (
+                                            <span className="inline-flex items-center gap-1 border border-border-2 px-1.5 py-0.5 text-[9px] uppercase text-primary">
+                                                <Check size={10} /> {t("ql.already_seen")}
+                                                {detail.user_state.rating != null ? ` · ${detail.user_state.rating}★` : ""}
+                                            </span>
+                                        )}
                                     </div>
                                 )}
                                 {genres.length > 0 && (
@@ -147,6 +153,16 @@ export function QuickLook({ film, context, onClose }: QuickLookProps) {
                                 )}
                                 {displayOverview && (
                                     <p className="mt-3 line-clamp-4 font-mono text-[11px] leading-relaxed text-fg-2">{displayOverview}</p>
+                                )}
+                                {detail?.user_state?.review?.trim() && (
+                                    <div className="mt-2.5 border-l-2 border-primary bg-bg-3 px-2.5 py-2">
+                                        <div className="mb-1 font-mono text-[9px] uppercase tracking-widest text-primary">
+                                            {t("ql.your_review")}
+                                        </div>
+                                        <p className="line-clamp-3 font-mono text-[11px] leading-relaxed text-fg-2">
+                                            {detail.user_state.review.trim()}
+                                        </p>
+                                    </div>
                                 )}
                                 {detail?.tagline && <p className="mt-2 font-mono text-[10px] text-primary">“{detail.tagline}”</p>}
                             </div>

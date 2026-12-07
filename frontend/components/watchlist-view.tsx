@@ -5,13 +5,14 @@
 // (provider in the card HUD instead of ★). Real data via getWatchlist.
 // Leaving-soon cell omitted: no provider-expiry data in the backend yet.
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { m } from "framer-motion";
-import { Dices, Loader2, SlidersHorizontal, X } from "lucide-react";
+import { Dices, Loader2, Search, SlidersHorizontal, X } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { getLetterboxdUrl, getWatchlist, getWatchlistRandom } from "@/lib/api";
+import { FeedItem, getLetterboxdUrl, getWatchlist, getWatchlistIndex, getWatchlistRandom } from "@/lib/api";
 import { getProvidersForCountry } from "@/lib/constants";
+import { filterAndRankWatchlist } from "@/lib/watchlist-search";
 import { SubScreenHeader } from "@/components/shell/sub-screen-header";
 import { useLanguage } from "@/components/language-provider";
 import { MovieCard } from "@/components/ui/movie-card";
@@ -198,6 +199,7 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
     const router = useRouter();
     const [showFilters, setShowFilters] = useState(false);
     const [sheetOpen, setSheetOpen] = useState(false);
+    const [searchQuery, setSearchQuery] = useState("");
     const [page, setPage] = useState(1);
     const LIMIT = 20;
     const [filters, setFilters] = useState<WatchlistFilters>(() => {
@@ -269,6 +271,32 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
     const totalMin = stats?.total_runtime_min ?? 0;
     const extraFilterCount = [filters.runtimeMax, filters.yearMin, filters.yearMax, filters.minRating].filter(Boolean).length;
 
+    const isSearching = searchQuery.trim().length > 0;
+    const { data: indexData, isFetching: indexFetching } = useQuery({
+        queryKey: ["watchlist-index", userId, countryCode, !!filters.includeWatched],
+        queryFn: () => getWatchlistIndex(countryCode, !!filters.includeWatched),
+        enabled: userId > 0,
+        staleTime: 5 * 60 * 1000,
+    });
+
+    const searchedItems: FeedItem[] = useMemo(() => {
+        if (!isSearching || !indexData?.items) return [];
+        return filterAndRankWatchlist(indexData.items, searchQuery, filters).map((item) => ({
+            id: item.id,
+            title: item.title,
+            title_es: item.title_es,
+            poster_url: item.poster_url ?? undefined,
+            year: item.year,
+            runtime: item.runtime,
+            overview: item.overview,
+            overview_es: item.overview_es,
+            vectorbox_score: item.vectorbox_score ?? undefined,
+            streaming_providers: item.streaming_providers,
+            match_score: null,
+            contributors: [],
+        }));
+    }, [isSearching, indexData?.items, searchQuery, filters]);
+
     if (isLoading && !data) {
         return (
             <div className="flex items-center justify-center py-20">
@@ -338,6 +366,40 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
                 </div>
             </div>
 
+            {/* INSTANT CLIENT SEARCH */}
+            <div className="flex items-center gap-2 border border-border-2 bg-bg-2 px-3 py-2 focus-within:border-primary">
+                <Search className="size-4 shrink-0 text-fg-3" aria-hidden />
+                <input
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                        if (e.key === "Escape" && searchQuery) {
+                            e.preventDefault();
+                            setSearchQuery("");
+                        }
+                    }}
+                    placeholder={t("wl.search_placeholder")}
+                    aria-label={t("wl.search_placeholder")}
+                    className="min-w-0 flex-1 bg-transparent font-mono text-base text-fg placeholder:text-fg-3 focus:outline-none lg:text-xs"
+                />
+                {isSearching && (
+                    <span className="shrink-0 font-mono text-[10px] uppercase tracking-[0.08em] text-primary">
+                        {indexFetching && !indexData ? "…" : `${searchedItems.length} ${t("wl.search_matches")}`}
+                    </span>
+                )}
+                {searchQuery && (
+                    <button
+                        type="button"
+                        onClick={() => setSearchQuery("")}
+                        aria-label={t("wl.search_clear")}
+                        className="flex size-6 shrink-0 items-center justify-center text-fg-3 transition-colors hover:text-primary"
+                    >
+                        <X className="size-3.5" />
+                    </button>
+                )}
+            </div>
+
             {/* FILTER BAR — provider segs · sort · filters toggle (desktop; mobile uses the FAB sheet) */}
             <div className="hidden flex-wrap items-center gap-3 lg:flex">
                 <ProviderPills countryCode={countryCode} streaming={filters.streaming} onUpdate={updateFilters} />
@@ -403,7 +465,37 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
             </BottomSheet>
 
             {/* GRID */}
-            {!data || data.items.length === 0 ? (
+            {isSearching ? (
+                indexFetching && !indexData ? (
+                    <div className="flex items-center justify-center py-16">
+                        <Loader2 className="size-8 animate-spin text-primary" />
+                    </div>
+                ) : searchedItems.length === 0 ? (
+                    <div className="border border-dashed border-border-2 bg-bg-2 p-10 text-center">
+                        <p className="font-display text-lg uppercase text-fg-3">{t("wl.search_empty")}</p>
+                        <p className="mt-2 font-mono text-[11px] text-fg-3">{t("wl.empty_filtered")}</p>
+                    </div>
+                ) : (
+                    <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5">
+                        {searchedItems.map((item) => (
+                            <MovieCard
+                                key={item.id}
+                                id={item.id}
+                                title={item.title}
+                                title_es={item.title_es}
+                                posterPath={item.poster_url}
+                                year={item.year}
+                                runtime={item.runtime}
+                                href={getLetterboxdUrl(item.id)}
+                                vectorbox_score={item.vectorbox_score}
+                                contributors={item.contributors}
+                                hudRight={(item.streaming_providers?.[0] || "—").toLowerCase()}
+                                onInspect={() => onInspect?.(item, "watchlist")}
+                            />
+                        ))}
+                    </div>
+                )
+            ) : !data || data.items.length === 0 ? (
                 <div className="border border-dashed border-border-2 bg-bg-2 p-10 text-center">
                     <p className="font-display text-lg uppercase text-fg-3">{t("wl.empty_title")}</p>
                     <p className="mt-2 font-mono text-[11px] text-fg-3">

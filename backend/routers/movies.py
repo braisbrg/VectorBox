@@ -56,19 +56,20 @@ async def _user_state(db: AsyncSession, movie_id: int, user_id) -> Optional[dict
         return None
     row = (await db.execute(
         select(UserRating.rating, UserRating.is_watched, UserRating.is_watchlist,
-               UserRating.is_liked, UserRating.is_rejected)
+               UserRating.is_liked, UserRating.is_rejected, UserRating.review)
         .where(UserRating.movie_id == movie_id)
         .where(UserRating.user_id == user_id)
     )).first()
     if not row:
         return {"is_watched": False, "is_watchlist": False, "is_liked": False,
-                "is_rejected": False, "rating": None}
+                "is_rejected": False, "rating": None, "review": None}
     return {
         "rating": row.rating,
         "is_watched": bool(row.is_watched),
         "is_watchlist": bool(row.is_watchlist),
         "is_liked": bool(row.is_liked),
         "is_rejected": bool(row.is_rejected),
+        "review": row.review,
     }
 
 

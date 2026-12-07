@@ -53,56 +53,7 @@ function Constellation() {
     );
 }
 
-/** Shared Clerk appearance — re-skins the ACTUAL Clerk form to the handoff auth
- * aesthetic (bordered mono fields, lime submit, zero radius, no glows). The page
- * supplies its own title, so Clerk's header is hidden. `variables` give concrete
- * acid values as a readable base (pre-login = acid theme); `elements` do the exact
- * look. Colors are concrete because Clerk computes hover/focus shades from them and
- * can't derive shades from oklch CSS vars. */
-export const clerkAcidAppearance = {
-    variables: {
-        borderRadius: "0px",
-        fontFamily: "'IBM Plex Mono', monospace",
-        colorPrimary: "#f7e800",
-        colorText: "#eeeeee",
-        colorTextOnPrimaryBackground: "#050505",
-        colorTextSecondary: "#b0b0b0",
-        colorNeutral: "#e5e5e5",
-        colorBackground: "#050505",
-        colorInputText: "#eeeeee",
-        colorInputBackground: "#111111",
-        colorDanger: "#ff5c5c",
-    },
-    elements: {
-        rootBox: "font-mono w-full",
-        cardBox: "w-full shadow-none",
-        card: "bg-transparent border-0 rounded-none shadow-none p-0 gap-4",
-        // Inline style — a "hidden" className loses to Clerk's own CSS; the page
-        // supplies its own title so Clerk's header must go.
-        header: { display: "none" },
-        socialButtonsBlockButton:
-            "rounded-none border border-border-2 bg-bg-2 font-mono !text-fg shadow-none hover:border-primary hover:bg-bg-3",
-        socialButtonsBlockButtonText: "font-mono !text-fg",
-        dividerLine: "bg-border-2",
-        dividerText: "font-mono text-[10px] uppercase tracking-widest !text-fg-2",
-        formFieldLabel: "font-mono text-[10px] uppercase tracking-wide !text-fg-2",
-        formFieldInput:
-            "rounded-none bg-bg-3 border border-border-2 font-mono !text-fg shadow-none focus:border-primary",
-        formFieldInputShowPasswordButton: "!text-fg-2 hover:!text-primary",
-        formFieldAction: "font-mono !text-primary hover:underline",
-        formButtonPrimary:
-            "rounded-none border border-primary bg-primary !text-primary-ink font-display font-bold uppercase tracking-widest shadow-none hover:bg-transparent hover:!text-primary",
-        footer: "bg-transparent",
-        footerActionText: "font-mono !text-fg-2",
-        footerActionLink: "font-mono !text-primary hover:underline",
-        identityPreviewText: "font-mono !text-fg",
-        identityPreviewEditButton: "!text-primary",
-        formResendCodeLink: "!text-primary",
-        otpCodeFieldInput: "rounded-none border-border-2 bg-bg-3 font-mono !text-fg",
-        alert: "rounded-none border border-danger bg-bg-2",
-        alertText: "font-mono !text-fg",
-    },
-};
+export { clerkAcidAppearance } from "@/lib/clerk-appearance";
 
 export function AuthSplit({ children }: { children: React.ReactNode }) {
     const { t } = useLanguage();

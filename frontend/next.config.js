@@ -9,6 +9,8 @@ const nextConfig = {
     NEXT_PUBLIC_APP_VERSION: require("./package.json").version,
   },
   images: {
+    loader: 'custom',
+    loaderFile: './lib/tmdb-image-loader.ts',
     remotePatterns: [
       {
         protocol: 'https',
