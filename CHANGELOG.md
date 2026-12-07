@@ -11,6 +11,12 @@ not just what changed. Where a number appears, it was taken from the running sys
 ## [Unreleased]
 
 ### Added
+- **Block 3 — Watchlist instant client search, Letterboxd `review` surfacing, Clerk global ACID skin, MOTN v4 expansion & TMDB CDN image loader (December 2026):**
+  - Added Postgres-only `GET /api/recommendations/watchlist/index` (0 TMDB calls, `.limit(2000)`) paired with accent-folded client ranking (`frontend/lib/watchlist-search.ts`) and live instant search UI in `frontend/components/watchlist-view.tsx`.
+  - Surfaced private Letterboxd `review` notes in `GET /api/movies/{tmdb_id}` (`_user_state`), `frontend/app/(app)/movie/[id]/page.tsx`, and `frontend/components/quick-look.tsx` (alongside watched badge + `+ watchlist` visibility per `E025`), and updated `frontend/app/privacy/page.tsx` (`December 7, 2026`) for reviews, `vb_anon_session`, Clerk IDs, and K-Means/medoid clustering.
+  - Extracted Core 3 `clerkAcidAppearance` (`frontend/lib/clerk-appearance.ts`) and wired it into `ClerkProvider` (`frontend/app/layout.tsx`) to style global `<UserButton>`/`<UserProfile>` popovers/modals alongside `/login` and `/register`.
+  - Added off-request MovieOfTheNight v4 endpoints (`fetch_top_shows`, `fetch_country_services` with shared quota header tracking) to `backend/services/streaming_availability_client.py`.
+  - Switched `frontend/next.config.js` to a direct TMDB bucket CDN loader (`frontend/lib/tmdb-image-loader.ts`) bypassing runtime `/_next/image` optimization overhead.
 - **Frontend UI polish, WCAG 2.2 accessibility, SEO & CWV pass (`feature/ui-impeccable-polish`):**
   - Added `frontend/hooks/useDialogA11y.ts` with top-of-stack `Escape` handling, focus trapping, and focus restoration across `QuickLook`, `MagicBoxModal`, `BottomSheet`, `ShareCardModal`, `PairCardModal`, `AppTooltip`/`InfoTooltip`, `ProgressModal`, and `OnboardingSearchModal`.
   - Added SEO metadata (`metadataBase`, OpenGraph, Twitter card, JSON-LD `WebApplication` on `/`) plus `frontend/app/robots.ts` and `frontend/app/sitemap.ts` (`25/25` Next.js build routes).

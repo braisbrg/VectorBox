@@ -8,7 +8,7 @@ import asyncio
 
 from config import get_db, AsyncSessionLocal
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from models.database import UserRating, Movie, UserCluster
+from models.database import MovieAvailability, UserRating, Movie, UserCluster
 from models.schemas import (
     FeedResponse,
     FeedSection,
@@ -25,7 +25,7 @@ from services.mood_axes import QUADRANTS
 from services.tmdb_client import TMDBClient
 from services.qdrant_service import QdrantService
 from services.feed_service import FeedService
-from services.provider_service import ProviderService
+from services.provider_service import ProviderService, es_ruido
 from services.recommendation_engine import runtime_at_most
 from services.cache_service import get_shared_redis, scan_and_delete
 from services.user_library import get_excluded_movie_ids, get_movie_by_tmdb_or_404, hydrate_feed_items
@@ -221,6 +221,61 @@ async def watchlist_roulette(
     provider_service = ProviderService(db, tmdb)
     items = await hydrate_feed_items(feed_service.engine, [movie], country_code, tmdb, provider_service=provider_service)
     return items[0]
+
+
+@router.get("/watchlist/index")
+@limiter.limit("30/minute")
+async def get_watchlist_index(
+    request: Request,
+    current_user: TokenResponse = Depends(get_current_user),
+    country_code: str = Query("ES", pattern=r"^[A-Za-z]{2}$"),
+    include_watched: bool = False,
+    db: AsyncSession = Depends(get_db),
+):
+    """Lightweight watchlist index from Postgres only (zero TMDB calls) for instant client search."""
+    cc = country_code.upper()
+    watch_filters = [
+        UserRating.user_id == current_user.user_id,
+        UserRating.is_watchlist.is_(True),
+    ]
+    if not include_watched:
+        watch_filters.append(UserRating.is_watched.is_(False))
+
+    stmt = (
+        select(Movie, UserRating.is_watched, MovieAvailability.providers)
+        .join(UserRating, Movie.id == UserRating.movie_id)
+        .outerjoin(
+            MovieAvailability,
+            (MovieAvailability.movie_id == Movie.id) & (MovieAvailability.country_code == cc),
+        )
+        .where(*watch_filters)
+        .order_by(UserRating.watchlist_rank.asc().nulls_last(), Movie.id.desc())
+        .limit(2000)
+    )
+    rows = (await db.execute(stmt)).all()
+    items = []
+    for m, is_watched, provs in rows:
+        clean_provs = [
+            p for p in (provs or [])
+            if p.get("provider_name") and not es_ruido(p.get("provider_name"))
+        ]
+        items.append({
+            "id": m.tmdb_id,
+            "title": m.title,
+            "title_es": m.title_es,
+            "year": m.year,
+            "runtime": m.runtime,
+            "genres": m.genres or [],
+            "directors": m.directors or [],
+            "poster_url": m.poster_path,
+            "vectorbox_score": m.vectorbox_score,
+            "streaming_providers": [p["provider_name"] for p in clean_provs],
+            "streaming_provider_ids": [p["provider_id"] for p in clean_provs if p.get("provider_id") is not None],
+            "is_watched": bool(is_watched),
+            "overview": m.overview,
+            "overview_es": m.overview_es,
+        })
+    return {"items": items}
 
 
 @router.get("/watchlist")

@@ -257,7 +257,9 @@
         "sign_up": "regístrate para guardar →",
         "add_watchlist": "+ watchlist",
         "on_watchlist": "en watchlist",
-        "full_page": "abrir página completa →"
+        "full_page": "abrir página completa →",
+        "your_review": "tu reseña en letterboxd",
+        "already_seen": "vista"
     },
     "feed_meta": {
         "picked": "elegido para ti",
@@ -298,7 +300,11 @@
         "all": "todas",
         "any": "cualquiera",
         "include_watched": "+ ya vistas",
-        "wish_me_luck_rolling": "eligiendo…"
+        "wish_me_luck_rolling": "eligiendo…",
+        "search_placeholder": "filtrar watchlist por título, director, género o año…",
+        "search_clear": "Limpiar búsqueda de watchlist",
+        "search_matches": "coincidencias",
+        "search_empty": "sin coincidencias en tu watchlist"
     },
     "filters": {
         "year_min": "año ≥",
@@ -424,7 +430,8 @@
         "seen": "vista",
         "already_seen": "ya vista",
         "already_passed": "descartada",
-        "already_watchlisted": "ya en tu watchlist"
+        "already_watchlisted": "ya en tu watchlist",
+        "your_review": "tu reseña en letterboxd"
     },
     "why2": {
         "breakdown": "desglose de la recomendación",

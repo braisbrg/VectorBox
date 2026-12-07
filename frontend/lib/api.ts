@@ -278,6 +278,34 @@ export const getWatchlist = (
     return getJson("/api/recommendations/watchlist", { params });
 };
 
+export interface WatchlistIndexItem {
+    id: number;
+    title: string;
+    title_es?: string;
+    year?: number;
+    runtime?: number;
+    genres: string[];
+    directors: string[];
+    poster_url?: string | null;
+    vectorbox_score?: number | null;
+    streaming_providers: string[];
+    streaming_provider_ids: number[];
+    is_watched: boolean;
+    overview?: string;
+    overview_es?: string;
+}
+
+export const getWatchlistIndex = (
+    countryCode: string = "ES",
+    includeWatched: boolean = false
+): Promise<{ items: WatchlistIndexItem[] }> =>
+    getJson("/api/recommendations/watchlist/index", {
+        params: {
+            country_code: countryCode,
+            ...(includeWatched ? { include_watched: true } : {}),
+        },
+    });
+
 export const getWatchlistRandom = (countryCode: string = "ES"): Promise<FeedItem> =>
     getJson("/api/recommendations/watchlist/random", { params: { country_code: countryCode } });
 
@@ -376,6 +404,7 @@ export interface MovieUserState {
     is_watchlist: boolean;
     is_liked: boolean;
     is_rejected: boolean;
+    review?: string | null;
 }
 
 export const getMovieDetail = (tmdbId: number): Promise<MovieDetail> => getJson(`/api/movies/${tmdbId}`);

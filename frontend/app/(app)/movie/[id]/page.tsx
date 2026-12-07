@@ -318,6 +318,20 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                         </div>
                     )}
 
+                    {userState?.review?.trim() && (
+                        <div className="border-l-2 border-primary bg-bg-2 p-4">
+                            <div className="mb-2 flex items-center justify-between gap-2">
+                                <span className="eyebrow text-primary">{t("dossier.your_review")}</span>
+                                {userState.rating != null && (
+                                    <span className="font-mono text-[11px] font-bold text-primary">★ {userState.rating}</span>
+                                )}
+                            </div>
+                            <p className="max-w-3xl whitespace-pre-line font-mono text-[12px] leading-relaxed text-fg-2">
+                                {userState.review.trim()}
+                            </p>
+                        </div>
+                    )}
+
                     {/* WHY-THIS · DENSITY 2 — detail panel (full column width — no rail on /movie) */}
                     {why && (
                         <div className="border border-border-2 bg-bg-2 p-5">
