@@ -53,6 +53,9 @@ class QdrantPayload(BaseModel):
     vectorbox_score: Optional[float] = None
     imdb_rating: Optional[float] = None
     metacritic_rating: Optional[int] = None
+    imdb_vote_count: Optional[int] = None
+    letterboxd_rating: Optional[float] = None
+    letterboxd_vote_count: Optional[int] = None
     
     # Spanish Metadata
     title_es: Optional[str] = None
@@ -117,6 +120,9 @@ def qdrant_payload(movie, *, enriched: Optional[bool] = None, **overrides) -> di
         "vectorbox_score": movie.vectorbox_score,
         "imdb_rating": movie.imdb_rating,
         "metacritic_rating": movie.metacritic_rating,
+        "imdb_vote_count": getattr(movie, "imdb_vote_count", None),
+        "letterboxd_rating": getattr(movie, "letterboxd_rating", None),
+        "letterboxd_vote_count": getattr(movie, "letterboxd_vote_count", None),
         "title_es": movie.title_es,
         "overview_es": movie.overview_es,
         "original_title": movie.original_title,

@@ -33,6 +33,12 @@ not just what changed. Where a number appears, it was taken from the running sys
   - Documented the project's CBOM, key/algorithm rotation runbooks, and reverse-proxy PQC
     guidelines (`X25519MLKEM768` + larger header buffers for future PQC JWTs).
 
+### Changed
+- **Trident v3 — Likes + recency (`L2`), soft quality curve + normalized MMR (`M2_soft_sig_k60`), and multi-platform audience gate (December 2026):**
+  - Replaced SQL-only Signal C ordering with `RecommendationService._select_signal_c_seeds` (`4.5★` theoretical rating for unrated likes, `+0.25` boost when paired with a numeric rating, `1095d` recency half-life with `0.55` floor).
+  - Updated `RecommendationService.hybrid_reranking` (`backend/services/recommendation_service.py`) to apply a soft sigmoid multiplier (`0.65 + 0.35 * sigmoid(vbs)`, `~1.4x` across `VBS 55..90`) and normalize candidate scores to `[0.0, 1.0]` prior to `mmr_rerank`.
+  - Replaced Signal A's `min_vote_count: 500` gate with multi-platform `min_audience_gate` (`tmdb >= 500 OR imdb >= 5000 OR letterboxd >= 5000`) backed by new Qdrant payload fields & integer indexes (`imdb_vote_count`, `letterboxd_vote_count`, `letterboxd_rating` synced across all `21,713` Qdrant points after full MDBList backfill: `21,713` synced, `20,031` with Letterboxd scores, expanding the `VBS >= 55` Signal A pool from `4,667` to `9,156` films including `1,366` rescued by Letterboxd votes alone).
+
 ### Fixed
 - **Trident v3 — Signal C P0 seed ordering fix (December 2026):**
   - Added `.nullslast()` to `desc(UserRating.rating)` and tied-liked preference (`desc(UserRating.is_liked).nullslast()`) in `RecommendationService._compute_crowd_signal_raw` (`backend/services/recommendation_service.py`) so unrated `is_liked=True` rows no longer sort ahead of 5★ ratings in PostgreSQL `DESC` (`NULLS FIRST`) and hijack Signal C seeds (`8/8` on user `1844`, `4/8` on user `210`).
@@ -206,6 +212,12 @@ The data these fixes protect was repaired by hand on 2026-11-03, before this rel
   name. A series page carries no TMDB id, so it now stays out of the library instead of coming in
   as a different film.
 
+### Changed
+- **Trident v3 — Likes + recency (`L2`), soft quality curve + normalized MMR (`M2_soft_sig_k60`), and multi-platform audience gate (December 2026):**
+  - Replaced SQL-only Signal C ordering with `RecommendationService._select_signal_c_seeds` (`4.5★` theoretical rating for unrated likes, `+0.25` boost when paired with a numeric rating, `1095d` recency half-life with `0.55` floor).
+  - Updated `RecommendationService.hybrid_reranking` (`backend/services/recommendation_service.py`) to apply a soft sigmoid multiplier (`0.65 + 0.35 * sigmoid(vbs)`, `~1.4x` across `VBS 55..90`) and normalize candidate scores to `[0.0, 1.0]` prior to `mmr_rerank`.
+  - Replaced Signal A's `min_vote_count: 500` gate with multi-platform `min_audience_gate` (`tmdb >= 500 OR imdb >= 5000 OR letterboxd >= 5000`) backed by new Qdrant payload fields & integer indexes (`imdb_vote_count`, `letterboxd_vote_count`, `letterboxd_rating` synced across all `21,713` Qdrant points after full MDBList backfill: `21,713` synced, `20,031` with Letterboxd scores, expanding the `VBS >= 55` Signal A pool from `4,667` to `9,156` films including `1,366` rescued by Letterboxd votes alone).
+
 ### Fixed
 - **A film in your library could be a different film with a similar title.** Measured on
   2026-11-03: 18 rows of the catalogue carried another film's Letterboxd URI, and 7 ratings from 2
@@ -286,6 +298,12 @@ PATCH: security and tooling. No API changes.
 ## [3.1.2] — 2026-09-03
 
 PATCH: security only. No API changes.
+
+### Changed
+- **Trident v3 — Likes + recency (`L2`), soft quality curve + normalized MMR (`M2_soft_sig_k60`), and multi-platform audience gate (December 2026):**
+  - Replaced SQL-only Signal C ordering with `RecommendationService._select_signal_c_seeds` (`4.5★` theoretical rating for unrated likes, `+0.25` boost when paired with a numeric rating, `1095d` recency half-life with `0.55` floor).
+  - Updated `RecommendationService.hybrid_reranking` (`backend/services/recommendation_service.py`) to apply a soft sigmoid multiplier (`0.65 + 0.35 * sigmoid(vbs)`, `~1.4x` across `VBS 55..90`) and normalize candidate scores to `[0.0, 1.0]` prior to `mmr_rerank`.
+  - Replaced Signal A's `min_vote_count: 500` gate with multi-platform `min_audience_gate` (`tmdb >= 500 OR imdb >= 5000 OR letterboxd >= 5000`) backed by new Qdrant payload fields & integer indexes (`imdb_vote_count`, `letterboxd_vote_count`, `letterboxd_rating` synced across all `21,713` Qdrant points after full MDBList backfill: `21,713` synced, `20,031` with Letterboxd scores, expanding the `VBS >= 55` Signal A pool from `4,667` to `9,156` films including `1,366` rescued by Letterboxd votes alone).
 
 ### Fixed
 - **The security gate had not audited anything for months.** `security_audit.py` ran
@@ -385,6 +403,12 @@ which is what made 3.0.0 a MAJOR.
   scrape once per day per user.
 - Director pages: case- and accent-insensitive lookup, split cache (public 6h / library never).
 - "Random Top Picks" renamed to "Random Picks".
+
+### Changed
+- **Trident v3 — Likes + recency (`L2`), soft quality curve + normalized MMR (`M2_soft_sig_k60`), and multi-platform audience gate (December 2026):**
+  - Replaced SQL-only Signal C ordering with `RecommendationService._select_signal_c_seeds` (`4.5★` theoretical rating for unrated likes, `+0.25` boost when paired with a numeric rating, `1095d` recency half-life with `0.55` floor).
+  - Updated `RecommendationService.hybrid_reranking` (`backend/services/recommendation_service.py`) to apply a soft sigmoid multiplier (`0.65 + 0.35 * sigmoid(vbs)`, `~1.4x` across `VBS 55..90`) and normalize candidate scores to `[0.0, 1.0]` prior to `mmr_rerank`.
+  - Replaced Signal A's `min_vote_count: 500` gate with multi-platform `min_audience_gate` (`tmdb >= 500 OR imdb >= 5000 OR letterboxd >= 5000`) backed by new Qdrant payload fields & integer indexes (`imdb_vote_count`, `letterboxd_vote_count`, `letterboxd_rating` synced across all `21,713` Qdrant points after full MDBList backfill: `21,713` synced, `20,031` with Letterboxd scores, expanding the `VBS >= 55` Signal A pool from `4,667` to `9,156` films including `1,366` rescued by Letterboxd votes alone).
 
 ### Fixed
 - **An availability writer that could add and update but never remove.** When a film leaves a

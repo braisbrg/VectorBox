@@ -91,6 +91,7 @@ EXPECTED_PAYLOAD_INDEXES = {
     "mood_gravedad", "mood_humanidad",
     "genres", "runtime", "vote_average", "imdb_rating",
     "metacritic_rating", "original_language", "keywords",
+    "imdb_vote_count", "letterboxd_vote_count",
 }
 
 
