@@ -100,6 +100,7 @@ services:
       # RapidAPI, que usa otra URL y otra cabecera. Ponerla sólo en .env no basta:
       # este servicio enumera las variables una a una, no usa env_file.
       - MOVIEOFTHENIGHT_API_KEY=${MOVIEOFTHENIGHT_API_KEY:-}
+      - MDBLIST_API_KEY=${MDBLIST_API_KEY:-}
       # HF_TOKEN at RUNTIME: the BuildKit secret (line 143) only feeds
       # download_model.py at image-build time. The running app also needs
       # it any time HuggingFace Hub is hit (e.g. first-time model warmup

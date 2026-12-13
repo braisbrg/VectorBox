@@ -11,6 +11,9 @@ not just what changed. Where a number appears, it was taken from the running sys
 ## [Unreleased]
 
 ### Added
+- **MDBList Letterboxd ratings ingestion (`feature/mdblist-ingestion`):**
+  - Added nullable `letterboxd_rating`, `letterboxd_vote_count`, and `mdblist_synced_at` columns (plus partial unsynced index `ix_movies_mdblist_unsynced`) via Alembic migration `a5b6c7d8e9f0` (`backend/models/database.py`).
+  - Added async `MDBListClient` (`backend/services/mdblist_client.py`) with 0–5/0–10 Letterboxd batch scale disambiguation, quota header parsing, HTTP 429 guard, zero secret logging, and CLI backfill script `backend/scripts/sync_mdblist_ratings.py` (VBS v2 unchanged until backfill coverage is ready).
 - **Block 3 — Watchlist instant client search, Letterboxd `review` surfacing, Clerk global ACID skin, MOTN v4 expansion & TMDB CDN image loader (December 2026):**
   - Added Postgres-only `GET /api/recommendations/watchlist/index` (0 TMDB calls, `.limit(2000)`) paired with accent-folded client ranking (`frontend/lib/watchlist-search.ts`) and live instant search UI in `frontend/components/watchlist-view.tsx`.
   - Surfaced private Letterboxd `review` notes in `GET /api/movies/{tmdb_id}` (`_user_state`), `frontend/app/(app)/movie/[id]/page.tsx`, and `frontend/components/quick-look.tsx` (alongside watched badge + `+ watchlist` visibility per `E025`), and updated `frontend/app/privacy/page.tsx` (`December 7, 2026`) for reviews, `vb_anon_session`, Clerk IDs, and K-Means/medoid clustering.

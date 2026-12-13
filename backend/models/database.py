@@ -91,6 +91,9 @@ class Movie(Base):
     collection_id = Column(Integer, index=True)  # New: For Franchise Bias fix
     release_dates = Column(JSONB)  # Localized release dates map
     imdb_vote_count = Column(Integer, nullable=True)
+    letterboxd_rating = Column(Float, nullable=True)          # 0.0-5.0 native scale from MDBList
+    letterboxd_vote_count = Column(Integer, nullable=True)
+    mdblist_synced_at = Column(DateTime(timezone=True), nullable=True)
     has_enriched_embedding = Column(Boolean, default=False, server_default="false")  # LLM-enriched vector
     enriched_by_model = Column(String, nullable=True)  # Stores the Groq model ID used to generate the cinematic embedding description
     cinematic_description = Column(Text, nullable=True)  # LLM-generated cinematic description used for embedding
