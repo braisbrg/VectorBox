@@ -1,0 +1,109 @@
+"""Backfill Letterboxd ratings & vote counts from MDBList without touching VBS v2."""
+import argparse
+import asyncio
+from datetime import datetime, timezone
+import logging
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from sqlalchemy import case, select
+
+from config import AsyncSessionLocal
+from models.database import Movie
+from services.mdblist_client import MDBListClient
+
+logger = logging.getLogger(__name__)
+
+
+async def run_sync(limit: int, batch_size: int, dry_run: bool, only_recommendable: bool) -> dict:
+    batch_size = max(1, min(batch_size, MDBListClient.MAX_BATCH_SIZE))
+    stats = {
+        "selected": 0,
+        "synced": 0,
+        "with_letterboxd": 0,
+        "missing_letterboxd": 0,
+        "quota_remaining": None,
+        "stopped_reason": None,
+    }
+
+    priority_col = case(
+        (Movie.has_enriched_embedding.is_(True) & Movie.is_excluded.is_(False), 0),
+        else_=1,
+    )
+    stmt = select(Movie).where(Movie.mdblist_synced_at.is_(None))
+    if only_recommendable:
+        stmt = stmt.where(Movie.has_enriched_embedding.is_(True), Movie.is_excluded.is_(False))
+    stmt = stmt.order_by(priority_col, Movie.vote_count.desc().nullslast()).limit(limit)
+
+    client = MDBListClient()
+    try:
+        async with AsyncSessionLocal() as db:
+            movies = (await db.execute(stmt)).scalars().all()
+            stats["selected"] = len(movies)
+            if not movies or dry_run:
+                return stats
+
+            for start in range(0, len(movies), batch_size):
+                chunk = movies[start : start + batch_size]
+                chunk_ids = [m.tmdb_id for m in chunk]
+                parsed_map, quota = await client.fetch_movies_batch(chunk_ids)
+                if quota.get("remaining") is not None:
+                    stats["quota_remaining"] = quota["remaining"]
+
+                if quota.get("status_code") == 429:
+                    stats["stopped_reason"] = "http_429"
+                    break
+                if quota.get("status_code") not in (200,):
+                    stats["stopped_reason"] = f"http_{quota.get('status_code')}"
+                    break
+
+                now = datetime.now(timezone.utc)
+                for m in chunk:
+                    entry = parsed_map.get(m.tmdb_id)
+                    if entry and entry.get("letterboxd_rating") is not None:
+                        m.letterboxd_rating = entry["letterboxd_rating"]
+                        m.letterboxd_vote_count = entry["letterboxd_vote_count"]
+                        stats["with_letterboxd"] += 1
+                    else:
+                        stats["missing_letterboxd"] += 1
+                    # Stamp mdblist_synced_at even when missing so quota is not re-spent.
+                    m.mdblist_synced_at = now
+                    stats["synced"] += 1
+
+                await db.commit()
+                if quota.get("remaining") is not None and quota["remaining"] <= 50:
+                    stats["stopped_reason"] = "quota_guard_50"
+                    break
+    finally:
+        await client.close()
+
+    return stats
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Sync Letterboxd ratings via MDBList API")
+    parser.add_argument("--limit", type=int, default=900, help="Max films to sync in this run")
+    parser.add_argument("--batch-size", type=int, default=100, help="IDs per MDBList POST request (<=100)")
+    parser.add_argument("--dry-run", action="store_true", help="Count targets without calling MDBList or writing DB")
+    parser.add_argument(
+        "--include-all",
+        action="store_true",
+        help="Include non-enriched/excluded rows after enriched recommendable rows",
+    )
+    args = parser.parse_args()
+
+    result = asyncio.run(
+        run_sync(
+            limit=args.limit,
+            batch_size=args.batch_size,
+            dry_run=args.dry_run,
+            only_recommendable=not args.include_all,
+        )
+    )
+    print(result)
+
+
+if __name__ == "__main__":
+    main()
