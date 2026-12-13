@@ -140,16 +140,23 @@ async def rellenar_claves_ausentes(qd: QdrantService, dry_run: bool, limit: int 
 
 
 def payload_for(m: Movie) -> dict:
-    """The five fields this script owns. Deliberately NOT the whole payload —
+    """The fields this script owns. Deliberately NOT the whole payload —
     overwriting title/overview/vectors here would let a stale DB row clobber a
     fresher enrichment."""
-    return {
+    data = {
         "countries": m.omdb_countries or [],
         "spoken_languages": m.omdb_languages or [],
         "mpaa_rating": m.mpaa_rating,
         "oscar_wins": m.oscar_wins or 0,
         "is_adult": bool(m.is_adult),
     }
+    if m.imdb_vote_count is not None:
+        data["imdb_vote_count"] = m.imdb_vote_count
+    if m.letterboxd_rating is not None:
+        data["letterboxd_rating"] = m.letterboxd_rating
+    if m.letterboxd_vote_count is not None:
+        data["letterboxd_vote_count"] = m.letterboxd_vote_count
+    return data
 
 
 async def main() -> int:
@@ -174,14 +181,22 @@ async def main() -> int:
 
     print(f"{len(movies)} películas en Postgres{' [DRY RUN]' if args.dry_run else ''}\n")
 
-    stats = {"countries": 0, "spoken_languages": 0, "mpaa_rating": 0, "oscar_wins": 0}
+    stats = {
+        "countries": 0,
+        "spoken_languages": 0,
+        "mpaa_rating": 0,
+        "oscar_wins": 0,
+        "imdb_vote_count": 0,
+        "letterboxd_vote_count": 0,
+        "letterboxd_rating": 0,
+    }
     written = 0
     for i in range(0, len(movies), BATCH):
         chunk = movies[i:i + BATCH]
         for m in chunk:
             p = payload_for(m)
             for k in stats:
-                if p[k]:
+                if p.get(k):
                     stats[k] += 1
             if not args.dry_run:
                 await qd.client.set_payload(

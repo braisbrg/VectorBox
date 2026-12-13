@@ -138,6 +138,8 @@ class QdrantService:
             ("vote_average", PayloadSchemaType.FLOAT),
             ("imdb_rating", PayloadSchemaType.FLOAT),
             ("metacritic_rating", PayloadSchemaType.INTEGER),
+            ("imdb_vote_count", PayloadSchemaType.INTEGER),
+            ("letterboxd_vote_count", PayloadSchemaType.INTEGER),
             ("original_language", PayloadSchemaType.KEYWORD),
             ("keywords", PayloadSchemaType.KEYWORD),
         ]
@@ -274,7 +276,7 @@ class QdrantService:
     FILTER_KEYS = frozenset({
         "include_unenriched", "year_min", "year_max", "genres", "include_genres",
         "min_runtime", "max_runtime", "min_rating", "min_vote_count",
-        "max_vote_count", "popularity_vibe", "original_language",
+        "max_vote_count", "min_audience_gate", "popularity_vibe", "original_language",
         "include_keywords", "include_tmdb_ids", "exclude_tmdb_ids",
         "min_vectorbox_score", "min_imdb_rating", "min_metacritic",
         # Payload-backed since 2026-07-29 (see scripts/sync_qdrant_payload.py).
@@ -456,6 +458,18 @@ class QdrantService:
                             range={"gte": filters["min_vote_count"]}
                         )
                     )
+
+                if "min_audience_gate" in filters and filters["min_audience_gate"]:
+                    gate_cfg = filters["min_audience_gate"]
+                    should_conds = []
+                    if gate_cfg.get("tmdb"):
+                        should_conds.append(FieldCondition(key="vote_count", range={"gte": gate_cfg["tmdb"]}))
+                    if gate_cfg.get("imdb"):
+                        should_conds.append(FieldCondition(key="imdb_vote_count", range={"gte": gate_cfg["imdb"]}))
+                    if gate_cfg.get("letterboxd"):
+                        should_conds.append(FieldCondition(key="letterboxd_vote_count", range={"gte": gate_cfg["letterboxd"]}))
+                    if should_conds:
+                        must_conditions.append(Filter(should=should_conds))
 
                 # 7b. VectorBox quality floor (payload field) — lets the rail Q slider
                 # filter the whole catalogue at search time instead of post-filtering a

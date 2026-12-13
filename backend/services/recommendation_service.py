@@ -39,7 +39,15 @@ SIGNAL_C_REQUIRE_GENRE_OVERLAP = True
 SIGNAL_C_MAX_SEEDS = 8
 SIGNAL_C_PER_SEED_TAKE = 5
 SIGNAL_C_RRF_WEIGHT = 0.7
+SIGNAL_C_UNRATED_LIKE_RATING = 4.5
+SIGNAL_C_LIKED_BOOST = 0.25
+SIGNAL_C_RECENCY_HALF_LIFE_DAYS = 1095.0
+SIGNAL_C_RECENCY_FLOOR = 0.55
+SIGNAL_C_UNKNOWN_DATE_DAYS = 730
 AUTEUR_MIN_SCORE = 2.5
+
+TRIDENT_QUALITY_FLOOR = 0.65  # Softens 5.4x quality sigmoid to ~1.4x (M2_soft_sig_k60)
+SIGNAL_A_AUDIENCE_GATE = {"tmdb": 500, "imdb": 5000, "letterboxd": 5000}
 
 ANTI_VECTOR_DEMOTE_FACTOR = 0.5
 ANTI_VECTOR_BATCH_LIMIT = 30
@@ -277,10 +285,11 @@ class RecommendationService:
     async def _compute_vibe_signal_raw(
         self, user_id: int, exclude_ids: Set[int], background_tasks=None, filters: Dict = None, precomputed_anti_vector=None
     ) -> List[Movie]:
+        base_filters = {} if (filters and "min_vote_count" in filters) else {"min_audience_gate": SIGNAL_A_AUDIENCE_GATE}
         raw_recs = await self.clustering.get_user_centric_recommendations(
             user_id=user_id,
             db=self.db,
-            filters={"min_vote_count": 500, **(filters or {})},
+            filters={**base_filters, **(filters or {})},
             limit=50,
             background_tasks=background_tasks,
         )
@@ -448,6 +457,41 @@ class RecommendationService:
             self._compute_crowd_signal_raw,
         )
 
+    @staticmethod
+    def _select_signal_c_seeds(
+        rows: List[Tuple[Movie, UserRating]],
+        *,
+        now: Optional[datetime] = None,
+        limit: int = SIGNAL_C_MAX_SEEDS,
+    ) -> List[Movie]:
+        """Rank Signal C seeds with theoretical 4.5★ for unrated likes, +0.25 like boost, and recency."""
+        ref_now = now or datetime.now(timezone.utc)
+
+        def _sort_key(pair: Tuple[Movie, UserRating]) -> Tuple[float, float, float]:
+            _, ur = pair
+            if ur.rating is None:
+                base = SIGNAL_C_UNRATED_LIKE_RATING if ur.is_liked else 0.0
+            else:
+                base = float(ur.rating) + (SIGNAL_C_LIKED_BOOST if ur.is_liked else 0.0)
+
+            wd = ur.watched_date
+            if wd is not None:
+                if wd.tzinfo is None:
+                    wd = wd.replace(tzinfo=timezone.utc)
+                days_ago = max(0, (ref_now - wd).days)
+                wd_ts = wd.timestamp()
+            else:
+                days_ago = SIGNAL_C_UNKNOWN_DATE_DAYS
+                wd_ts = 0.0
+
+            decay = max(
+                SIGNAL_C_RECENCY_FLOOR,
+                0.5 ** (days_ago / SIGNAL_C_RECENCY_HALF_LIFE_DAYS),
+            )
+            return (base * decay, wd_ts, base)
+
+        return [movie for movie, _ in sorted(rows, key=_sort_key, reverse=True)[:limit]]
+
     async def _compute_crowd_signal_raw(
         self,
         user_id: int,
@@ -458,19 +502,14 @@ class RecommendationService:
         if not self.tmdb:
             return []
 
-        seeds = (
+        seed_rows = (
             await self.db.execute(
-                select(Movie)
+                select(Movie, UserRating)
                 .join(UserRating, Movie.id == UserRating.movie_id)
                 .where(UserRating.user_id == user_id, or_(UserRating.rating >= 4.0, UserRating.is_liked.is_(True)))
-                .order_by(
-                    desc(UserRating.rating).nullslast(),
-                    desc(UserRating.is_liked).nullslast(),
-                    desc(UserRating.watched_date).nullslast(),
-                )
-                .limit(SIGNAL_C_MAX_SEEDS)
             )
-        ).scalars().all()
+        ).all()
+        seeds = self._select_signal_c_seeds(seed_rows)
         if not seeds:
             return []
 
@@ -582,14 +621,28 @@ class RecommendationService:
         ).scalars().all()
         movies = [m for m in movies if (m.vectorbox_score or 50) >= MIN_QUALITY_SCORE]
 
+        scored_rows = [
+            (
+                m,
+                rrf_scores.get(m.id, 0)
+                * (
+                    TRIDENT_QUALITY_FLOOR
+                    + (1.0 - TRIDENT_QUALITY_FLOOR)
+                    * self.clustering.calculate_quality_weight(m.vectorbox_score or 50)
+                ),
+            )
+            for m in movies
+        ]
+        max_score = max((s for _, s in scored_rows), default=0.0)
+        scale = max_score if max_score > 0 else 1.0
         candidates = sorted(
             (
                 {
                     "movie": m,
                     "movie_id": m.id,
-                    "score": rrf_scores.get(m.id, 0) * self.clustering.calculate_quality_weight(m.vectorbox_score or 50),
+                    "score": raw_score / scale,
                 }
-                for m in movies
+                for m, raw_score in scored_rows
             ),
             key=lambda x: x["score"],
             reverse=True,
