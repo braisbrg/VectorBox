@@ -22,6 +22,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -42,11 +43,25 @@ BATCH_RATES_PER_1M: Dict[str, Tuple[float, float]] = {
     "gemini-2.5-flash-lite": (0.05, 0.20),
     "gemini-3.1-flash-lite": (0.125, 0.75),
     "gemini-3.5-flash-lite": (0.15, 1.25),
+    "gemini-3.6-flash": (0.375, 1.875),
     "gemini-3.8-flash": (0.375, 1.875),
+    "gemini-4-hydrogen": (0.75, 3.75),
 }
 
 
-def build_generate_content_payload(movie: Movie, *, disable_thinking: bool = True) -> Dict[str, Any]:
+def _default_thinking_config(model: str) -> Optional[Dict[str, Any]]:
+    """Return minimal supported thinkingConfig per Gemini model family."""
+    m = (model or "").lower()
+    if "gemini-2.5" in m:
+        return {"thinkingBudget": 0}
+    if "gemini-3.8" in m or "gemini-3.7" in m or m.startswith("gemini-4"):
+        return {"thinkingLevel": "low"}
+    return {"thinkingLevel": "minimal"}
+
+
+def build_generate_content_payload(
+    movie: Movie, *, model: str = "gemini-3.5-flash-lite", disable_thinking: bool = True
+) -> Dict[str, Any]:
     """Build a single GenerateContentRequest body sharing cinematic_enricher's v2 prompt."""
     system_content, user_prompt = build_cinematic_messages(
         title=movie.title or "",
@@ -57,12 +72,13 @@ def build_generate_content_payload(movie: Movie, *, disable_thinking: bool = Tru
         cast=movie.cast or [],
         year=movie.year or 0,
     )
+    thinking_cfg = _default_thinking_config(model) if disable_thinking else None
     gen_cfg: Dict[str, Any] = {
         "temperature": 0.35,
-        "maxOutputTokens": 250,
+        "maxOutputTokens": 1024 if (thinking_cfg or {}).get("thinkingLevel") == "low" else 250,
     }
-    if disable_thinking:
-        gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+    if thinking_cfg is not None:
+        gen_cfg["thinkingConfig"] = thinking_cfg
     return {
         "system_instruction": {"parts": [{"text": system_content}]},
         "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
@@ -70,11 +86,13 @@ def build_generate_content_payload(movie: Movie, *, disable_thinking: bool = Tru
     }
 
 
-def build_batch_jsonl_line(movie: Movie, *, disable_thinking: bool = True) -> Dict[str, Any]:
+def build_batch_jsonl_line(
+    movie: Movie, *, model: str = "gemini-3.5-flash-lite", disable_thinking: bool = True
+) -> Dict[str, Any]:
     """Wrap GenerateContentRequest into Gemini's JSONL Batch line (`key` + `request`)."""
     return {
         "key": str(movie.tmdb_id),
-        "request": build_generate_content_payload(movie, disable_thinking=disable_thinking),
+        "request": build_generate_content_payload(movie, model=model, disable_thinking=disable_thinking),
     }
 
 
@@ -164,24 +182,41 @@ async def cmd_test(model: str, tmdb_ids: List[int], limit: int, disable_thinking
     total_thought_tok = 0
     samples = []
 
-    async with httpx.AsyncClient(timeout=45.0) as client:
+    async with httpx.AsyncClient(timeout=60.0) as client:
         for m in movies:
-            payload = build_generate_content_payload(m, disable_thinking=disable_thinking)
-            r = await client.post(
-                f"{GEMINI_BASE_URL}/v1beta/models/{model}:generateContent",
-                headers={"x-goog-api-key": key, "Content-Type": "application/json"},
-                json=payload,
-            )
-            if r.status_code == 400 and disable_thinking:
-                # Fallback if this model rejects thinkingBudget=0
-                payload["generationConfig"].pop("thinkingConfig", None)
+            payload = build_generate_content_payload(m, model=model, disable_thinking=disable_thinking)
+            t0 = time.perf_counter()
+            try:
                 r = await client.post(
                     f"{GEMINI_BASE_URL}/v1beta/models/{model}:generateContent",
                     headers={"x-goog-api-key": key, "Content-Type": "application/json"},
                     json=payload,
                 )
+                if r.status_code == 400 and disable_thinking:
+                    # Fallback if this model rejects explicit thinkingConfig
+                    payload["generationConfig"].pop("thinkingConfig", None)
+                    r = await client.post(
+                        f"{GEMINI_BASE_URL}/v1beta/models/{model}:generateContent",
+                        headers={"x-goog-api-key": key, "Content-Type": "application/json"},
+                        json=payload,
+                    )
+            except httpx.HTTPError as exc:
+                samples.append({
+                    "tmdb_id": m.tmdb_id,
+                    "title": m.title,
+                    "elapsed_s": round(time.perf_counter() - t0, 2),
+                    "error": f"{type(exc).__name__}: {exc}",
+                })
+                continue
+
+            elapsed_s = round(time.perf_counter() - t0, 2)
             if r.status_code != 200:
-                samples.append({"tmdb_id": m.tmdb_id, "title": m.title, "error": f"HTTP {r.status_code}: {r.text[:240]}"})
+                samples.append({
+                    "tmdb_id": m.tmdb_id,
+                    "title": m.title,
+                    "elapsed_s": elapsed_s,
+                    "error": f"HTTP {r.status_code}: {r.text[:240]}",
+                })
                 continue
 
             data = r.json()
@@ -197,6 +232,7 @@ async def cmd_test(model: str, tmdb_ids: List[int], limit: int, disable_thinking
                 "tmdb_id": m.tmdb_id,
                 "title": m.title,
                 "year": m.year,
+                "elapsed_s": elapsed_s,
                 "old_model": m.enriched_by_model,
                 "old_description": m.cinematic_description,
                 "new_description": text,
@@ -244,7 +280,13 @@ async def cmd_submit(model: str, mode: str, weak_threshold: float, limit: int, o
     jsonl_path = out_dir / f"batch_{model}_{mode}_{len(movies)}.jsonl"
     with jsonl_path.open("w", encoding="utf-8") as f:
         for m in movies:
-            f.write(json.dumps(build_batch_jsonl_line(m, disable_thinking=disable_thinking), ensure_ascii=False) + "\n")
+            f.write(
+                json.dumps(
+                    build_batch_jsonl_line(m, model=model, disable_thinking=disable_thinking),
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
 
     raw_bytes = jsonl_path.read_bytes()
     num_bytes = len(raw_bytes)

@@ -2,6 +2,7 @@
 from types import SimpleNamespace
 
 from scripts.gemini_batch_enrich import (
+    _default_thinking_config,
     build_batch_jsonl_line,
     parse_batch_response_line,
 )
@@ -37,6 +38,14 @@ def test_build_cinematic_messages_keeps_factual_guardrail_and_name_ban():
     assert "Comedy, Mystery" in user_msg
 
 
+def test_thinking_config_per_gemini_family():
+    assert _default_thinking_config("gemini-3.5-flash-lite") == {"thinkingLevel": "minimal"}
+    assert _default_thinking_config("gemini-3.6-flash") == {"thinkingLevel": "minimal"}
+    assert _default_thinking_config("gemini-3.8-flash") == {"thinkingLevel": "low"}
+    assert _default_thinking_config("gemini-4-hydrogen") == {"thinkingLevel": "low"}
+    assert _default_thinking_config("gemini-2.5-flash-lite") == {"thinkingBudget": 0}
+
+
 def test_build_batch_jsonl_line_schema_and_response_parser():
     movie = SimpleNamespace(
         tmdb_id=19200,
@@ -48,12 +57,17 @@ def test_build_batch_jsonl_line_schema_and_response_parser():
         cast=["Woody Allen", "Mia Farrow"],
         year=1991,
     )
-    line = build_batch_jsonl_line(movie)
-    assert line["key"] == "19200"
-    req = line["request"]
-    assert "parts" in req["system_instruction"]
-    assert req["contents"][0]["role"] == "user"
-    assert req["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+    line_lite = build_batch_jsonl_line(movie, model="gemini-3.5-flash-lite")
+    assert line_lite["key"] == "19200"
+    req_lite = line_lite["request"]
+    assert "parts" in req_lite["system_instruction"]
+    assert req_lite["contents"][0]["role"] == "user"
+    assert req_lite["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "minimal"}
+    assert req_lite["generationConfig"]["maxOutputTokens"] == 250
+
+    line_g4 = build_batch_jsonl_line(movie, model="gemini-4-hydrogen")
+    assert line_g4["request"]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "low"}
+    assert line_g4["request"]["generationConfig"]["maxOutputTokens"] == 1024
 
     ok_line = {
         "key": "19200",
