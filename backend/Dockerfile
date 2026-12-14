@@ -14,12 +14,12 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 
+# Copy uv binary (pinned version for deterministic lock compilation & installs).
+COPY --from=ghcr.io/astral-sh/uv:0.13.15 /uv /usr/local/bin/uv
+
 # Copy both: requirements.txt is the source of truth a human edits,
 # requirements.lock is what actually gets installed.
 COPY requirements.txt requirements.lock ./
-
-# Upgrade pip
-RUN pip install --no-cache-dir --upgrade pip
 
 # Install from the HASH-PINNED lock, not requirements.txt.
 #
@@ -36,12 +36,14 @@ RUN pip install --no-cache-dir --upgrade pip
 # pulls in ~15 CUDA packages — regenerate with the same --extra-index-url).
 #
 # Regenerate after editing requirements.txt:
-#   docker compose exec backend python -m piptools compile --generate-hashes \
-#     --allow-unsafe --extra-index-url https://download.pytorch.org/whl/cpu \
-#     --output-file=requirements.lock requirements.txt
-RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install --require-hashes \
+#   docker compose run --rm --no-deps backend uv pip compile --system \
+#     --generate-hashes --emit-index-url --python-platform x86_64-manylinux_2_28 \
+#     --extra-index-url https://download.pytorch.org/whl/cpu \
+#     --index-strategy unsafe-best-match -o requirements.lock requirements.txt
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv pip install --system --require-hashes \
         --extra-index-url https://download.pytorch.org/whl/cpu \
+        --index-strategy unsafe-best-match \
         -r requirements.lock
 
 # Pre-download AI Model BEFORE copying app code so backend edits don't invalidate
