@@ -1,7 +1,7 @@
 import httpx
 import os
 import logging
-import orjson
+import json
 import re
 from datetime import timedelta
 from typing import Optional, Dict, Any, Union, List
@@ -118,8 +118,7 @@ class OMDbClient:
                     self.cb_state = "CLOSED"
                     self.cb_failure_count = 0
 
-                # [PERFORMANCE] orjson
-                data = orjson.loads(response.content)
+                data = json.loads(response.content)
                 if data.get("Response") == "True":
                     # Validate with Pydantic
                     return OMDbResponse(**data)

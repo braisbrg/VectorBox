@@ -3,7 +3,7 @@ import logging
 from datetime import timedelta
 from typing import Literal, Optional
 
-import orjson
+import json
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -145,14 +145,14 @@ async def director_films(
     try:
         cached = await redis.get(cache_key)
         if cached:
-            public = orjson.loads(cached)
+            public = json.loads(cached)
     except Exception as e:
         logger.warning("director cache read failed for %r: %s", name, e)
 
     if public is None:
         public = await _build_public(needle, sort, limit, offset, lang, db, tmdb)
         try:
-            await redis.setex(cache_key, DIRECTOR_CACHE_TTL, orjson.dumps(public))
+            await redis.setex(cache_key, DIRECTOR_CACHE_TTL, json.dumps(public))
         except Exception as e:
             logger.warning("director cache write failed for %r: %s", name, e)
 

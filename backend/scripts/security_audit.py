@@ -9,10 +9,6 @@ import os
 # cualquiera de estos paquetes, la puerta lo ve. Cada uno lleva su motivo, y
 # todos se revisan cuando se haga el trabajo que los desbloquea.
 IGNORED = [
-    "GHSA-w8v5-vhqr-4h9v",   # diskcache — transitivo, no existe 5.6.4
-    "GHSA-mgj5-w798-5c9q",   # torchvision, falso positivo de la build CPU (1/3)
-    "GHSA-p75w-3772-g6p9",   # torchvision, falso positivo de la build CPU (2/3)
-    "GHSA-9wcc-7w4g-g499",   # torchvision, falso positivo de la build CPU (3/3)
     # Stack de ML — DESBLOQUEA: re-embeber las 21.425 películas + re-clusterizar.
     # Medido el 2026-09-03: subir `transformers` a 5.x arrastra
     # `sentence-transformers` 5->6 y `torch` 2.10->2.14, o sea que cambia el

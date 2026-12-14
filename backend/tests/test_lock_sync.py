@@ -8,7 +8,6 @@ import pytest
 
 _PIN_RE = re.compile(r"^([a-zA-Z0-9._-]+)(?:\[[^\]]+\])?==([^\s\\]+)")
 _TRACKED_PACKAGES = (
-    "dnspython",
     "soupsieve",
     "cryptography",
     "pyjwt",
