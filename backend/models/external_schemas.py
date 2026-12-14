@@ -27,6 +27,7 @@ class VectorBoxBreakdown(BaseModel):
     imdb: Optional[float] = None
     meta: Optional[int] = None
     tmdb: Optional[float] = None
+    letterboxd: Optional[float] = None
 
 class VectorBoxScore(BaseModel):
     score: Optional[float] = None
