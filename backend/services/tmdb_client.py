@@ -5,7 +5,6 @@ Security: API key protection, rate limiting, input sanitization
 import httpx
 import redis.asyncio as redis
 import json
-import orjson
 import asyncio
 import os
 import random
@@ -162,10 +161,10 @@ class TMDBClient:
         r = await self._get_redis()
         cached = await r.get(cache_key)
         if cached:
-            return orjson.loads(cached)
+            return json.loads(cached)
         value = await fetch_fn()
         if value is not None:
-            await r.setex(cache_key, ttl, orjson.dumps(value))
+            await r.setex(cache_key, ttl, json.dumps(value))
             return value
         return default
     
@@ -220,8 +219,8 @@ class TMDBClient:
                     self.cb_state = "CLOSED"
                     self.cb_failure_count = 0
                 
-                # [PERFORMANCE] orjson Parsing
-                return orjson.loads(response.content)
+                # Parse JSON response
+                return json.loads(response.content)
                 
             except httpx.HTTPStatusError as e:
                 logger.error(f"TMDB API error {e.response.status_code}: {endpoint}")
@@ -240,7 +239,7 @@ class TMDBClient:
                      # Genuine server error (500/etc.) - Trip Circuit Breaker
                      self._record_failure()
                 return None
-            except orjson.JSONDecodeError as e:
+            except json.JSONDecodeError as e:
                 logger.error(f"JSON Parse Error: {e}")
                 return None
             except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as e:
@@ -283,7 +282,7 @@ class TMDBClient:
         cached = await r.get(cache_key)
         if cached:
             logger.debug(f"Cache hit for movie search: {title}")
-            results = orjson.loads(cached)
+            results = json.loads(cached)
         else:
             params = {"query": title, "include_adult": "false"}
             if year:
@@ -291,7 +290,7 @@ class TMDBClient:
             data = await self._make_request("/search/movie", params)
             results = (data or {}).get("results") or []
             if results:
-                await r.setex(cache_key, timedelta(days=7), orjson.dumps(results))
+                await r.setex(cache_key, timedelta(days=7), json.dumps(results))
 
         picked = pick_search_result(results, title, year, strict=strict)
         if results and picked is None:
@@ -328,7 +327,7 @@ class TMDBClient:
         r = await self._get_redis()
         cached = await r.get(cache_key)
         if cached:
-            return orjson.loads(cached)
+            return json.loads(cached)
 
         found = await self._make_request("/search/person", {"query": name, "include_adult": "false"})
         results = (found or {}).get("results") or []
@@ -353,7 +352,7 @@ class TMDBClient:
             "birthday": detail.get("birthday"),
             "place_of_birth": detail.get("place_of_birth"),
         }
-        await r.setex(cache_key, timedelta(days=30), orjson.dumps(person))
+        await r.setex(cache_key, timedelta(days=30), json.dumps(person))
         return person
 
     async def get_movie_details(self, tmdb_id: int, force_refresh: bool = False) -> Optional[Dict]:
@@ -368,7 +367,7 @@ class TMDBClient:
             cached = await r.get(cache_key)
             if cached:
                 logger.debug(f"Cache hit for movie {tmdb_id}")
-                return orjson.loads(cached)
+                return json.loads(cached)
         
         # Phase 13: Data Enrichment - Fetch keywords, credits, translations, and providers in single call
         params = {"append_to_response": "keywords,credits,translations,watch/providers,release_dates"}
@@ -438,7 +437,7 @@ class TMDBClient:
             if "watch/providers" in data and "results" in data["watch/providers"]:
                 data["providers_data"] = data["watch/providers"]["results"]
 
-            await r.setex(cache_key, timedelta(days=7), orjson.dumps(data))
+            await r.setex(cache_key, timedelta(days=7), json.dumps(data))
         
         return data
     

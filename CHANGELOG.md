@@ -10,6 +10,12 @@ not just what changed. Where a number appears, it was taken from the running sys
 
 ## [Unreleased]
 
+### Security
+- **Remove `orjson` & unused backend dependencies (`feature/dep-security-cleanup`):**
+  - Replaced `orjson` with Python stdlib `json` across `backend/routers/directors.py`, `backend/services/omdb_client.py`, and `backend/services/tmdb_client.py` (plus `backend/tests/test_director_cache_split.py`) to eliminate 3 unpatched `orjson` CVEs (`PYSEC-2026-4403`, `4405`, `4406`) without suppressing advisories.
+  - Replaced `fastapi[all]==0.162.0` in `backend/requirements.txt` with explicit minimal dependencies (`fastapi==0.162.0`, `uvicorn[standard]==0.41.0`, `httpx[http2]==0.28.1`, `itsdangerous==2.2.0`, `sqlalchemy[asyncio]==2.1.6`), removed 5 unused direct packages (`orjson`, `pillow`, `playwright`, `groq`, `pydantic-settings`), dropped `pydantic[email]` + `dnspython`, and recompiled `backend/requirements.lock` (`155 -> 143` locked packages) while preserving ML encoder pins (`torch==2.10.0+cpu`, `transformers==4.57.6`, `sentence-transformers==5.6.1`).
+  - Removed 4 dead suppressions (`diskcache`, `torchvision` CPU false positives) from `IGNORED` in `backend/scripts/security_audit.py`. Verified `security_audit.py` exit `0` (`0` vulnerabilities), `pytest -q` (`648 passed`), `tsc --noEmit` exit `0`, and `pnpm audit` exit `0`.
+
 ### Added
 - **MDBList Letterboxd ratings ingestion (`feature/mdblist-ingestion`):**
   - Added nullable `letterboxd_rating`, `letterboxd_vote_count`, and `mdblist_synced_at` columns (plus partial unsynced index `ix_movies_mdblist_unsynced`) via Alembic migration `a5b6c7d8e9f0` (`backend/models/database.py`).
