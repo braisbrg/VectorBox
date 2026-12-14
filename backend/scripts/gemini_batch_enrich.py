@@ -463,7 +463,7 @@ async def cmd_submit(
         raise SystemExit("No candidate movies matched the requested filter.")
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    jsonl_path = out_dir / f"batch_{model}_{mode}_{len(movies)}.jsonl"
+    jsonl_path = out_dir / f"batch_{model}_{mode}_off{offset}_{len(movies)}.jsonl"
     with jsonl_path.open("w", encoding="utf-8") as f:
         for m in movies:
             f.write(
@@ -509,11 +509,16 @@ async def cmd_submit(
             headers={"x-goog-api-key": key, "Content-Type": "application/json"},
             json={
                 "batch": {
-                    "display_name": f"vectorbox-{mode}-{len(movies)}",
+                    "display_name": f"vectorbox-{mode}-off{offset}-{len(movies)}",
                     "input_config": {"file_name": file_name},
                 }
             },
         )
+        if batch_resp.status_code >= 400:
+            print(
+                f"Batch API HTTP {batch_resp.status_code}: {batch_resp.text[:600]}",
+                file=sys.stderr,
+            )
         batch_resp.raise_for_status()
         job = batch_resp.json()
         print(json.dumps({"jsonl_path": str(jsonl_path), "count": len(movies), "file_name": file_name, "job": job}, indent=2))
