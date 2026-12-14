@@ -142,3 +142,18 @@ def test_subfloor_films_differentiate():
     )
     assert very_bad_score.score < 15.0, f"Very bad film should drop below 15, got {very_bad_score.score}"
     assert 12.0 <= less_bad_score.score <= 22.0, f"Less-bad expected 12..22, got {less_bad_score.score}"
+
+
+def test_letterboxd_breakdown_and_multiplatform_coverage():
+    """Letterboxd enters breakdown and counts toward >=2 crowd-source coverage."""
+    omdb = _omdb()
+    lb_only = _client().calculate_vectorbox_score(
+        omdb, None, letterboxd_rating=4.2, letterboxd_vote_count=100_000
+    )
+    lb_and_tmdb = _client().calculate_vectorbox_score(
+        omdb, 7.9, tmdb_vote_count=500, letterboxd_rating=4.2, letterboxd_vote_count=25_000
+    )
+    assert lb_only.breakdown.letterboxd == 4.2
+    assert lb_only.score is not None and lb_and_tmdb.score is not None
+    # Single crowd source takes 0.85 coverage factor vs 1.00 with TMDB + Letterboxd.
+    assert lb_only.score < lb_and_tmdb.score

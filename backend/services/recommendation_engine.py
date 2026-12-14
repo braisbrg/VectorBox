@@ -118,6 +118,7 @@ _MOVIE_QUALITY_GATE = [
     Movie.vectorbox_score.isnot(None),
     Movie.is_excluded.is_(False),
     Movie.is_adult.is_(False),
+    Movie.is_upcoming.is_(False),
 ]
 SHORT_FILM_MAX_RUNTIME = 40
 

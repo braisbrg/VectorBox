@@ -5,6 +5,7 @@ import functools
 import hashlib
 import json
 import logging
+import random
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 import uuid
@@ -46,8 +47,14 @@ SIGNAL_C_RECENCY_FLOOR = 0.55
 SIGNAL_C_UNKNOWN_DATE_DAYS = 730
 AUTEUR_MIN_SCORE = 2.5
 
-TRIDENT_QUALITY_FLOOR = 0.65  # Softens 5.4x quality sigmoid to ~1.4x (M2_soft_sig_k60)
-SIGNAL_A_AUDIENCE_GATE = {"tmdb": 500, "imdb": 5000, "letterboxd": 5000}
+TRIDENT_QUALITY_FLOOR = 0.65  # Softens quality sigmoid (~1.21x across 62..90)
+TRIDENT_MIN_QUALITY_SCORE = 62
+TRIDENT_RRF_K = 20
+SIGNAL_A_AUDIENCE_GATE = {"tmdb": 200, "imdb": 2000, "letterboxd": 1500}
+PICKED_FOR_YOU_MAX_PER_DIRECTOR = 1
+PICKED_FOR_YOU_MAX_PURE_AUTEUR = 3
+PICKED_FOR_YOU_ANCHOR_SLOTS = 3
+PICKED_FOR_YOU_ROTATION_POOL = 16
 
 ANTI_VECTOR_DEMOTE_FACTOR = 0.5
 ANTI_VECTOR_BATCH_LIMIT = 30
@@ -164,11 +171,17 @@ class RecommendationService:
                 candidates_lists.append(res)
         signal_a, signal_b, signal_c = candidates_lists
 
-        signal_a_ids = {m.id: 1 / (60 + i) for i, m in enumerate(signal_a)}
-        signal_b_ids = {m.id: 1 / (60 + i) for i, m in enumerate(signal_b)}
-        signal_c_ids = {m.id: SIGNAL_C_RRF_WEIGHT / (60 + i) for i, m in enumerate(signal_c)}
+        signal_a_ids = {m.id: 1 / (TRIDENT_RRF_K + i) for i, m in enumerate(signal_a)}
+        signal_b_ids = {m.id: 1 / (TRIDENT_RRF_K + i) for i, m in enumerate(signal_b)}
+        signal_c_ids = {m.id: SIGNAL_C_RRF_WEIGHT / (TRIDENT_RRF_K + i) for i, m in enumerate(signal_c)}
 
-        rrf_scores = self.reciprocal_rank_fusion([signal_a, signal_b, signal_c], weights=[1.0, 1.0, SIGNAL_C_RRF_WEIGHT])
+        rrf_scores = self.reciprocal_rank_fusion(
+            [signal_a, signal_b, signal_c],
+            k=TRIDENT_RRF_K,
+            weights=[1.0, 1.0, SIGNAL_C_RRF_WEIGHT],
+        )
+        day_key = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        rotation_seed = int(hashlib.sha256(f"{user_id}:{day_key}".encode()).hexdigest()[:8], 16)
         final_items = await self.hybrid_reranking(
             rrf_scores,
             country,
@@ -178,6 +191,7 @@ class RecommendationService:
             signal_c_ids=signal_c_ids,
             pool_limit=pool_limit,
             include_shorts=include_shorts,
+            rotation_seed=rotation_seed,
         )
         for item in final_items:
             seen_ids.add(item.id)
@@ -318,7 +332,7 @@ class RecommendationService:
 
         movies = (
             await self.db.execute(
-                select(Movie).where(Movie.tmdb_id.in_(tmdb_ids), Movie.vectorbox_score >= MIN_QUALITY_SCORE)
+                select(Movie).where(Movie.tmdb_id.in_(tmdb_ids), Movie.vectorbox_score >= TRIDENT_MIN_QUALITY_SCORE)
             )
         ).scalars().all()
         movies_map = {m.tmdb_id: m for m in movies}
@@ -592,6 +606,7 @@ class RecommendationService:
         signal_c_ids: Dict[int, float] = None,
         pool_limit: int = None,
         include_shorts: bool = False,
+        rotation_seed: Optional[int] = None,
     ) -> List[FeedItem]:
         from services.recommendation_engine import movie_quality_gate
 
@@ -619,7 +634,7 @@ class RecommendationService:
                 select(Movie).where(Movie.id.in_(list(rrf_scores.keys())), *movie_quality_gate(include_shorts))
             )
         ).scalars().all()
-        movies = [m for m in movies if (m.vectorbox_score or 50) >= MIN_QUALITY_SCORE]
+        movies = [m for m in movies if (m.vectorbox_score or 0) >= TRIDENT_MIN_QUALITY_SCORE]
 
         scored_rows = [
             (
@@ -648,17 +663,27 @@ class RecommendationService:
             reverse=True,
         )
 
-        # Max 2 films per director in Picked For You
+        # Anti-monopoly (R2): max 1 film/director + max 3 pure-auteur in Picked For You
         director_count: Dict[str, int] = {}
-        director_capped = []
+        pure_auteur_count = 0
+        filtered_candidates = []
+        a_set = signal_a_ids or {}
+        b_set = signal_b_ids or {}
+        c_set = signal_c_ids or {}
         for c in candidates:
             dirs = c["movie"].directors or []
-            if any(director_count.get(d, 0) >= 2 for d in dirs):
+            if any(director_count.get(d, 0) >= PICKED_FOR_YOU_MAX_PER_DIRECTOR for d in dirs):
                 continue
-            director_capped.append(c)
+            mid = c["movie_id"]
+            is_pure_auteur = b_set and (mid in b_set) and (mid not in a_set) and (mid not in c_set)
+            if is_pure_auteur and pure_auteur_count >= PICKED_FOR_YOU_MAX_PURE_AUTEUR:
+                continue
+            filtered_candidates.append(c)
+            if is_pure_auteur:
+                pure_auteur_count += 1
             for d in dirs:
                 director_count[d] = director_count.get(d, 0) + 1
-        candidates = director_capped
+        candidates = filtered_candidates
 
         top_candidates = candidates[:20]
         raw_vectors = await self.qdrant.get_vectors_batch([c["movie"].tmdb_id for c in top_candidates])
@@ -666,11 +691,14 @@ class RecommendationService:
         vectors_map = {tmdb_to_internal[tid]: np.array(v) for tid, v in raw_vectors.items() if tid in tmdb_to_internal}
         mmr_candidates = [c for c in top_candidates if tmdb_to_internal.get(c["movie"].tmdb_id) in vectors_map]
 
+        target_mmr_limit = PICKED_FOR_YOU_ROTATION_POOL if (rotation_seed is not None and not pool_limit) else 10
         if len(mmr_candidates) < 3:
-            final_list = top_candidates[:10]
+            final_list = top_candidates[:target_mmr_limit]
         else:
             try:
-                mmr_func = functools.partial(self.clustering.mmr_rerank, mmr_candidates, vectors_map, 10, 0.7)
+                mmr_func = functools.partial(
+                    self.clustering.mmr_rerank, mmr_candidates, vectors_map, target_mmr_limit, 0.7
+                )
                 final_list = await asyncio.get_running_loop().run_in_executor(None, mmr_func)
             except Exception as e:
                 logger.error(f"[Trident] MMR failed, falling back to collection dedup: {e}")
@@ -683,8 +711,24 @@ class RecommendationService:
                     if cid:
                         seen_cols.add(cid)
                     final_list.append(c)
-                    if len(final_list) >= 10:
+                    if len(final_list) >= target_mmr_limit:
                         break
+
+        if rotation_seed is not None and not pool_limit and len(final_list) > 10:
+            anchors = final_list[:PICKED_FOR_YOU_ANCHOR_SLOTS]
+            tail = final_list[PICKED_FOR_YOU_ANCHOR_SLOTS:PICKED_FOR_YOU_ROTATION_POOL]
+            need = min(10 - len(anchors), len(tail))
+            rng = random.Random(rotation_seed)
+            avail = list(range(len(tail)))
+            avail_w = [max(0.25, 1.0 - (idx / max(len(tail), 1)) * 0.65) for idx in range(len(tail))]
+            chosen = []
+            for _ in range(need):
+                pick = rng.choices(range(len(avail)), weights=avail_w, k=1)[0]
+                chosen.append(tail[avail.pop(pick)])
+                avail_w.pop(pick)
+            final_list = list(anchors) + chosen
+        else:
+            final_list = list(final_list[:10])
 
         if pool_limit and len(final_list) < pool_limit:
             picked_ids = {c["movie_id"] for c in final_list}

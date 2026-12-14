@@ -168,25 +168,22 @@ class OMDbClient:
     IMDB_P05, IMDB_P90, IMDB_P99 = 5.1, 7.8, 8.4
     TMDB_P05, TMDB_P90, TMDB_P99 = 5.4, 7.7, 8.28
     META_P05, META_P90, META_P99 = 30.0, 84.0, 96.0
+    LB_P05, LB_P90, LB_P99 = 2.3, 3.9, 4.3
 
-    # Coverage factor. Counts ONLY the sources that carry votes (IMDb, TMDB):
-    # 2 → 1.00, fewer → 0.85. It exists to stop a TMDb-only documentary riding a
-    # single high vote_average to the cap — thin data, not thin criticism.
-    # Metacritic deliberately does NOT count. Its absence means Metacritic never
-    # reviewed the film, and that is an era/geography artifact, not a data gap:
-    # coverage is 22% pre-1960 vs ~60% post-1995, and 19% of the films it covers
-    # are non-English vs 53% of the ones it misses. Counting it taxed old and
-    # foreign cinema — measured 2026-08-17, The Great Dictator (258k IMDb votes)
-    # was losing 5% for "lacking cross-source validation".
-    CROWD_SOURCES = ("imdb", "tmdb")
+    # Coverage factor. Counts ONLY crowd-voted platforms (IMDb, TMDB, Letterboxd):
+    # >=2 crowd sources → 1.00, fewer → 0.85. Stops a single thin crowd source
+    # from riding one inflated rating to the cap without cross-source validation.
+    # Metacritic deliberately does NOT count (era/geography coverage gap).
+    CROWD_SOURCES = ("imdb", "tmdb", "letterboxd")
+    MIN_CROWD_SOURCES = 2
 
-    # Bayesian shrinkage priors. The 'm' parameter is the prior strength
-    # (catalog-mean votes equivalent); larger m pulls low-vote movies harder
-    # toward the global mean C.
-    IMDB_PRIOR_M = 2000   # IMDb has wide vote distribution (50 to millions)
+    # Bayesian shrinkage priors. Larger m pulls low-vote ratings harder toward C.
+    IMDB_PRIOR_M = 2000   # IMDb wide vote distribution
     IMDB_PRIOR_C = 6.69   # Catalog mean IMDb rating
-    TMDB_PRIOR_M = 200    # TMDB has narrower distribution (10 to ~5000)
+    TMDB_PRIOR_M = 200    # TMDB narrower vote distribution
     TMDB_PRIOR_C = 6.67   # Catalog mean TMDB vote_average
+    LB_PRIOR_M = 2000     # Letterboxd wide distribution (median ~16.3k votes)
+    LB_PRIOR_C = 3.32     # Catalog mean Letterboxd rating (0.0-5.0, n=20,031)
 
     @staticmethod
     def _bayesian_shrink(rating: float, votes: Optional[int], m: int, C: float) -> float:
@@ -218,29 +215,40 @@ class OMDbClient:
         tmdb_vote_average: float,
         tmdb_vote_count: Optional[int] = None,
         imdb_vote_count: Optional[int] = None,
+        letterboxd_rating: Optional[float] = None,
+        letterboxd_vote_count: Optional[int] = None,
     ) -> VectorBoxScore:
         """
-        Calculates VectorBox score from three sources:
-        IMDb (40%), Metacritic (35%), TMDB (25%).
-        Rotten Tomatoes excluded — binary consensus metric.
+        Calculates VBS v3-B from four sources:
+        Letterboxd (40%), IMDb (25%), Metacritic (20%), TMDB (15%).
 
         Pipeline per source:
-          1. Bayesian shrinkage (IMDb, TMDB) — pulls low-vote ratings toward
-             the catalog mean. Metacritic skipped: it's curated journalism,
-             not crowd-sourced, so vote_count doesn't apply.
-          2. Two-segment piecewise stretch — p05..p90 → 20..90 (broad),
-             p90..p99 → 90..98 (compressed), >p99 → 99 (natural ceiling).
-          3. Coverage factor — 1.00 with both crowd sources (IMDb + TMDB),
-             0.85 otherwise. Metacritic does not count; see CROWD_SOURCES.
-
-        Vote-count gate: TMDB still requires effective_vote_count >= 10 to
-        enter at all. IMDb votes act as a cross-source confidence signal.
+          1. Bayesian shrinkage (Letterboxd, IMDb, TMDB). Metacritic skipped
+             because curated critic scores have no crowd vote count.
+          2. Three-segment piecewise stretch against catalog p05/p90/p99.
+          3. Proportional redistribution when sources are missing, followed by
+             coverage factor (1.00 when >=2 of Letterboxd/IMDb/TMDB, else 0.85).
         """
         scores = {}
         weights = {}
         raw_scores = {}
 
-        # 1. IMDb — Bayesian shrink + piecewise stretch
+        # 1. Letterboxd (0.0-5.0 scale) — Bayesian shrink + piecewise stretch
+        if letterboxd_rating is not None and (letterboxd_vote_count is None or letterboxd_vote_count >= 10):
+            try:
+                lb_raw = float(letterboxd_rating)
+                raw_scores["letterboxd"] = lb_raw
+                shrunk = self._bayesian_shrink(
+                    lb_raw, letterboxd_vote_count, self.LB_PRIOR_M, self.LB_PRIOR_C
+                )
+                scores["letterboxd"] = self._stretch(
+                    shrunk, self.LB_P05, self.LB_P90, self.LB_P99
+                )
+                weights["letterboxd"] = 0.40
+            except (ValueError, TypeError):
+                pass
+
+        # 2. IMDb — Bayesian shrink + piecewise stretch
         if omdb_data and omdb_data.imdbRating and omdb_data.imdbRating != "N/A":
             try:
                 imdb_raw = float(omdb_data.imdbRating)
@@ -251,15 +259,12 @@ class OMDbClient:
                 scores["imdb"] = self._stretch(
                     shrunk, self.IMDB_P05, self.IMDB_P90, self.IMDB_P99
                 )
-                weights["imdb"] = 0.40
+                weights["imdb"] = 0.25
             except (ValueError, TypeError):
                 pass
 
-        # 2. TMDB — same pipeline + vote-count gate.
-        # F-16 cross-source rescue: thin TMDB pool (<10 votes) is OK if IMDb is robust,
-        # but TMDB MUST have at least 1 real vote — otherwise vote_average is a phantom
-        # placeholder, not a signal.
-        effective_vote_count = max(tmdb_vote_count or 0, imdb_vote_count or 0)
+        # 3. TMDB — same pipeline + cross-source vote-count gate
+        effective_vote_count = max(tmdb_vote_count or 0, imdb_vote_count or 0, letterboxd_vote_count or 0)
         tmdb_has_enough_votes = effective_vote_count >= 10 and (tmdb_vote_count or 0) >= 1
         if tmdb_vote_average is not None and tmdb_has_enough_votes:
             raw_scores["tmdb"] = tmdb_vote_average
@@ -269,9 +274,9 @@ class OMDbClient:
             scores["tmdb"] = self._stretch(
                 shrunk, self.TMDB_P05, self.TMDB_P90, self.TMDB_P99
             )
-            weights["tmdb"] = 0.25
+            weights["tmdb"] = 0.15
 
-        # 3. Metacritic — stretch only (no shrinkage; not crowd-sourced)
+        # 4. Metacritic — stretch only (no shrinkage; not crowd-sourced)
         if omdb_data and omdb_data.Metascore and omdb_data.Metascore != "N/A":
             try:
                 meta_val = int(omdb_data.Metascore)
@@ -279,17 +284,17 @@ class OMDbClient:
                 scores["meta"] = self._stretch(
                     float(meta_val), self.META_P05, self.META_P90, self.META_P99
                 )
-                weights["meta"] = 0.35
+                weights["meta"] = 0.20
             except (ValueError, TypeError):
                 pass
 
-        # 4. Weighted aggregate with proportional redistribution
         total_weight = sum(weights.values())
 
         breakdown = VectorBoxBreakdown(
             imdb=raw_scores.get("imdb"),
             meta=raw_scores.get("meta"),
             tmdb=raw_scores.get("tmdb"),
+            letterboxd=raw_scores.get("letterboxd"),
         )
 
         if total_weight == 0:
@@ -299,21 +304,14 @@ class OMDbClient:
             norm * (weights[src] / total_weight) for src, norm in scores.items()
         )
 
-        # 5. Coverage penalty — a single crowd source can't ride one inflated
-        # rating to the top without cross-source validation.
         crowd = sum(1 for src in scores if src in self.CROWD_SOURCES)
-        coverage = 1.00 if crowd == len(self.CROWD_SOURCES) else 0.85
+        coverage = 1.00 if crowd >= self.MIN_CROWD_SOURCES else 0.85
         final_score = weighted_avg * coverage
 
         return VectorBoxScore(score=round(final_score, 1), breakdown=breakdown)
 
     def score_row(self, movie) -> VectorBoxScore:
-        """VBS from the values STORED on the row. Every writer goes through here.
-
-        The refresh paths used to score the LIVE OMDb answer instead, so a failed or
-        negative-cached OMDb call dropped the IMDb and Metacritic terms and wrote a
-        TMDB-only score (x0.85) over a good one, until the next recalc put it back.
-        """
+        """VBS from the values STORED on the row. Every writer goes through here."""
         stored = OMDbResponse(
             Response="True",
             imdbRating=str(movie.imdb_rating) if movie.imdb_rating is not None else None,
@@ -325,4 +323,6 @@ class OMDbClient:
             movie.vote_average,
             tmdb_vote_count=movie.vote_count,
             imdb_vote_count=movie.imdb_vote_count,
+            letterboxd_rating=getattr(movie, "letterboxd_rating", None),
+            letterboxd_vote_count=getattr(movie, "letterboxd_vote_count", None),
         )
