@@ -176,7 +176,11 @@ async def generate_cinematic_description(
         "subgenres, or descriptive categories (e.g. 'magic realism', 'Korean "
         "revenge thriller', 'slow-burn folk horror'). Do not copy character or "
         "place names out of the plot synopsis. Identity tokens leak between "
-        "unrelated films and corrupt similarity search."
+        "unrelated films and corrupt similarity search.\n\n"
+        "FACTUAL GROUNDING: Stick strictly to factual tone and visual style supported "
+        "by the synopsis, decade, genres, and reliable film knowledge — never invent "
+        "visual attributes (such as bright saturated colors for a black-and-white film) "
+        "or inflate weak films with promotional hype."
     )
     prompt = (
         f"Film (title for your reference only — DO NOT write it): {title}\n"

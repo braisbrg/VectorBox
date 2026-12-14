@@ -392,11 +392,14 @@ async def phase_embedding_repair(limit: int, dry_run: bool) -> dict:
                     # forever. Failures here are non-fatal — repair already
                     # succeeded; quality_score will just stay stale.
                     try:
-                        new_score = await check_movie_embedding(
-                            movie, qdrant, embedding_service
-                        )
-                        if new_score is not None:
-                            movie.embedding_quality_score = new_score
+                        if not movie.overview or len(movie.overview.strip()) < 100:
+                            movie.embedding_quality_score = 1.0
+                        else:
+                            new_score = await check_movie_embedding(
+                                movie, qdrant, embedding_service
+                            )
+                            if new_score is not None:
+                                movie.embedding_quality_score = new_score
                     except Exception as e:
                         logger.warning(
                             f"[Phase 3] quality_score recheck failed for {movie.title}: {e}"
@@ -447,6 +450,9 @@ async def phase_backfill_descriptions(limit: int, dry_run: bool) -> dict:
             logger.warning("[Phase 4] No GROQ/GEMINI key — skipping backfill phase")
             return stats
 
+        qdrant = QdrantService()
+        embedding_service = EmbeddingService()
+        loop = asyncio.get_running_loop()
         prog = _Progress("[Phase 4]", len(movies))
         try:
             for i, movie in enumerate(movies, 1):
@@ -468,8 +474,29 @@ async def phase_backfill_descriptions(limit: int, dry_run: bool) -> dict:
                     break
 
                 if desc and model_used is not None:
-                    movie.cinematic_description = desc
-                    stats["filled"] += 1
+                    try:
+                        vector = await loop.run_in_executor(
+                            None,
+                            lambda d=desc, m=movie: embedding_service.generate_embedding(
+                                {"title": m.title, "overview": m.overview, "genres": m.genres, "keywords": m.keywords or []},
+                                text_override=d,
+                            ),
+                        )
+                        if vector is None or movie.tmdb_id is None:
+                            stats["failed"] += 1
+                            continue
+                        movie.cinematic_description = desc
+                        movie.enriched_by_model = model_used
+                        await qdrant.upsert_movie_vector(
+                            movie_id=movie.tmdb_id,
+                            vector=vector.tolist(),
+                            metadata=_qdrant_payload(movie, enriched=True),
+                        )
+                        movie.embedding_quality_score = None
+                        stats["filled"] += 1
+                    except Exception as e:
+                        logger.warning(f"[Phase 4] Vector upsert failed for {movie.title}: {e}")
+                        stats["failed"] += 1
                 else:
                     stats["failed"] += 1
 
@@ -962,6 +989,15 @@ async def phase_mood_axes(dry_run: bool) -> dict:
     return {"ran": True, "dry_run": dry_run}
 
 
+async def phase_mdblist_sync(limit: int, dry_run: bool) -> dict:
+    """Sync missing Letterboxd ratings & vote counts via MDBList batch API before recalc_vbs."""
+    if not os.getenv("MDBLIST_API_KEY"):
+        logger.warning("[Phase 14] MDBLIST_API_KEY not set — skipping Letterboxd sync")
+        return {"skipped": "missing_api_key"}
+    from scripts.sync_mdblist_ratings import run_sync
+    return await run_sync(limit=limit, batch_size=100, dry_run=dry_run, only_recommendable=False)
+
+
 # Países cuyos cambios de catálogo se siguen, y páginas por tipo. Cada página es UNA
 # petición de las 1000 mensuales: 2 países × 2 tipos × 2 páginas = 8/día ≈ 240/mes.
 STREAMING_COUNTRIES = ["es"]
@@ -981,13 +1017,22 @@ PHASE_FNS = {
     10: ("seed_new", phase_seed_new),
     12: ("integrity", phase_integrity),
     13: ("mood_axes", phase_mood_axes),
+    14: ("mdblist_sync", phase_mdblist_sync),
 }
 
 
-async def run(phases: List[int], omdb_budget: int, embed_limit: int, audit_limit: int, seed_limit: int, dry_run: bool) -> None:
+async def run(
+    phases: List[int],
+    omdb_budget: int,
+    embed_limit: int,
+    audit_limit: int,
+    seed_limit: int,
+    dry_run: bool,
+    mdblist_limit: int = 2000,
+) -> None:
     started = datetime.utcnow()
     logger.info(f"=== Maintenance Orchestrator started at {started.isoformat()}Z ===")
-    logger.info(f"Phases: {phases}  omdb_budget={omdb_budget}  embed_limit={embed_limit}  audit_limit={audit_limit}  dry_run={dry_run}")
+    logger.info(f"Phases: {phases}  omdb_budget={omdb_budget}  embed_limit={embed_limit}  audit_limit={audit_limit}  mdblist_limit={mdblist_limit}  dry_run={dry_run}")
 
     summary = {}
     for ph in phases:
@@ -1003,7 +1048,9 @@ async def run(phases: List[int], omdb_budget: int, embed_limit: int, audit_limit
                 summary[name] = await fn(limit=embed_limit, dry_run=dry_run)
             elif ph == 10:
                 summary[name] = await fn(limit=seed_limit, dry_run=dry_run)
-            else:  # 5, 6, 7, 8, 11 — only dry_run
+            elif ph == 14:
+                summary[name] = await fn(limit=mdblist_limit, dry_run=dry_run)
+            else:  # 5, 6, 7, 8, 11, 12, 13 — only dry_run
                 summary[name] = await fn(dry_run=dry_run)
         except Exception as e:
             logger.error(f"Phase {ph} ({name}) crashed: {e}")
@@ -1015,12 +1062,15 @@ async def run(phases: List[int], omdb_budget: int, embed_limit: int, audit_limit
         logger.info(f"  {name}: {stats}")
 
 
+DEFAULT_PHASES = "10,1,14,2,3,4,12,5,6,7,13,8,9,11"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument(
         "--phases",
         type=str,
-        default="10,1,2,3,4,12,5,6,7,13,8,9,11",
+        default=DEFAULT_PHASES,
         help="Comma-separated phase numbers to run (default: all)",
     )
     parser.add_argument(
@@ -1049,6 +1099,12 @@ def main():
         help="Max NEW films per strategy in Phase 10 (upcoming, recent). Default: 200 — "
              "both strategies return ~15/day, so this is a runaway guard, not a target.",
     )
+    parser.add_argument(
+        "--mdblist-limit",
+        type=int,
+        default=2000,
+        help="Max movies per Phase 14 MDBList Letterboxd sync (batch size 100 → <=20 requests). Default: 2000",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Show what would happen without writing")
 
     args = parser.parse_args()
@@ -1057,7 +1113,7 @@ def main():
     if invalid:
         parser.error(f"Invalid phase numbers: {invalid}. Valid: {sorted(PHASE_FNS)}")
 
-    asyncio.run(run(phases, args.omdb_budget, args.embed_limit, args.audit_limit, args.seed_limit, args.dry_run))
+    asyncio.run(run(phases, args.omdb_budget, args.embed_limit, args.audit_limit, args.seed_limit, args.dry_run, mdblist_limit=args.mdblist_limit))
 
 
 if __name__ == "__main__":

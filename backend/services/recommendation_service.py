@@ -46,6 +46,12 @@ SIGNAL_C_RECENCY_HALF_LIFE_DAYS = 1095.0
 SIGNAL_C_RECENCY_FLOOR = 0.55
 SIGNAL_C_UNKNOWN_DATE_DAYS = 730
 AUTEUR_MIN_SCORE = 2.5
+AUTEUR_RECENCY_HALF_LIFE_DAYS = 1095.0
+AUTEUR_RECENCY_FLOOR = 0.55
+AUTEUR_LIKE_BOOST = 0.25
+AUTEUR_UNRATED_LIKE_RATING = 4.5
+AUTEUR_VIBE_MIN_SIM = 0.65
+AUTEUR_VBS_BLEND = 0.65
 
 TRIDENT_QUALITY_FLOOR = 0.65  # Softens quality sigmoid (~1.21x across 62..90)
 TRIDENT_MIN_QUALITY_SCORE = 62
@@ -153,6 +159,7 @@ class RecommendationService:
             measure_signal(
                 "Auteur", "get_signal_b_auteur", user_id,
                 exclude_ids=seen_ids, excluded_movie_ids=excluded_movie_ids,
+                precomputed_anti_vector=precomputed_anti_vector,
             ),
             measure_signal(
                 "C (Crowd)", "get_signal_c_crowd", user_id,
@@ -351,7 +358,11 @@ class RecommendationService:
         ]
 
     async def get_signal_b_auteur(
-        self, user_id: int, exclude_ids: Set[int], excluded_movie_ids: Optional[Set[int]] = None
+        self,
+        user_id: int,
+        exclude_ids: Set[int],
+        excluded_movie_ids: Optional[Set[int]] = None,
+        precomputed_anti_vector=None,
     ) -> List[Movie]:
         with _tracer.start_as_current_span("trident.signal_b.auteur") as span:
             span.set_attribute("user_id", user_id)
@@ -361,7 +372,11 @@ class RecommendationService:
             return await self._get_signal_with_cache_and_lock(
                 user_obj,
                 "auteur",
-                {"exclude_ids": list(exclude_ids), "excluded_movie_ids": excluded_movie_ids},
+                {
+                    "exclude_ids": list(exclude_ids),
+                    "excluded_movie_ids": excluded_movie_ids,
+                    "precomputed_anti_vector": precomputed_anti_vector,
+                },
                 self._compute_auteur_signal_raw,
             )
 
@@ -373,7 +388,7 @@ class RecommendationService:
         min_rating: float = 3.0,
         slice_len: Optional[int] = None,
     ) -> Dict[str, float]:
-        """Weighted person (director/actor) affinity with 730-day decay and saga penalty."""
+        """Weighted person (director/actor) affinity with floored 1095d decay, like boost, and per-franchise attenuation."""
         from services.recommendation_engine import _director_weight
 
         rows = (
@@ -389,39 +404,55 @@ class RecommendationService:
         if not rows:
             return {}
 
-        appearances: Dict[str, int] = {}
-        for _, movie in rows:
-            names = (getattr(movie, attr) or [])[:slice_len] if slice_len else (getattr(movie, attr) or [])
-            for name in names:
-                appearances[name] = appearances.get(name, 0) + 1
-
         now = datetime.now(timezone.utc)
+
+        def _row_decay(wd: Optional[datetime]) -> Optional[float]:
+            if wd is None:
+                return None
+            wd_utc = wd.replace(tzinfo=timezone.utc) if wd.tzinfo is None else wd
+            days_ago = max(0, (now - wd_utc).days)
+            return max(AUTEUR_RECENCY_FLOOR, 0.5 ** (days_ago / AUTEUR_RECENCY_HALF_LIFE_DAYS))
+
+        dated_decays = [d for ur, _ in rows if (d := _row_decay(ur.watched_date)) is not None]
+        neutral_decay = float(np.median(dated_decays)) if dated_decays else 0.75
+
         scores: Dict[str, float] = {}
+        franchise_contribs: Dict[Tuple[str, int], List[float]] = {}
         for ur, movie in rows:
             names = (getattr(movie, attr) or [])[:slice_len] if slice_len else (getattr(movie, attr) or [])
             if not names:
                 continue
-            base_weight = _director_weight(ur.rating or 4.5)
-            if base_weight == 0:
-                continue
-            wd = ur.watched_date
-            if wd is not None:
-                if wd.tzinfo is None:
-                    wd = wd.replace(tzinfo=timezone.utc)
-                days_ago = max(0, (now - wd).days)
+            if ur.rating is None:
+                base_weight = _director_weight(AUTEUR_UNRATED_LIKE_RATING) if ur.is_liked else 0.0
             else:
-                days_ago = 730
-            decay = 0.5 ** (days_ago / 730)
+                base_weight = _director_weight(ur.rating) + (AUTEUR_LIKE_BOOST if ur.is_liked else 0.0)
+            if base_weight <= 0:
+                continue
+            decay = _row_decay(ur.watched_date)
+            contrib = base_weight * (neutral_decay if decay is None else decay)
+            cid = getattr(movie, "collection_id", None)
             for name in names:
-                saga_penalty = 1.0 / (1.0 + max(0, appearances.get(name, 1) - 3) * 0.3)
-                scores[name] = scores.get(name, 0.0) + base_weight * decay * saga_penalty
+                if cid is not None:
+                    franchise_contribs.setdefault((name, cid), []).append(contrib)
+                else:
+                    scores[name] = scores.get(name, 0.0) + contrib
+
+        # Attenuate repeated entries within the same franchise (1.0, 0.5, 0.25...)
+        # instead of penalizing prolific auteurs for distinct films.
+        for (name, _cid), vals in franchise_contribs.items():
+            vals.sort(reverse=True)
+            scores[name] = scores.get(name, 0.0) + sum(v * (0.5 ** idx) for idx, v in enumerate(vals))
         return scores
 
     async def _compute_director_scores(self, user_id: int) -> Dict[str, float]:
         return await self._compute_person_scores(user_id, attr="directors", min_rating=3.0)
 
     async def _compute_auteur_signal_raw(
-        self, user_id: int, exclude_ids: Set[int], excluded_movie_ids: Optional[Set[int]] = None
+        self,
+        user_id: int,
+        exclude_ids: Set[int],
+        excluded_movie_ids: Optional[Set[int]] = None,
+        precomputed_anti_vector=None,
     ) -> List[Movie]:
         from services.recommendation_engine import movie_quality_gate
 
@@ -448,7 +479,74 @@ class RecommendationService:
         ).scalars().all()
 
         excluded_internal = excluded_movie_ids if excluded_movie_ids is not None else await get_excluded_movie_ids(self.db, user_id)
-        return [m for m in candidates if m.tmdb_id not in exclude_ids and m.id not in excluded_internal][:50]
+        filtered = [m for m in candidates if m.tmdb_id not in exclude_ids and m.id not in excluded_internal]
+        if not filtered or self.qdrant is None:
+            return filtered[:50]
+
+        fav_tids = (
+            await self.db.execute(
+                select(Movie.tmdb_id)
+                .join(UserRating, UserRating.movie_id == Movie.id)
+                .where(
+                    UserRating.user_id == user_id,
+                    or_(UserRating.rating >= 4.0, UserRating.is_liked.is_(True)),
+                )
+                .order_by(UserRating.rating.desc().nullslast(), UserRating.is_liked.desc().nullslast())
+                .limit(100)
+            )
+        ).scalars().all()
+
+        cand_tids = [m.tmdb_id for m in filtered if m.tmdb_id]
+        batch_tids = list(dict.fromkeys(cand_tids + [t for t in fav_tids if t]))
+        vecs_map = await self.qdrant.get_vectors_batch(batch_tids) if batch_tids else {}
+
+        fav_vecs = [np.asarray(vecs_map[t], dtype=np.float64) for t in fav_tids if t in vecs_map]
+        max_sim_by_tid: Dict[int, float] = {}
+        if len(fav_vecs) >= 5:
+            fav_mat = np.vstack(fav_vecs)
+            fav_norms = np.linalg.norm(fav_mat, axis=1, keepdims=True)
+            fav_valid = fav_norms.squeeze(-1) > 0
+            if np.any(fav_valid):
+                fav_unit = fav_mat[fav_valid] / fav_norms[fav_valid]
+                cands_with_vec = [(m.tmdb_id, np.asarray(vecs_map[m.tmdb_id], dtype=np.float64)) for m in filtered if m.tmdb_id in vecs_map]
+                if cands_with_vec:
+                    c_mat = np.vstack([v for _, v in cands_with_vec])
+                    c_norms = np.linalg.norm(c_mat, axis=1, keepdims=True)
+                    c_valid = c_norms.squeeze(-1) > 0
+                    if np.any(c_valid):
+                        c_unit = c_mat[c_valid] / c_norms[c_valid]
+                        sims = (c_unit @ fav_unit.T).max(axis=1)
+                        valid_tids = [t for (t, _), ok in zip(cands_with_vec, c_valid) if ok]
+                        max_sim_by_tid = {t: float(s) for t, s in zip(valid_tids, sims)}
+
+        if max_sim_by_tid:
+            on_vibe = [
+                m for m in filtered
+                if max_sim_by_tid.get(m.tmdb_id, 1.0) >= AUTEUR_VIBE_MIN_SIM
+            ]
+            if len(on_vibe) >= 3:
+                filtered = on_vibe
+
+        anti_vector = precomputed_anti_vector if precomputed_anti_vector is not None else await self._get_anti_vector(user_id)
+        penalized_tids: Set[int] = set()
+        if anti_vector and filtered:
+            anti_cos = batch_cosine_similarities(
+                {m.tmdb_id: vecs_map[m.tmdb_id] for m in filtered if m.tmdb_id in vecs_map},
+                anti_vector,
+            )
+            if anti_cos:
+                penalized_tids = set(most_anti_similar(anti_cos))
+
+        def _auteur_rank_key(m: Movie) -> float:
+            vbs_norm = (m.vectorbox_score or 70.0) / 100.0
+            vibe = max_sim_by_tid.get(m.tmdb_id, 0.72) if max_sim_by_tid else 0.72
+            score = vbs_norm * AUTEUR_VBS_BLEND + vibe * (1.0 - AUTEUR_VBS_BLEND)
+            if m.tmdb_id in penalized_tids:
+                score *= ANTI_VECTOR_DEMOTE_FACTOR
+            return score
+
+        filtered.sort(key=_auteur_rank_key, reverse=True)
+        return filtered[:50]
 
     async def get_signal_c_crowd(
         self,

@@ -10,6 +10,13 @@ not just what changed. Where a number appears, it was taken from the running sys
 
 ## [Unreleased]
 
+### Changed & Fixed
+- **Signal B (Auteur) scoring, franchise attenuation, vibe alignment & pipeline fixes (`feature/signal-b-and-pipeline-fixes`):**
+  - Updated `_director_weight` in `backend/services/recommendation_engine.py` (`5.0★ = 2.5 > 4.5★ = 2.0`), replaced unfloored 730d recency decay + flat `> 3` `saga_penalty` in `_compute_person_scores` (`backend/services/recommendation_service.py`) with 1095d decay floored at `0.55`, median neutral decay for undated rows, `is_liked` boost (`+0.25` or `4.5★` when unrated), and per-`collection_id` diminishing returns (`0.5 ** idx`).
+  - Added vectorized favorite-vibe alignment (`AUTEUR_VIBE_MIN_SIM = 0.65`, `AUTEUR_VBS_BLEND = 0.65`) and `ANTI_VECTOR_DEMOTE_FACTOR` demotion to `_compute_auteur_signal_raw` (`backend/services/recommendation_service.py`).
+  - Derived `release_date_es`/`us`/`ww` inside `MovieFactory.build_movie`, added factual-grounding guard to `cinematic_enricher.py`, and fixed `maintenance_orchestrator.py` Phase 3 (`<100`-char overview stamps `1.0`), Phase 4 (now encodes + upserts to Qdrant with `_qdrant_payload`), and new Phase 14 (`mdblist_sync`).
+  - Added `backend/tests/test_signal_b_and_pipeline.py` (6 tests); verified `pytest -q` (`663 passed`), `tsc --noEmit` exit `0`, and live HTTP `200` across `:8000/health`, `:3000`, and `/api/directors/Christopher%20Nolan`.
+
 ### Security
 - **ML stack upgrade (`IGNORED = []`) & `pip` → `uv` migration (`feature/ml-upgrade-and-uv`):**
   - Upgraded `torch` (`2.10.0+cpu` → `2.15.0+cpu`), `transformers` (`4.57.6` → `5.27.1`), and `sentence-transformers` (`5.6.1` → `6.3.0`) after verifying `1.000000` cosine parity on real catalog films against Qdrant (zero vector drift, no re-embedding needed).
