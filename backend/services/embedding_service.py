@@ -4,6 +4,7 @@ Embedding generation service using Sentence Transformers
 from sentence_transformers import SentenceTransformer
 from typing import List
 import logging
+import re
 import threading
 
 import numpy as np
@@ -46,6 +47,23 @@ def warmup() -> None:
     """
     get_model()
 
+_DASH_RE = re.compile(r"[\u2010\u2011\u2012\u2013\u2014\u2212]")
+_SQUOTE_RE = re.compile(r"[\u2018\u2019]")
+_DQUOTE_RE = re.compile(r"[\u201c\u201d]")
+_MOOD_LABEL_RE = re.compile(r"\bMood:\s*", re.IGNORECASE)
+
+
+def normalize_embedding_text(text: str) -> str:
+    """Normalize punctuation and strip the literal `Mood:` label without dropping keywords."""
+    if not text:
+        return ""
+    t = _DASH_RE.sub("-", text)
+    t = _SQUOTE_RE.sub("'", t)
+    t = _DQUOTE_RE.sub('"', t)
+    t = _MOOD_LABEL_RE.sub("", t)
+    return " ".join(t.split()).strip()
+
+
 def embedding_text(movie: dict, include_title: bool = False) -> str:
     """The text a film is embedded from. One recipe for both encoders and for
     scripts/check_integrity.py, which compares stored vectors against it.
@@ -55,7 +73,7 @@ def embedding_text(movie: dict, include_title: bool = False) -> str:
     pull off-theme neighbours (Howl's → The Howling).
     """
     if movie.get("text_override"):
-        return movie["text_override"]
+        return normalize_embedding_text(movie["text_override"])
     parts: List[str] = []
     if include_title and movie.get("title"):
         parts.append(movie["title"])
@@ -67,7 +85,7 @@ def embedding_text(movie: dict, include_title: bool = False) -> str:
     keywords = movie.get("keywords")
     if isinstance(keywords, list) and keywords:
         parts.append(f"Themes: {', '.join(keywords[:15])}")
-    return ". ".join(parts)
+    return normalize_embedding_text(". ".join(parts))
 
 
 class EmbeddingService:

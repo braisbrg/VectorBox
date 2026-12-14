@@ -102,7 +102,7 @@ def _is_daily_limit(error_message: str) -> bool:
     return "per day" in error_message.lower() or "(rpd)" in error_message.lower() or "(tpd)" in error_message.lower()
 
 
-async def generate_cinematic_description(
+def build_cinematic_messages(
     title: str,
     overview: str,
     genres: list[str],
@@ -110,57 +110,14 @@ async def generate_cinematic_description(
     directors: list[str],
     cast: list[str],
     year: int,
-    groq_client,  # AsyncOpenAI pointing to Groq — receive as parameter, never instantiate here
-    force_model: str = None,
-    model_chain_override: list[str] | None = None,
-) -> tuple[str, str | None]:
-    """
-    Use Groq to generate a rich cinematic description for embedding.
-    Falls back to the legacy concatenation if Groq fails.
-
-    Returns: (description, model_id) — model_id is None when fallback is used.
-
-    Rate limit strategy:
-    - Per-minute 429 (RPM/TPM): wait the indicated time, retry SAME model
-    - Per-day 429 (RPD/TPD): fall back to NEXT model in chain
-    """
-    fallback = _build_legacy_text(title, overview, genres, keywords)
-
-    if groq_client is None:
-        return fallback, None
-
-    # No real source text → the model hallucinates a plausible description from
-    # the title/genre alone. Observed live: an overview-less TMDB stub ("Wolf
-    # Totem", tmdb 417613) got a fabricated "nature-infused animation"
-    # description that scored 0.81 to Nausicaä. Refuse: return the legacy
-    # fallback with model_id=None so the caller never stamps
-    # has_enriched_embedding — the film stays out of gated recommendations.
-    # ponytail: <20 chars = effectively empty; raise the floor if real
-    # terse-overview films start getting skipped.
-    if len((overview or "").strip()) < MIN_OVERVIEW_CHARS:
-        return fallback, None
-
+) -> tuple[str, str]:
+    """Build the canonical (system_content, user_prompt) pair for cinematic enrichment."""
     genres_str = ", ".join(genres) if genres else "Unknown"
     keywords_str = ", ".join(keywords[:10]) if keywords else "None"
     directors_str = ", ".join(directors) if directors else "Unknown"
     cast_str = ", ".join(cast[:3]) if cast else "Unknown"
     decade = f"{(year // 10) * 10}s" if year else "unspecified era"
 
-    # Prompt recipe "v2" (2026-06). This text is the embedding recipe — every
-    # caller (new ingest, RSS, re-enrich, maintenance) MUST use this exact
-    # prompt so the catalogue stays in one vector space. Design rules, learned
-    # the hard way from the title-token-leakage incident:
-    #   - NO proper nouns of ANY kind in the output. Not the film's title /
-    #     director / actor / character, and crucially not OTHER films, directors,
-    #     studios, or franchises (the old prompt literally said "fans of Kubrick,
-    #     A24 films" — those identity tokens create false similarity between
-    #     unrelated films, exactly like the title leak did).
-    #   - Comparables expressed ONLY as movements / subgenres / descriptive
-    #     categories ("magic realism", "Korean revenge thriller").
-    #   - No awards / "critically acclaimed" language: quality lives in VBS, not
-    #     in the thematic embedding, and "award-winning" glues unrelated films.
-    #   - Plain decade, not editorialised era tags ("Reagan-era", "post-9/11"),
-    #     which inject shared political tokens across unrelated genres.
     system_content = (
         "You are a cinematic analyst writing concise, evocative descriptions for "
         "film-recommendation embeddings. Output plain prose only — no markdown, "
@@ -211,6 +168,56 @@ async def generate_cinematic_description(
         "tone, themes, visual/aural style, pacing, and the kind of viewer it "
         "appeals to (as categories, never named fans), in flowing prose. End "
         "with 3-5 single-word mood keywords. Absolutely no proper nouns."
+    )
+    return system_content, prompt
+
+
+async def generate_cinematic_description(
+    title: str,
+    overview: str,
+    genres: list[str],
+    keywords: list[str],
+    directors: list[str],
+    cast: list[str],
+    year: int,
+    groq_client,  # AsyncOpenAI pointing to Groq — receive as parameter, never instantiate here
+    force_model: str = None,
+    model_chain_override: list[str] | None = None,
+) -> tuple[str, str | None]:
+    """
+    Use Groq to generate a rich cinematic description for embedding.
+    Falls back to the legacy concatenation if Groq fails.
+
+    Returns: (description, model_id) — model_id is None when fallback is used.
+
+    Rate limit strategy:
+    - Per-minute 429 (RPM/TPM): wait the indicated time, retry SAME model
+    - Per-day 429 (RPD/TPD): fall back to NEXT model in chain
+    """
+    fallback = _build_legacy_text(title, overview, genres, keywords)
+
+    if groq_client is None:
+        return fallback, None
+
+    # No real source text → the model hallucinates a plausible description from
+    # the title/genre alone. Observed live: an overview-less TMDB stub ("Wolf
+    # Totem", tmdb 417613) got a fabricated "nature-infused animation"
+    # description that scored 0.81 to Nausicaä. Refuse: return the legacy
+    # fallback with model_id=None so the caller never stamps
+    # has_enriched_embedding — the film stays out of gated recommendations.
+    # ponytail: <20 chars = effectively empty; raise the floor if real
+    # terse-overview films start getting skipped.
+    if len((overview or "").strip()) < MIN_OVERVIEW_CHARS:
+        return fallback, None
+
+    system_content, prompt = build_cinematic_messages(
+        title=title,
+        overview=overview,
+        genres=genres,
+        keywords=keywords,
+        directors=directors,
+        cast=cast,
+        year=year,
     )
 
     if force_model:
