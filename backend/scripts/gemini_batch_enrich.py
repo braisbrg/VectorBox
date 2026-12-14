@@ -146,6 +146,7 @@ _BANNED_CLICHE_PATTERNS = [
     (term, re.compile(rf"\b{re.escape(term)}\b", re.IGNORECASE))
     for term in (
         "masterpiece",
+        "masterclass",
         "unforgettable",
         "must-see",
         "tour de force",
@@ -157,6 +158,10 @@ _BANNED_CLICHE_PATTERNS = [
         "compelling journey",
         "clever dialogue",
     )
+]
+_RAW_METADATA_LEAK_PATTERNS = [
+    ("mpaa_rating", re.compile(r"\b(?:PG-13|NC-17|TV-MA|TV-14|TV-PG|rated\s+(?:G|PG|R|PG-13|NC-17))\b", re.IGNORECASE)),
+    ("runtime_minutes", re.compile(r"\b\d+\s*(?:min|mins|minutes)\b", re.IGNORECASE)),
 ]
 _BANNED_EPONYM_PATTERNS = [
     (term, re.compile(rf"\b{re.escape(term)}\b", re.IGNORECASE))
@@ -198,6 +203,7 @@ def audit_descriptions(movies_by_tid: Dict[int, Any], parsed: Dict[int, str]) ->
     cliche_hits: List[Dict[str, Any]] = []
     eponym_hits: List[Dict[str, Any]] = []
     entity_leak_hits: List[Dict[str, Any]] = []
+    raw_metadata_leak_hits: List[Dict[str, Any]] = []
 
     for tid, desc in parsed.items():
         words = desc.split()
@@ -218,6 +224,10 @@ def audit_descriptions(movies_by_tid: Dict[int, Any], parsed: Dict[int, str]) ->
         for term, pat in _BANNED_EPONYM_PATTERNS:
             if pat.search(desc):
                 eponym_hits.append({"tmdb_id": tid, "term": term})
+        for kind, pat in _RAW_METADATA_LEAK_PATTERNS:
+            m_leak = pat.search(desc)
+            if m_leak:
+                raw_metadata_leak_hits.append({"tmdb_id": tid, "kind": kind, "match": m_leak.group(0)})
 
         movie = movies_by_tid.get(tid)
         if not movie:
@@ -249,6 +259,7 @@ def audit_descriptions(movies_by_tid: Dict[int, Any], parsed: Dict[int, str]) ->
         "cliche_hits": cliche_hits,
         "eponym_hits": eponym_hits,
         "entity_leak_hits": entity_leak_hits,
+        "raw_metadata_leak_hits": raw_metadata_leak_hits,
     }
 
 

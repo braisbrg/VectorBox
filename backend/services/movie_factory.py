@@ -250,6 +250,11 @@ class MovieFactory:
                         cast=movie.cast or [],
                         year=movie.year or 0,
                         groq_client=self.groq_client,
+                        original_language=movie.original_language,
+                        countries=movie.omdb_countries,
+                        runtime=movie.runtime,
+                        mpaa_rating=movie.mpaa_rating,
+                        tagline=movie.tagline,
                     )
                     # Only mark as enriched if an LLM model actually produced it
                     if model_used is not None:

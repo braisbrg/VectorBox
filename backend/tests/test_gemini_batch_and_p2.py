@@ -43,6 +43,9 @@ def test_build_cinematic_messages_keeps_factual_guardrail_and_name_ban():
     assert "black-and-white" in sys_msg
     assert "Kafkaesque" in sys_msg
     assert "Studio Ghibli" in sys_msg
+    assert "masterclass" in sys_msg
+    assert "numeric runtimes" in sys_msg
+    assert "MPAA ratings" in sys_msg
     assert "Decade: 1990s" in user_msg
     assert "Runtime: 85 min" in user_msg
     assert "Rating: PG-13" in user_msg
@@ -142,9 +145,9 @@ def test_audit_descriptions_flags_cliches_eponyms_punct_and_leaks():
         3: SimpleNamespace(tmdb_id=3, title="Metropolis", directors=["Fritz Lang"]),
     }
     parsed = {
-        # Bad: title leak, director surname leak (Miyazaki not in stoplist), cliche, eponym, non-ASCII, Mood:
-        1: "A Kafkaesque Shadows and Fog farce\u2014whimsical like Studio Ghibli under Allen. Mood: bleak.",
-        2: "Animated fantasy directed in the spirit of Miyazaki with a vibrant touch.",
+        # Bad: title leak, director surname leak (Miyazaki not in stoplist), cliche, eponym, non-ASCII, Mood:, raw metadata leak
+        1: "A Kafkaesque Shadows and Fog farce\u2014whimsical like Studio Ghibli under Allen, rated PG-13 over 125 minutes. Mood: bleak.",
+        2: "Animated fantasy directed in the spirit of Miyazaki with a masterclass vibrant touch.",
         # Clean v3 sample (~60 words, ASCII, no Mood: prefix, no proper nouns)
         3: (
             "A monumental silent-era science-fiction allegory contrasting towering modernist "
@@ -160,13 +163,17 @@ def test_audit_descriptions_flags_cliches_eponyms_punct_and_leaks():
     assert report["mood_label_hits"] == [1]
     assert report["non_ascii_punct_hits"] == [1]
     assert any(h["tmdb_id"] == 1 and h["term"] == "whimsical" for h in report["cliche_hits"])
+    assert any(h["tmdb_id"] == 2 and h["term"] == "masterclass" for h in report["cliche_hits"])
     assert any(h["tmdb_id"] == 1 and h["term"] == "kafkaesque" for h in report["eponym_hits"])
     assert any(h["tmdb_id"] == 1 and h["term"] == "ghibli" for h in report["eponym_hits"])
     assert any(h["tmdb_id"] == 1 and h["kind"] == "title" for h in report["entity_leak_hits"])
     assert any(h["tmdb_id"] == 2 and h["kind"] == "director_surname" and h["match"] == "Miyazaki" for h in report["entity_leak_hits"])
+    assert any(h["tmdb_id"] == 1 and h["kind"] == "mpaa_rating" for h in report["raw_metadata_leak_hits"])
+    assert any(h["tmdb_id"] == 1 and h["kind"] == "runtime_minutes" for h in report["raw_metadata_leak_hits"])
     # Clean ID 3 should have zero hits anywhere
     assert 3 not in report["mood_label_hits"]
     assert 3 not in report["non_ascii_punct_hits"]
     assert not any(h["tmdb_id"] == 3 for h in report["cliche_hits"])
     assert not any(h["tmdb_id"] == 3 for h in report["eponym_hits"])
     assert not any(h["tmdb_id"] == 3 for h in report["entity_leak_hits"])
+    assert not any(h["tmdb_id"] == 3 for h in report["raw_metadata_leak_hits"])
