@@ -42,9 +42,11 @@ from starlette.requests import Request as StarletteRequest
 
 
 @pytest.mark.asyncio
-async def test_watchlist_index_route_requires_auth_and_shapes_items():
+async def test_watchlist_index_route_requires_auth_and_shapes_items(monkeypatch):
     import inspect
     from dependencies import get_current_user
+
+    monkeypatch.setattr(recs_router.limiter, "enabled", False)
 
     route = next(r for r in recs_router.router.routes if getattr(r, "path", None) == "/watchlist/index")
     assert "GET" in route.methods

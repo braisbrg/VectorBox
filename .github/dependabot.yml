@@ -32,8 +32,6 @@ updates:
     ignore:
       - dependency-name: "fastapi"
         versions: [">=1"]
-      - dependency-name: "fastapi[all]"
-        versions: [">=1"]
       - dependency-name: "pandas"
         versions: [">=3"]
       # Las MAYORES no: cambiar el encoder obliga a re-embeber el catálogo y re-clusterizar.
@@ -42,10 +40,6 @@ updates:
         versions: [">=6"]
       - dependency-name: "redis"
         versions: [">=5"]
-      - dependency-name: "bcrypt"
-        versions: [">=5"]
-      - dependency-name: "groq"
-        versions: [">=1"]
       - dependency-name: "openai"
         versions: [">=3"]
       - dependency-name: "curl-cffi"
