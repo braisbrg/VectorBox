@@ -255,6 +255,7 @@ class MovieFactory:
                         runtime=movie.runtime,
                         mpaa_rating=movie.mpaa_rating,
                         tagline=movie.tagline,
+                        overview_alt=movie.overview_es,
                     )
                     # Only mark as enriched if an LLM model actually produced it
                     if model_used is not None:

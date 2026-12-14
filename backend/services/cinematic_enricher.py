@@ -116,8 +116,9 @@ def build_cinematic_messages(
     runtime: int | None = None,
     mpaa_rating: str | None = None,
     tagline: str | None = None,
+    overview_alt: str | None = None,
 ) -> tuple[str, str]:
-    """Build the canonical (system_content, user_prompt) pair (Prompt v3) for cinematic enrichment."""
+    """Build the canonical (system_content, user_prompt) pair (Prompt v3.2) for cinematic enrichment."""
     genres_str = ", ".join(genres) if genres else "Unknown"
     keywords_str = ", ".join(keywords[:10]) if keywords else "None"
     directors_str = ", ".join(directors) if directors else "Unknown"
@@ -152,6 +153,13 @@ def build_cinematic_messages(
     meta_lines.append(
         f"Plot synopsis (for understanding - do NOT copy names from it): {overview or 'No plot available.'}"
     )
+    en_clean = (overview or "").strip()
+    alt_clean = (overview_alt or "").strip()
+    if alt_clean and len(en_clean) < 150 and len(alt_clean) > len(en_clean) + 40:
+        meta_lines.append(
+            "Additional synopsis context (Spanish - translate concepts only, output strictly in English, do NOT copy names): "
+            + alt_clean
+        )
 
     system_content = (
         "You are a cinematic analyst writing concise, evocative descriptions for "
@@ -173,10 +181,12 @@ def build_cinematic_messages(
         "'Orwellian', 'Dickensian', 'Lovecraftian', 'Tarkovskian', 'Bergmanesque'). "
         "Describe style strictly via movements, techniques, and subgenres (e.g. "
         "'German expressionist chiaroscuro', 'bureaucratic absurdity', 'slow-burn "
-        "folk horror'). Mention a national or regional cinema tradition (e.g. "
-        "'Korean', 'Japanese', 'French', 'Nordic', 'Italian', 'Soviet') ONLY when "
-        "it genuinely defines aesthetic or cultural style - do not routinely label "
-        "every film's country, and never copy plot place names.\n\n"
+        "folk horror'). Mention a specific national cinema movement or tradition (e.g. "
+        "'German expressionism', 'Japanese hand-drawn animation', 'Italian western', 'Korean "
+        "social thriller', 'French New Wave', 'Nordic noir') ONLY when it genuinely "
+        "defines aesthetic style - NEVER use broad continental or generic national "
+        "buckets (such as 'European', 'Asian', 'American', 'British', 'Latin American', "
+        "'international'), and never copy plot place names.\n\n"
         "ANTI-CLICHE & HONEST REGISTER: Avoid empty hype and lazy cliches "
         "('masterpiece', 'masterclass', 'unforgettable', 'must-see', 'tour de force', "
         "'groundbreaking', 'seamlessly', 'whimsical' unless truly fairy-tale/surreal, "
@@ -243,6 +253,7 @@ async def generate_cinematic_description(
     runtime: int | None = None,
     mpaa_rating: str | None = None,
     tagline: str | None = None,
+    overview_alt: str | None = None,
 ) -> tuple[str, str | None]:
     """
     Use Groq to generate a rich cinematic description for embedding.
@@ -283,6 +294,7 @@ async def generate_cinematic_description(
         runtime=runtime,
         mpaa_rating=mpaa_rating,
         tagline=tagline,
+        overview_alt=overview_alt,
     )
 
     if force_model:

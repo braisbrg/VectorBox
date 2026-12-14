@@ -46,12 +46,39 @@ def test_build_cinematic_messages_keeps_factual_guardrail_and_name_ban():
     assert "masterclass" in sys_msg
     assert "numeric runtimes" in sys_msg
     assert "MPAA ratings" in sys_msg
+    assert "NEVER use broad continental" in sys_msg
+    assert "Additional synopsis context" not in user_msg  # no overview_alt passed
     assert "Decade: 1990s" in user_msg
     assert "Runtime: 85 min" in user_msg
     assert "Rating: PG-13" in user_msg
     assert "Origin/Language: United States | language: en" in user_msg
     assert "Comedy, Mystery" in user_msg
     assert "Tagline (tonal context only - DO NOT quote or copy names): One night in the mist." in user_msg
+    # Test overview_alt inclusion threshold (<150 EN + >len(EN)+40 ES) vs omission (>=150 EN)
+    _, user_short = build_cinematic_messages(
+        title="Backrooms",
+        overview="A strange doorway appears in the basement of a furniture showroom.",
+        genres=["Horror"],
+        keywords=[],
+        directors=[],
+        cast=[],
+        year=2026,
+        overview_alt="Una extrana puerta aparece en el sotano de una exposicion de muebles y abre un laberinto interminable de pasillos amarillos.",
+    )
+    assert "Additional synopsis context (Spanish" in user_short
+
+    _, user_long = build_cinematic_messages(
+        title="Her",
+        overview="A lonely writer develops an unlikely relationship with an operating system designed to meet his every need and reflect every subtle emotion he experiences in modern urban isolation.",
+        genres=["Drama"],
+        keywords=[],
+        directors=[],
+        cast=[],
+        year=2013,
+        overview_alt="Un escritor solitario entabla una relacion con un sistema operativo avanzado en un futuro cercano repleto de melancolia y soledad digital urbana.",
+    )
+    assert "Additional synopsis context" not in user_long
+
     # Example bodies in v3 must not contain a Mood: label
     examples_body = user_msg.split("Example A", 1)[1].split("Now write", 1)[0]
     assert "Mood:" not in examples_body
@@ -101,13 +128,14 @@ def test_build_batch_jsonl_line_schema_and_response_parser():
     )
     line_38 = build_batch_jsonl_line(movie_full, model="gemini-3.8-flash")
     assert line_38["request"]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "low"}
-    assert line_38["request"]["generationConfig"]["maxOutputTokens"] == 1024
+    assert line_38["request"]["generationConfig"]["maxOutputTokens"] == 4096
+    assert line_38["request"]["generationConfig"]["temperature"] == 0.2
     assert "Rating: PG" in line_38["request"]["contents"][0]["parts"][0]["text"]
     assert "Runtime: 125 min" in line_38["request"]["contents"][0]["parts"][0]["text"]
 
     line_g4 = build_batch_jsonl_line(movie, model="gemini-4-hydrogen")
     assert line_g4["request"]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "low"}
-    assert line_g4["request"]["generationConfig"]["maxOutputTokens"] == 1024
+    assert line_g4["request"]["generationConfig"]["maxOutputTokens"] == 4096
 
     ok_line = {
         "key": "19200",
@@ -137,6 +165,22 @@ def test_build_batch_jsonl_line_schema_and_response_parser():
     assert text2 is None
     assert err2 == "quota exceeded"
 
+    trunc_line = {
+        "key": "429",
+        "response": {
+            "candidates": [
+                {
+                    "finishReason": "MAX_TOKENS",
+                    "content": {"parts": [{"text": "A cynical Italian western epic framing wartime carnage through"}]},
+                }
+            ]
+        },
+    }
+    tid3, text3, err3 = parse_batch_response_line(trunc_line)
+    assert tid3 == 429
+    assert text3 is None
+    assert err3 == "truncated_max_tokens"
+
 
 def test_audit_descriptions_flags_cliches_eponyms_punct_and_leaks():
     movies_by_tid = {
@@ -145,14 +189,14 @@ def test_audit_descriptions_flags_cliches_eponyms_punct_and_leaks():
         3: SimpleNamespace(tmdb_id=3, title="Metropolis", directors=["Fritz Lang"]),
     }
     parsed = {
-        # Bad: title leak, director surname leak (Miyazaki not in stoplist), cliche, eponym, non-ASCII, Mood:, raw metadata leak
+        # Bad: title leak, director surname leak (Miyazaki not in stoplist), cliche, eponym, non-ASCII, Mood:, raw metadata leak, macro-region
         1: "A Kafkaesque Shadows and Fog farce\u2014whimsical like Studio Ghibli under Allen, rated PG-13 over 125 minutes. Mood: bleak.",
-        2: "Animated fantasy directed in the spirit of Miyazaki with a masterclass vibrant touch.",
-        # Clean v3 sample (~60 words, ASCII, no Mood: prefix, no proper nouns)
+        2: "Animated fantasy directed in the spirit of Miyazaki with a masterclass European social realism touch without ending",
+        # Clean v3 sample (~60 words, ASCII, no Mood: prefix, no proper nouns; hyphenated Italian-American stays allowed)
         3: (
             "A monumental silent-era science-fiction allegory contrasting towering modernist "
             "architecture with subterranean industrial labor through stark monochrome expressionism "
-            "and choreographed crowd geometry. Pacing builds from hypnotic mechanical dread to "
+            "and choreographed Italian-American theater geometry. Pacing builds from hypnotic dread to "
             "operatic upheaval as class resentment ignites across an authoritarian cityscape. "
             "For viewers drawn to visionary early speculative cinema and stylized architectural "
             "spectacle. monumental, expressionist, dystopian, prophetic, operatic."
@@ -170,6 +214,8 @@ def test_audit_descriptions_flags_cliches_eponyms_punct_and_leaks():
     assert any(h["tmdb_id"] == 2 and h["kind"] == "director_surname" and h["match"] == "Miyazaki" for h in report["entity_leak_hits"])
     assert any(h["tmdb_id"] == 1 and h["kind"] == "mpaa_rating" for h in report["raw_metadata_leak_hits"])
     assert any(h["tmdb_id"] == 1 and h["kind"] == "runtime_minutes" for h in report["raw_metadata_leak_hits"])
+    assert any(h["tmdb_id"] == 2 and h["match"].lower() == "european" for h in report["macro_region_hits"])
+    assert report["truncated_hits"] == [2]
     # Clean ID 3 should have zero hits anywhere
     assert 3 not in report["mood_label_hits"]
     assert 3 not in report["non_ascii_punct_hits"]
@@ -177,3 +223,5 @@ def test_audit_descriptions_flags_cliches_eponyms_punct_and_leaks():
     assert not any(h["tmdb_id"] == 3 for h in report["eponym_hits"])
     assert not any(h["tmdb_id"] == 3 for h in report["entity_leak_hits"])
     assert not any(h["tmdb_id"] == 3 for h in report["raw_metadata_leak_hits"])
+    assert not any(h["tmdb_id"] == 3 for h in report["macro_region_hits"])
+    assert 3 not in report["truncated_hits"]

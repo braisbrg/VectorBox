@@ -62,9 +62,13 @@ def _default_thinking_config(model: str) -> Optional[Dict[str, Any]]:
 
 
 def build_generate_content_payload(
-    movie: Movie, *, model: str = "gemini-3.5-flash-lite", disable_thinking: bool = True
+    movie: Movie,
+    *,
+    model: str = "gemini-3.5-flash-lite",
+    disable_thinking: bool = True,
+    temperature: float = 0.20,
 ) -> Dict[str, Any]:
-    """Build a single GenerateContentRequest body sharing cinematic_enricher's v3 prompt."""
+    """Build a single GenerateContentRequest body sharing cinematic_enricher's v3.2 prompt."""
     system_content, user_prompt = build_cinematic_messages(
         title=movie.title or "",
         overview=movie.overview or "",
@@ -78,11 +82,12 @@ def build_generate_content_payload(
         runtime=getattr(movie, "runtime", None),
         mpaa_rating=getattr(movie, "mpaa_rating", None),
         tagline=getattr(movie, "tagline", None),
+        overview_alt=getattr(movie, "overview_es", None),
     )
     thinking_cfg = _default_thinking_config(model) if disable_thinking else None
     gen_cfg: Dict[str, Any] = {
-        "temperature": 0.35,
-        "maxOutputTokens": 1024 if (thinking_cfg or {}).get("thinkingLevel") == "low" else 250,
+        "temperature": temperature,
+        "maxOutputTokens": 4096 if (thinking_cfg or {}).get("thinkingLevel") == "low" else 250,
     }
     if thinking_cfg is not None:
         gen_cfg["thinkingConfig"] = thinking_cfg
@@ -94,12 +99,18 @@ def build_generate_content_payload(
 
 
 def build_batch_jsonl_line(
-    movie: Movie, *, model: str = "gemini-3.5-flash-lite", disable_thinking: bool = True
+    movie: Movie,
+    *,
+    model: str = "gemini-3.5-flash-lite",
+    disable_thinking: bool = True,
+    temperature: float = 0.20,
 ) -> Dict[str, Any]:
     """Wrap GenerateContentRequest into Gemini's JSONL Batch line (`key` + `request`)."""
     return {
         "key": str(movie.tmdb_id),
-        "request": build_generate_content_payload(movie, model=model, disable_thinking=disable_thinking),
+        "request": build_generate_content_payload(
+            movie, model=model, disable_thinking=disable_thinking, temperature=temperature
+        ),
     }
 
 
@@ -123,6 +134,10 @@ def parse_batch_response_line(line_obj: Dict[str, Any]) -> Tuple[int, Optional[s
         msg = err.get("message") if isinstance(err, dict) else str(err)
         return tmdb_id, None, msg or "batch_item_error"
     resp = line_obj.get("response") or {}
+    candidates = resp.get("candidates") or []
+    finish_reason = (candidates[0] or {}).get("finishReason") if candidates else None
+    if finish_reason == "MAX_TOKENS":
+        return tmdb_id, None, "truncated_max_tokens"
     text = parse_generate_content_response(resp)
     if not text:
         return tmdb_id, None, "empty_or_short_candidate"
@@ -163,6 +178,10 @@ _RAW_METADATA_LEAK_PATTERNS = [
     ("mpaa_rating", re.compile(r"\b(?:PG-13|NC-17|TV-MA|TV-14|TV-PG|rated\s+(?:G|PG|R|PG-13|NC-17))\b", re.IGNORECASE)),
     ("runtime_minutes", re.compile(r"\b\d+\s*(?:min|mins|minutes)\b", re.IGNORECASE)),
 ]
+_MACRO_REGION_RE = re.compile(
+    r"(?<!-)\b(?:European|Asian|American|British|international)\b|\bLatin American\b",
+    re.IGNORECASE,
+)
 _BANNED_EPONYM_PATTERNS = [
     (term, re.compile(rf"\b{re.escape(term)}\b", re.IGNORECASE))
     for term in (
@@ -204,6 +223,8 @@ def audit_descriptions(movies_by_tid: Dict[int, Any], parsed: Dict[int, str]) ->
     eponym_hits: List[Dict[str, Any]] = []
     entity_leak_hits: List[Dict[str, Any]] = []
     raw_metadata_leak_hits: List[Dict[str, Any]] = []
+    macro_region_hits: List[Dict[str, Any]] = []
+    truncated_hits: List[int] = []
 
     for tid, desc in parsed.items():
         words = desc.split()
@@ -213,6 +234,8 @@ def audit_descriptions(movies_by_tid: Dict[int, Any], parsed: Dict[int, str]) ->
             under_45 += 1
         if wc > 95:
             over_95 += 1
+        if not desc.rstrip().endswith((".", "!", "?")):
+            truncated_hits.append(tid)
         if _MOOD_LABEL_RE.search(desc):
             mood_label_hits.append(tid)
         if any(ch in _NON_ASCII_PUNCT_CHARS for ch in desc):
@@ -228,6 +251,9 @@ def audit_descriptions(movies_by_tid: Dict[int, Any], parsed: Dict[int, str]) ->
             m_leak = pat.search(desc)
             if m_leak:
                 raw_metadata_leak_hits.append({"tmdb_id": tid, "kind": kind, "match": m_leak.group(0)})
+        m_macro = _MACRO_REGION_RE.search(desc)
+        if m_macro:
+            macro_region_hits.append({"tmdb_id": tid, "match": m_macro.group(0)})
 
         movie = movies_by_tid.get(tid)
         if not movie:
@@ -260,6 +286,8 @@ def audit_descriptions(movies_by_tid: Dict[int, Any], parsed: Dict[int, str]) ->
         "eponym_hits": eponym_hits,
         "entity_leak_hits": entity_leak_hits,
         "raw_metadata_leak_hits": raw_metadata_leak_hits,
+        "macro_region_hits": macro_region_hits,
+        "truncated_hits": truncated_hits,
     }
 
 
