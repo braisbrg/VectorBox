@@ -34,10 +34,10 @@ updates:
         versions: [">=1"]
       - dependency-name: "pandas"
         versions: [">=3"]
-      # Las MAYORES no: cambiar el encoder obliga a re-embeber el catálogo y re-clusterizar.
-      # Era ">=4" con el proyecto ya en la 5, y eso dejaba fuera hasta los parches.
+      # Las MAYORES no: cambiar el encoder requiere medir paridad del espacio
+      # vectorial antes de subir (ver E142 en CUADERNO.md).
       - dependency-name: "sentence-transformers"
-        versions: [">=6"]
+        versions: [">=7"]
       - dependency-name: "redis"
         versions: [">=5"]
       - dependency-name: "openai"

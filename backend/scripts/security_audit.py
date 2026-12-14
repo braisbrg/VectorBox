@@ -5,24 +5,9 @@ import re
 import os
 
 # ── Avisos aceptados a sabiendas ────────────────────────────────────────────
-# Se suprimen POR ID, nunca por paquete: si mañana sale un aviso NUEVO en
-# cualquiera de estos paquetes, la puerta lo ve. Cada uno lleva su motivo, y
-# todos se revisan cuando se haga el trabajo que los desbloquea.
-IGNORED = [
-    # Stack de ML — DESBLOQUEA: re-embeber las 21.425 películas + re-clusterizar.
-    # Medido el 2026-09-03: subir `transformers` a 5.x arrastra
-    # `sentence-transformers` 5->6 y `torch` 2.10->2.14, o sea que cambia el
-    # ENCODER. Eso se hace a propósito y con su medición delante, no de rebote
-    # dentro de una tanda de seguridad.
-    "CVE-2026-9856",         # transformers -> 5.10.0
-    "PYSEC-2026-2288",       # transformers -> 5.0.0
-    "PYSEC-2026-2289",       # transformers -> 5.3.0
-    "PYSEC-2026-2290",       # transformers -> 5.5.0
-    "PYSEC-2025-217",        # transformers, sin arreglo publicado
-    "PYSEC-2026-4174",       # transformers, sin arreglo publicado (visto el 2026-11-03)
-    "PYSEC-2026-139",        # torch, sin arreglo publicado
-    "PYSEC-2025-194",        # torch -> 2.13.0
-]
+# Se suprimen POR ID, nunca por paquete. Lista vacía desde 2026-12-14 tras
+# actualizar torch/transformers/sentence-transformers (paridad coseno 1.0).
+IGNORED: list[str] = []
 
 
 def _ignore_args():

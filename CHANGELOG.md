@@ -11,6 +11,11 @@ not just what changed. Where a number appears, it was taken from the running sys
 ## [Unreleased]
 
 ### Security
+- **ML stack upgrade (`IGNORED = []`) & `pip` → `uv` migration (`feature/ml-upgrade-and-uv`):**
+  - Upgraded `torch` (`2.10.0+cpu` → `2.15.0+cpu`), `transformers` (`4.57.6` → `5.27.1`), and `sentence-transformers` (`5.6.1` → `6.3.0`) after verifying `1.000000` cosine parity on real catalog films against Qdrant (zero vector drift, no re-embedding needed).
+  - Emptied `IGNORED = []` in `backend/scripts/security_audit.py` (clearing all 8 previously deferred ML CVEs) and updated `.github/dependabot.yml` (`sentence-transformers` ignore `>=7`).
+  - Migrated `backend/Dockerfile`, `.github/workflows/ci.yml` (`astral-sh/setup-uv@v5`), `backend/pip.conf`, and lock compilation to `uv 0.13.15` (`149` hash-pinned packages in `requirements.lock`; resolution `2.43s`, Docker install stage `20.7s`). Verified `security_audit.py` exit `0` (`0` vulnerabilities, `0` ignored), `pytest -q` (`657 passed`), live 10-film embedding parity (`cos_min=1.0`), `tsc --noEmit` exit `0`, `pnpm audit` exit `0`, and live HTTP `200` (`/health`, `:3000`, `/api/directors/Christopher%20Nolan`).
+
 - **Remove `orjson` & unused backend dependencies (`feature/dep-security-cleanup`):**
   - Replaced `orjson` with Python stdlib `json` across `backend/routers/directors.py`, `backend/services/omdb_client.py`, and `backend/services/tmdb_client.py` (plus `backend/tests/test_director_cache_split.py`) to eliminate 3 unpatched `orjson` CVEs (`PYSEC-2026-4403`, `4405`, `4406`) without suppressing advisories.
   - Replaced `fastapi[all]==0.162.0` in `backend/requirements.txt` with explicit minimal dependencies (`fastapi==0.162.0`, `uvicorn[standard]==0.41.0`, `httpx[http2]==0.28.1`, `itsdangerous==2.2.0`, `sqlalchemy[asyncio]==2.1.6`), removed 5 unused direct packages (`orjson`, `pillow`, `playwright`, `groq`, `pydantic-settings`), dropped `pydantic[email]` + `dnspython`, and recompiled `backend/requirements.lock` (`155 -> 143` locked packages) while preserving ML encoder pins (`torch==2.10.0+cpu`, `transformers==4.57.6`, `sentence-transformers==5.6.1`).
