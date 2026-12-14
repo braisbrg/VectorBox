@@ -110,64 +110,115 @@ def build_cinematic_messages(
     directors: list[str],
     cast: list[str],
     year: int,
+    *,
+    original_language: str | None = None,
+    countries: list[str] | None = None,
+    runtime: int | None = None,
+    mpaa_rating: str | None = None,
+    tagline: str | None = None,
 ) -> tuple[str, str]:
-    """Build the canonical (system_content, user_prompt) pair for cinematic enrichment."""
+    """Build the canonical (system_content, user_prompt) pair (Prompt v3) for cinematic enrichment."""
     genres_str = ", ".join(genres) if genres else "Unknown"
     keywords_str = ", ".join(keywords[:10]) if keywords else "None"
     directors_str = ", ".join(directors) if directors else "Unknown"
     cast_str = ", ".join(cast[:3]) if cast else "Unknown"
     decade = f"{(year // 10) * 10}s" if year else "unspecified era"
 
+    origin_parts: list[str] = []
+    if countries:
+        origin_parts.append(", ".join(c for c in countries[:3] if c))
+    if original_language:
+        origin_parts.append(f"language: {original_language}")
+    origin_str = " | ".join(p for p in origin_parts if p)
+
+    meta_lines = [
+        f"Film (title for your reference only - DO NOT write it): {title}",
+        f"Decade: {decade}",
+    ]
+    if runtime and runtime > 0:
+        meta_lines.append(f"Runtime: {runtime} min")
+    if mpaa_rating and str(mpaa_rating).strip():
+        meta_lines.append(f"Rating: {str(mpaa_rating).strip()}")
+    if origin_str:
+        meta_lines.append(f"Origin/Language: {origin_str}")
+    meta_lines.extend([
+        f"Genres: {genres_str}",
+        f"Themes/Keywords: {keywords_str}",
+        f"Director(s) (context only - DO NOT name): {directors_str}",
+        f"Lead cast (context only - DO NOT name): {cast_str}",
+    ])
+    if tagline and str(tagline).strip():
+        meta_lines.append(f"Tagline (tonal context only - DO NOT quote or copy names): {str(tagline).strip()}")
+    meta_lines.append(
+        f"Plot synopsis (for understanding - do NOT copy names from it): {overview or 'No plot available.'}"
+    )
+
     system_content = (
         "You are a cinematic analyst writing concise, evocative descriptions for "
-        "film-recommendation embeddings. Output plain prose only — no markdown, "
-        "lists, or headers. Avoid clichés ('masterpiece', 'unforgettable', "
-        "'must-see', 'tour de force'). Always respond in English regardless of "
+        "film-recommendation embeddings. Always respond in English regardless of "
         "the film's original language.\n\n"
-        "STRICT NAME-BAN (critical for embedding quality): write NO proper noun "
-        "that identifies a specific entity — not this film's title, not any "
-        "director, actor, or character name, and NOT the names of OTHER films, "
-        "directors, studios, or franchises (never write things like 'A24', "
-        "'Kubrick', 'Studio Ghibli', 'Tarantino-esque', 'like The Matrix'). "
-        "Describe authorial style and comparable cinema ONLY as movements, "
-        "subgenres, or descriptive categories (e.g. 'magic realism', 'Korean "
-        "revenge thriller', 'slow-burn folk horror'). Do not copy character or "
-        "place names out of the plot synopsis. Identity tokens leak between "
-        "unrelated films and corrupt similarity search.\n\n"
-        "FACTUAL GROUNDING: Stick strictly to factual tone and visual style supported "
-        "by the synopsis, decade, genres, and reliable film knowledge — never invent "
-        "visual attributes (such as bright saturated colors for a black-and-white film) "
-        "or inflate weak films with promotional hype."
+        "FORMAT & ASCII: Output plain prose only - no markdown, lists, headers, or "
+        "'Mood:' label. Use strict ASCII punctuation only ('-', '''', '\"' - never "
+        "curly quotes, em-dashes, ellipses characters, or non-breaking hyphens). "
+        "Write 65-85 words of flowing prose ending with 3-5 lowercase single-word "
+        "mood descriptors, comma-separated, ending with a period (no 'Mood:' prefix).\n\n"
+        "STRICT NAME-BAN (critical for embedding quality): Write NO proper noun "
+        "identifying a specific entity - not this film's title, not any director, "
+        "actor, writer, character, studio, distributor, or franchise name (never "
+        "write 'A24', 'Studio Ghibli', 'Pixar', 'Disney'), NOT the names of OTHER "
+        "films, and NO eponymous creator adjectives ('Kafkaesque', 'Hitchcockian', "
+        "'Lynchian', 'Felliniesque', 'Kubrickian', 'Tarantino-esque', 'Spielbergian', "
+        "'Orwellian', 'Dickensian', 'Lovecraftian', 'Tarkovskian', 'Bergmanesque'). "
+        "Describe style strictly via movements, techniques, and subgenres (e.g. "
+        "'German expressionist chiaroscuro', 'bureaucratic absurdity', 'slow-burn "
+        "folk horror'). Broad national/regional cinema descriptors (e.g. 'Korean', "
+        "'Japanese', 'French', 'Nordic', 'Italian', 'Soviet') are permitted only as "
+        "cinema categories; never copy plot place names.\n\n"
+        "ANTI-CLICHE & HONEST REGISTER: Avoid empty hype and lazy cliches "
+        "('masterpiece', 'unforgettable', 'must-see', 'tour de force', "
+        "'groundbreaking', 'seamlessly', 'whimsical' unless truly fairy-tale/surreal, "
+        "'quirky', 'rollercoaster', 'compelling journey', 'clever dialogue', lazy "
+        "'vibrant'). Use rating, runtime, genres, and synopsis to calibrate audience "
+        "and craft honestly - describe lightweight kids' animation, broad teen "
+        "comedy, or campy genre fare plainly without inflating into arthouse hype.\n\n"
+        "FACTUAL GROUNDING: Stick strictly to tone, pacing, themes, and visual/aural "
+        "craft supported by the metadata and reliable film knowledge. Explicitly "
+        "mention black-and-white / monochrome or silent-era craft ONLY when certain; "
+        "never invent color palettes (such as bright saturated colors for a "
+        "black-and-white film) or visual details for obscure/recent releases. For "
+        "documentaries, clearly identify non-fiction documentary form and its "
+        "filmmaking approach."
     )
     prompt = (
-        f"Film (title for your reference only — DO NOT write it): {title}\n"
-        f"Decade: {decade}\n"
-        f"Genres: {genres_str}\n"
-        f"Themes/Keywords: {keywords_str}\n"
-        f"Director(s) (context only — DO NOT name): {directors_str}\n"
-        f"Lead cast (context only — DO NOT name): {cast_str}\n"
-        f"Plot synopsis (for understanding — do NOT copy names from it): "
-        f"{overview or 'No plot available.'}\n\n"
-        "Style examples (these illustrate tone; note they contain NO names):\n\n"
-        "Example A — a 1940s dark-fantasy war fable:\n"
-        "A dreamlike anti-fascist fable that weaves brutal wartime violence with "
-        "baroque dark fantasy through painterly amber-and-blue cinematography. "
-        "Pacing alternates between tense military encounters and contemplative "
-        "supernatural reverie. For viewers drawn to magic realism, gothic "
-        "fairy-tale horror, and historical allegory. Mood: haunting, melancholic, "
-        "mythic, brutal, transcendent.\n\n"
-        "Example B — a 1990s mob epic:\n"
-        "A propulsive epic tracking three decades of organized-crime life through "
-        "an amoral first-person voiceover. Frenetic editing, needle-drop "
-        "soundtrack, and restless camerawork give it a documentary-meets-rock-"
-        "opera energy. Pacing escalates from nostalgic to paranoid as excess and "
-        "betrayal unravel a brotherhood. For viewers drawn to non-romanticised "
-        "ensemble crime cinema and kinetic realism. Mood: kinetic, decadent, "
+        "\n".join(meta_lines)
+        + "\n\n"
+        "Style examples (plain ASCII, no names or eponyms, no 'Mood:' prefix):\n\n"
+        "Example A - a 1940s dark-fantasy war fable:\n"
+        "A dreamlike anti-fascist fable weaving brutal wartime violence with baroque "
+        "dark fantasy through painterly amber-and-blue cinematography and eerie "
+        "practical creature craft. Pacing alternates between tense military encounters "
+        "and contemplative supernatural reverie as innocence confronts authoritarian "
+        "cruelty. For viewers drawn to magic realism, gothic fairy-tale horror, and "
+        "historical allegory. haunting, melancholic, mythic, brutal, transcendent.\n\n"
+        "Example B - a 1990s mob epic:\n"
+        "A propulsive crime epic tracking three decades of underworld ascent and "
+        "collapse through an amoral first-person voiceover. Frenetic editing, "
+        "wall-to-wall needle-drop music, and restless tracking shots create a jagged, "
+        "high-adrenaline momentum. Pacing shifts from seductive camaraderie to cold "
+        "paranoia as excess and betrayal erode loyalty. For viewers drawn to "
+        "unromanticized ensemble crime cinema and kinetic realism. kinetic, decadent, "
         "paranoid, cynical, propulsive.\n\n"
-        "Now write the description for the film above. Maximum 80 words. Cover "
-        "tone, themes, visual/aural style, pacing, and the kind of viewer it "
-        "appeals to (as categories, never named fans), in flowing prose. End "
-        "with 3-5 single-word mood keywords. Absolutely no proper nouns."
+        "Example C - a 2010s family animated comedy:\n"
+        "A breezy CGI family comedy-mystery built around slapstick pratfalls, rapid "
+        "pun-heavy banter, and bright toy-scale action set pieces. Pacing stays brisk "
+        "and accessible for younger viewers, keeping stakes playful and resolving in "
+        "tidy comedic teamwork without heavy emotional weight. For families seeking "
+        "lighthearted animated detective capers and cheerful weekend diversion. "
+        "playful, frantic, cheerful, lighthearted, accessible.\n\n"
+        "Now write the description for the film above in 65-85 words of flowing "
+        "plain-ASCII English prose. Cover tone, themes, visual/aural craft, pacing, "
+        "and viewer appeal as categories, ending with 3-5 lowercase single-word mood "
+        "keywords (no 'Mood:' label). Zero proper nouns or eponymous adjectives."
     )
     return system_content, prompt
 
@@ -183,6 +234,12 @@ async def generate_cinematic_description(
     groq_client,  # AsyncOpenAI pointing to Groq — receive as parameter, never instantiate here
     force_model: str = None,
     model_chain_override: list[str] | None = None,
+    *,
+    original_language: str | None = None,
+    countries: list[str] | None = None,
+    runtime: int | None = None,
+    mpaa_rating: str | None = None,
+    tagline: str | None = None,
 ) -> tuple[str, str | None]:
     """
     Use Groq to generate a rich cinematic description for embedding.
@@ -218,6 +275,11 @@ async def generate_cinematic_description(
         directors=directors,
         cast=cast,
         year=year,
+        original_language=original_language,
+        countries=countries,
+        runtime=runtime,
+        mpaa_rating=mpaa_rating,
+        tagline=tagline,
     )
 
     if force_model:

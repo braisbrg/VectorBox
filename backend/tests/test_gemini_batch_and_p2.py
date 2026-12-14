@@ -3,7 +3,9 @@ from types import SimpleNamespace
 
 from scripts.gemini_batch_enrich import (
     _default_thinking_config,
+    audit_descriptions,
     build_batch_jsonl_line,
+    extract_usage_from_batch_line,
     parse_batch_response_line,
 )
 from services.cinematic_enricher import build_cinematic_messages
@@ -30,12 +32,26 @@ def test_build_cinematic_messages_keeps_factual_guardrail_and_name_ban():
         directors=["Woody Allen"],
         cast=["Mia Farrow"],
         year=1991,
+        original_language="en",
+        countries=["United States"],
+        runtime=85,
+        mpaa_rating="PG-13",
+        tagline="One night in the mist.",
     )
     assert "STRICT NAME-BAN" in sys_msg
     assert "FACTUAL GROUNDING" in sys_msg
     assert "black-and-white" in sys_msg
+    assert "Kafkaesque" in sys_msg
+    assert "Studio Ghibli" in sys_msg
     assert "Decade: 1990s" in user_msg
+    assert "Runtime: 85 min" in user_msg
+    assert "Rating: PG-13" in user_msg
+    assert "Origin/Language: United States | language: en" in user_msg
     assert "Comedy, Mystery" in user_msg
+    assert "Tagline (tonal context only - DO NOT quote or copy names): One night in the mist." in user_msg
+    # Example bodies in v3 must not contain a Mood: label
+    examples_body = user_msg.split("Example A", 1)[1].split("Now write", 1)[0]
+    assert "Mood:" not in examples_body
 
 
 def test_thinking_config_per_gemini_family():
@@ -65,6 +81,27 @@ def test_build_batch_jsonl_line_schema_and_response_parser():
     assert req_lite["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "minimal"}
     assert req_lite["generationConfig"]["maxOutputTokens"] == 250
 
+    movie_full = SimpleNamespace(
+        tmdb_id=129,
+        title="Spirited Away",
+        overview="A girl wanders into a spirit bathhouse.",
+        genres=["Animation", "Family", "Fantasy"],
+        keywords=["spirit world"],
+        directors=["Hayao Miyazaki"],
+        cast=["Rumi Hiiragi"],
+        year=2001,
+        original_language="ja",
+        omdb_countries=["Japan"],
+        runtime=125,
+        mpaa_rating="PG",
+        tagline="The tunnel led her to another world.",
+    )
+    line_38 = build_batch_jsonl_line(movie_full, model="gemini-3.8-flash")
+    assert line_38["request"]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "low"}
+    assert line_38["request"]["generationConfig"]["maxOutputTokens"] == 1024
+    assert "Rating: PG" in line_38["request"]["contents"][0]["parts"][0]["text"]
+    assert "Runtime: 125 min" in line_38["request"]["contents"][0]["parts"][0]["text"]
+
     line_g4 = build_batch_jsonl_line(movie, model="gemini-4-hydrogen")
     assert line_g4["request"]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "low"}
     assert line_g4["request"]["generationConfig"]["maxOutputTokens"] == 1024
@@ -72,6 +109,7 @@ def test_build_batch_jsonl_line_schema_and_response_parser():
     ok_line = {
         "key": "19200",
         "response": {
+            "usageMetadata": {"promptTokenCount": 700, "candidatesTokenCount": 95, "thoughtsTokenCount": 0},
             "candidates": [
                 {
                     "content": {
@@ -81,16 +119,54 @@ def test_build_batch_jsonl_line_schema_and_response_parser():
                         ]
                     }
                 }
-            ]
+            ],
         },
     }
     tid, text, err = parse_batch_response_line(ok_line)
     assert tid == 19200
     assert err is None
     assert text == "A shadowy monochrome farce unfolding in fog-drenched alleys. moody, sardonic, surreal."
+    assert extract_usage_from_batch_line(ok_line) == {"prompt": 700, "candidates": 95, "thoughts": 0}
 
     err_line = {"key": "19200", "error": {"message": "quota exceeded"}}
     tid2, text2, err2 = parse_batch_response_line(err_line)
     assert tid2 == 19200
     assert text2 is None
     assert err2 == "quota exceeded"
+
+
+def test_audit_descriptions_flags_cliches_eponyms_punct_and_leaks():
+    movies_by_tid = {
+        1: SimpleNamespace(tmdb_id=1, title="Shadows and Fog", directors=["Woody Allen"]),
+        2: SimpleNamespace(tmdb_id=2, title="Spirited Away", directors=["Hayao Miyazaki"]),
+        3: SimpleNamespace(tmdb_id=3, title="Metropolis", directors=["Fritz Lang"]),
+    }
+    parsed = {
+        # Bad: title leak, director surname leak (Miyazaki not in stoplist), cliche, eponym, non-ASCII, Mood:
+        1: "A Kafkaesque Shadows and Fog farce\u2014whimsical like Studio Ghibli under Allen. Mood: bleak.",
+        2: "Animated fantasy directed in the spirit of Miyazaki with a vibrant touch.",
+        # Clean v3 sample (~60 words, ASCII, no Mood: prefix, no proper nouns)
+        3: (
+            "A monumental silent-era science-fiction allegory contrasting towering modernist "
+            "architecture with subterranean industrial labor through stark monochrome expressionism "
+            "and choreographed crowd geometry. Pacing builds from hypnotic mechanical dread to "
+            "operatic upheaval as class resentment ignites across an authoritarian cityscape. "
+            "For viewers drawn to visionary early speculative cinema and stylized architectural "
+            "spectacle. monumental, expressionist, dystopian, prophetic, operatic."
+        ),
+    }
+    report = audit_descriptions(movies_by_tid, parsed)
+    assert report["count"] == 3
+    assert report["mood_label_hits"] == [1]
+    assert report["non_ascii_punct_hits"] == [1]
+    assert any(h["tmdb_id"] == 1 and h["term"] == "whimsical" for h in report["cliche_hits"])
+    assert any(h["tmdb_id"] == 1 and h["term"] == "kafkaesque" for h in report["eponym_hits"])
+    assert any(h["tmdb_id"] == 1 and h["term"] == "ghibli" for h in report["eponym_hits"])
+    assert any(h["tmdb_id"] == 1 and h["kind"] == "title" for h in report["entity_leak_hits"])
+    assert any(h["tmdb_id"] == 2 and h["kind"] == "director_surname" and h["match"] == "Miyazaki" for h in report["entity_leak_hits"])
+    # Clean ID 3 should have zero hits anywhere
+    assert 3 not in report["mood_label_hits"]
+    assert 3 not in report["non_ascii_punct_hits"]
+    assert not any(h["tmdb_id"] == 3 for h in report["cliche_hits"])
+    assert not any(h["tmdb_id"] == 3 for h in report["eponym_hits"])
+    assert not any(h["tmdb_id"] == 3 for h in report["entity_leak_hits"])

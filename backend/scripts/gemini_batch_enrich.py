@@ -21,6 +21,8 @@ import argparse
 import asyncio
 import json
 import os
+import re
+import statistics
 import sys
 import time
 from pathlib import Path
@@ -62,7 +64,7 @@ def _default_thinking_config(model: str) -> Optional[Dict[str, Any]]:
 def build_generate_content_payload(
     movie: Movie, *, model: str = "gemini-3.5-flash-lite", disable_thinking: bool = True
 ) -> Dict[str, Any]:
-    """Build a single GenerateContentRequest body sharing cinematic_enricher's v2 prompt."""
+    """Build a single GenerateContentRequest body sharing cinematic_enricher's v3 prompt."""
     system_content, user_prompt = build_cinematic_messages(
         title=movie.title or "",
         overview=movie.overview or "",
@@ -71,6 +73,11 @@ def build_generate_content_payload(
         directors=movie.directors or [],
         cast=movie.cast or [],
         year=movie.year or 0,
+        original_language=getattr(movie, "original_language", None),
+        countries=getattr(movie, "omdb_countries", None),
+        runtime=getattr(movie, "runtime", None),
+        mpaa_rating=getattr(movie, "mpaa_rating", None),
+        tagline=getattr(movie, "tagline", None),
     )
     thinking_cfg = _default_thinking_config(model) if disable_thinking else None
     gen_cfg: Dict[str, Any] = {
@@ -122,6 +129,129 @@ def parse_batch_response_line(line_obj: Dict[str, Any]) -> Tuple[int, Optional[s
     return tmdb_id, text, None
 
 
+def extract_usage_from_batch_line(line_obj: Dict[str, Any]) -> Dict[str, int]:
+    """Extract token counts from one Batch JSONL response line."""
+    resp = line_obj.get("response") or {}
+    usage = resp.get("usageMetadata") or {}
+    return {
+        "prompt": int(usage.get("promptTokenCount") or 0),
+        "candidates": int(usage.get("candidatesTokenCount") or 0),
+        "thoughts": int(usage.get("thoughtsTokenCount") or 0),
+    }
+
+
+_NON_ASCII_PUNCT_CHARS = set("\u2010\u2011\u2012\u2013\u2014\u2015\u2018\u2019\u201c\u201d\u2026")
+_MOOD_LABEL_RE = re.compile(r"\bmood\s*:", re.IGNORECASE)
+_BANNED_CLICHE_PATTERNS = [
+    (term, re.compile(rf"\b{re.escape(term)}\b", re.IGNORECASE))
+    for term in (
+        "masterpiece",
+        "unforgettable",
+        "must-see",
+        "tour de force",
+        "groundbreaking",
+        "seamlessly",
+        "whimsical",
+        "quirky",
+        "rollercoaster",
+        "compelling journey",
+        "clever dialogue",
+    )
+]
+_BANNED_EPONYM_PATTERNS = [
+    (term, re.compile(rf"\b{re.escape(term)}\b", re.IGNORECASE))
+    for term in (
+        "kafkaesque",
+        "hitchcockian",
+        "lynchian",
+        "felliniesque",
+        "kubrickian",
+        "tarantino",
+        "spielbergian",
+        "orwellian",
+        "dickensian",
+        "lovecraftian",
+        "tarkovskian",
+        "bergmanesque",
+        "ghibli",
+        "a24",
+        "pixar",
+        "disney",
+    )
+]
+_DIRECTOR_SURNAME_STOPLIST = {
+    "wood", "ford", "stone", "king", "west", "park", "black", "white",
+    "brown", "green", "young", "short", "long", "scott", "hall", "hill",
+    "camp", "love", "gray", "hart", "cross", "ward", "reed", "lane",
+    "ray", "lee", "chu", "wan", "wise", "rich", "wild", "sharp",
+    "bright", "strong", "mann", "berg",
+}
+
+
+def audit_descriptions(movies_by_tid: Dict[int, Any], parsed: Dict[int, str]) -> Dict[str, Any]:
+    """Audit generated descriptions for word counts, formatting rules, cliches, eponyms, and entity leaks."""
+    word_counts: List[int] = []
+    under_45 = 0
+    over_95 = 0
+    mood_label_hits: List[int] = []
+    non_ascii_punct_hits: List[int] = []
+    cliche_hits: List[Dict[str, Any]] = []
+    eponym_hits: List[Dict[str, Any]] = []
+    entity_leak_hits: List[Dict[str, Any]] = []
+
+    for tid, desc in parsed.items():
+        words = desc.split()
+        wc = len(words)
+        word_counts.append(wc)
+        if wc < 45:
+            under_45 += 1
+        if wc > 95:
+            over_95 += 1
+        if _MOOD_LABEL_RE.search(desc):
+            mood_label_hits.append(tid)
+        if any(ch in _NON_ASCII_PUNCT_CHARS for ch in desc):
+            non_ascii_punct_hits.append(tid)
+
+        for term, pat in _BANNED_CLICHE_PATTERNS:
+            if pat.search(desc):
+                cliche_hits.append({"tmdb_id": tid, "term": term})
+        for term, pat in _BANNED_EPONYM_PATTERNS:
+            if pat.search(desc):
+                eponym_hits.append({"tmdb_id": tid, "term": term})
+
+        movie = movies_by_tid.get(tid)
+        if not movie:
+            continue
+        title = (getattr(movie, "title", None) or "").strip()
+        if len(title) >= 3:
+            if re.search(rf"\b{re.escape(title)}\b", desc, re.IGNORECASE):
+                entity_leak_hits.append({"tmdb_id": tid, "kind": "title", "match": title})
+        for d in getattr(movie, "directors", None) or []:
+            parts = (d or "").strip().split()
+            if not parts:
+                continue
+            surname = parts[-1].strip(",.")
+            if len(surname) >= 4 and surname.lower() not in _DIRECTOR_SURNAME_STOPLIST:
+                if re.search(rf"\b{re.escape(surname)}\b", desc, re.IGNORECASE):
+                    entity_leak_hits.append({"tmdb_id": tid, "kind": "director_surname", "match": surname})
+
+    return {
+        "count": len(parsed),
+        "word_count": {
+            "min": min(word_counts) if word_counts else 0,
+            "median": round(statistics.median(word_counts), 1) if word_counts else 0,
+            "max": max(word_counts) if word_counts else 0,
+            "under_45": under_45,
+            "over_95": over_95,
+        },
+        "mood_label_hits": mood_label_hits,
+        "non_ascii_punct_hits": non_ascii_punct_hits,
+        "cliche_hits": cliche_hits,
+        "eponym_hits": eponym_hits,
+        "entity_leak_hits": entity_leak_hits,
+    }
+
+
 def _require_api_key() -> str:
     key = os.getenv("GEMINI_API_KEY", "").strip()
     if not key:
@@ -129,7 +259,13 @@ def _require_api_key() -> str:
     return key
 
 
-async def _fetch_candidate_movies(mode: str, weak_threshold: float, limit: int, tmdb_ids: Optional[List[int]] = None) -> List[Movie]:
+async def _fetch_candidate_movies(
+    mode: str,
+    weak_threshold: float,
+    limit: int,
+    tmdb_ids: Optional[List[int]] = None,
+    offset: int = 0,
+) -> List[Movie]:
     async with AsyncSessionLocal() as db:
         if tmdb_ids:
             rows = (
@@ -146,7 +282,7 @@ async def _fetch_candidate_movies(mode: str, weak_threshold: float, limit: int, 
                             Movie.has_enriched_embedding.is_(True),
                             func.length(func.trim(func.coalesce(Movie.overview, ""))) >= MIN_OVERVIEW_CHARS,
                         )
-                        .order_by(Movie.popularity.desc().nullslast())
+                        .order_by(Movie.popularity.desc().nullslast(), Movie.tmdb_id.asc())
                         .limit(limit - len(ordered))
                     )
                 ).scalars().all()
@@ -159,7 +295,7 @@ async def _fetch_candidate_movies(mode: str, weak_threshold: float, limit: int, 
                 Movie.tmdb_id.is_not(None),
                 func.length(func.trim(func.coalesce(Movie.overview, ""))) >= MIN_OVERVIEW_CHARS,
             )
-            .order_by(Movie.popularity.desc().nullslast())
+            .order_by(Movie.popularity.desc().nullslast(), Movie.tmdb_id.asc())
         )
         if mode == "weak":
             q = q.where(
@@ -169,6 +305,8 @@ async def _fetch_candidate_movies(mode: str, weak_threshold: float, limit: int, 
                     Movie.embedding_quality_score < weak_threshold,
                 )
             )
+        if offset and offset > 0:
+            q = q.offset(offset)
         if limit and limit > 0:
             q = q.limit(limit)
         return (await db.execute(q)).scalars().all()
@@ -270,9 +408,18 @@ async def cmd_test(model: str, tmdb_ids: List[int], limit: int, disable_thinking
     )
 
 
-async def cmd_submit(model: str, mode: str, weak_threshold: float, limit: int, out_dir: Path, disable_thinking: bool) -> None:
+async def cmd_submit(
+    model: str,
+    mode: str,
+    weak_threshold: float,
+    limit: int,
+    out_dir: Path,
+    disable_thinking: bool,
+    tmdb_ids: Optional[List[int]] = None,
+    offset: int = 0,
+) -> None:
     key = _require_api_key()
-    movies = await _fetch_candidate_movies(mode, weak_threshold, limit)
+    movies = await _fetch_candidate_movies(mode, weak_threshold, limit, tmdb_ids=tmdb_ids, offset=offset)
     if not movies:
         raise SystemExit("No candidate movies matched the requested filter.")
 
@@ -341,18 +488,24 @@ async def cmd_status(job_name: str) -> None:
         print(json.dumps(r.json(), indent=2, ensure_ascii=False))
 
 
-async def cmd_apply(job_name: str, model_label: Optional[str], dry_run: bool) -> None:
+async def cmd_apply(job_name: str, model_label: Optional[str], dry_run: bool, out_json: Optional[Path] = None) -> None:
     key = _require_api_key()
     async with httpx.AsyncClient(timeout=180.0) as client:
         meta_resp = await client.get(f"{GEMINI_BASE_URL}/v1beta/{job_name}", headers={"x-goog-api-key": key})
         meta_resp.raise_for_status()
         meta = meta_resp.json()
-        state = (meta.get("metadata") or {}).get("state")
-        if state != "JOB_STATE_SUCCEEDED":
+        meta_inner = meta.get("metadata") or {}
+        state = meta_inner.get("state") or meta.get("state")
+        if state not in ("JOB_STATE_SUCCEEDED", "BATCH_STATE_SUCCEEDED"):
             raise SystemExit(f"Batch job is not finished successfully yet: state={state}")
-        responses_file = (meta.get("response") or {}).get("responsesFile")
+        responses_file = (
+            (meta.get("response") or {}).get("responsesFile")
+            or (meta_inner.get("output") or {}).get("responsesFile")
+        )
         if not responses_file:
-            raise SystemExit("Missing response.responsesFile in batch metadata.")
+            raise SystemExit(
+                f"Missing responsesFile in batch metadata. top_keys={list(meta.keys())} meta_keys={list(meta_inner.keys())}"
+            )
 
         dl = await client.get(
             f"{GEMINI_BASE_URL}/download/v1beta/{responses_file}:download",
@@ -362,29 +515,95 @@ async def cmd_apply(job_name: str, model_label: Optional[str], dry_run: bool) ->
         dl.raise_for_status()
 
     parsed: Dict[int, str] = {}
+    usage_by_tid: Dict[int, Dict[str, int]] = {}
     errors: List[Tuple[int, str]] = []
+    total_prompt = 0
+    total_cand = 0
+    total_thought = 0
     for raw_line in dl.text.splitlines():
         if not raw_line.strip():
             continue
-        tid, desc, err = parse_batch_response_line(json.loads(raw_line))
+        line_obj = json.loads(raw_line)
+        tid, desc, err = parse_batch_response_line(line_obj)
+        u = extract_usage_from_batch_line(line_obj)
+        usage_by_tid[tid] = u
+        total_prompt += u["prompt"]
+        total_cand += u["candidates"]
+        total_thought += u["thoughts"]
         if desc:
             parsed[tid] = desc
         else:
             errors.append((tid, err or "unknown"))
 
+    raw_model = model_label or meta_inner.get("model") or ""
+    model_short = raw_model.replace("models/", "")
+    rates = BATCH_RATES_PER_1M.get(model_short)
+    ok_n = len(parsed)
+    job_batch_usd = None
+    projected_21681_usd = None
+    if rates and ok_n:
+        in_rate, out_rate = rates
+        out_total = total_cand + total_thought
+        job_batch_usd = round((total_prompt / 1e6) * in_rate + (out_total / 1e6) * out_rate, 5)
+        avg_in = total_prompt / ok_n
+        avg_out = out_total / ok_n
+        projected_21681_usd = round(21681 * ((avg_in / 1e6) * in_rate + (avg_out / 1e6) * out_rate), 2)
+
+    movies_by_tid: Dict[int, Movie] = {}
+    if parsed:
+        async with AsyncSessionLocal() as db:
+            tids = list(parsed.keys())
+            for start in range(0, len(tids), 500):
+                chunk = tids[start : start + 500]
+                rows = (await db.execute(select(Movie).where(Movie.tmdb_id.in_(chunk)))).scalars().all()
+                for m in rows:
+                    movies_by_tid[m.tmdb_id] = m
+
+    audit = audit_descriptions(movies_by_tid, parsed)
     summary = {
         "job": job_name,
-        "parsed_ok": len(parsed),
+        "model": model_short or raw_model,
+        "parsed_ok": ok_n,
         "errors": len(errors),
         "error_samples": errors[:5],
+        "usage": {
+            "prompt": total_prompt,
+            "candidates": total_cand,
+            "thoughts": total_thought,
+            "avg_prompt": round(total_prompt / ok_n, 1) if ok_n else 0,
+            "avg_output_incl_thoughts": round((total_cand + total_thought) / ok_n, 1) if ok_n else 0,
+        },
+        "job_batch_usd": job_batch_usd,
+        "projected_batch_usd_21681": projected_21681_usd,
+        "audit": audit,
         "dry_run": dry_run,
         "updated_db": 0,
     }
+
     if dry_run or not parsed:
+        if out_json is not None:
+            out_json.parent.mkdir(parents=True, exist_ok=True)
+            items = []
+            for tid, desc in parsed.items():
+                m = movies_by_tid.get(tid)
+                items.append({
+                    "tmdb_id": tid,
+                    "title": m.title if m else None,
+                    "year": m.year if m else None,
+                    "mpaa_rating": m.mpaa_rating if m else None,
+                    "old_model": m.enriched_by_model if m else None,
+                    "old_description": m.cinematic_description if m else None,
+                    "new_description": desc,
+                    "usage": usage_by_tid.get(tid),
+                })
+            out_json.write_text(
+                json.dumps({"summary": summary, "items": items}, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
         print(json.dumps(summary, indent=2, ensure_ascii=False))
         return
 
-    model_tag = model_label or (meta.get("metadata") or {}).get("model") or "gemini-batch"
+    model_tag = model_label or meta_inner.get("model") or "gemini-batch"
     async with AsyncSessionLocal() as db:
         tids = list(parsed.keys())
         for start in range(0, len(tids), 500):
@@ -419,6 +638,8 @@ def main():
     p_sub.add_argument("--mode", choices=["all", "weak"], default="all")
     p_sub.add_argument("--weak-threshold", type=float, default=0.45)
     p_sub.add_argument("--limit", type=int, default=0)
+    p_sub.add_argument("--offset", type=int, default=0)
+    p_sub.add_argument("--tmdb-ids", default="")
     p_sub.add_argument("--out-dir", type=Path, default=Path("/tmp/gemini_batch"))
     p_sub.add_argument("--allow-thinking", action="store_true")
 
@@ -429,17 +650,30 @@ def main():
     p_apply.add_argument("--job", required=True)
     p_apply.add_argument("--model", default=None)
     p_apply.add_argument("--dry-run", action="store_true")
+    p_apply.add_argument("--out-json", type=Path, default=None)
 
     args = parser.parse_args()
     if args.cmd == "test":
         ids = [int(x.strip()) for x in args.tmdb_ids.split(",") if x.strip()]
         asyncio.run(cmd_test(args.model, ids, args.limit, disable_thinking=not args.allow_thinking))
     elif args.cmd == "submit":
-        asyncio.run(cmd_submit(args.model, args.mode, args.weak_threshold, args.limit, args.out_dir, disable_thinking=not args.allow_thinking))
+        sub_ids = [int(x.strip()) for x in args.tmdb_ids.split(",") if x.strip()] or None
+        asyncio.run(
+            cmd_submit(
+                args.model,
+                args.mode,
+                args.weak_threshold,
+                args.limit,
+                args.out_dir,
+                disable_thinking=not args.allow_thinking,
+                tmdb_ids=sub_ids,
+                offset=args.offset,
+            )
+        )
     elif args.cmd == "status":
         asyncio.run(cmd_status(args.job))
     elif args.cmd == "apply":
-        asyncio.run(cmd_apply(args.job, args.model, args.dry_run))
+        asyncio.run(cmd_apply(args.job, args.model, args.dry_run, out_json=args.out_json))
 
 
 if __name__ == "__main__":
