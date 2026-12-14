@@ -16,6 +16,11 @@ not just what changed. Where a number appears, it was taken from the running sys
   - Replaced `fastapi[all]==0.162.0` in `backend/requirements.txt` with explicit minimal dependencies (`fastapi==0.162.0`, `uvicorn[standard]==0.41.0`, `httpx[http2]==0.28.1`, `itsdangerous==2.2.0`, `sqlalchemy[asyncio]==2.1.6`), removed 5 unused direct packages (`orjson`, `pillow`, `playwright`, `groq`, `pydantic-settings`), dropped `pydantic[email]` + `dnspython`, and recompiled `backend/requirements.lock` (`155 -> 143` locked packages) while preserving ML encoder pins (`torch==2.10.0+cpu`, `transformers==4.57.6`, `sentence-transformers==5.6.1`).
   - Removed 4 dead suppressions (`diskcache`, `torchvision` CPU false positives) from `IGNORED` in `backend/scripts/security_audit.py`. Verified `security_audit.py` exit `0` (`0` vulnerabilities), `pytest -q` (`648 passed`), `tsc --noEmit` exit `0`, and `pnpm audit` exit `0`.
 
+- **Frontend Dockerfile, Dependabot & CI hermeticity (`feature/infra-ci-hygiene`):**
+  - Aligned `frontend/Dockerfile` with `.github/workflows/ci.yml` (`node:24-alpine`, `pnpm@12`, `pnpm install --frozen-lockfile`, key-value `ENV` instructions).
+  - Removed obsolete package ignores (`fastapi[all]`, `groq`, `bcrypt`) from `.github/dependabot.yml`.
+  - Fixed `test_watchlist_index_route_requires_auth_and_shapes_items` (`backend/tests/test_block3_features.py`) to disable `slowapi`'s Redis limiter during hermetic test execution (`3 passed` with unreachable `REDIS_URL`).
+
 ### Added
 - **MDBList Letterboxd ratings ingestion (`feature/mdblist-ingestion`):**
   - Added nullable `letterboxd_rating`, `letterboxd_vote_count`, and `mdblist_synced_at` columns (plus partial unsynced index `ix_movies_mdblist_unsynced`) via Alembic migration `a5b6c7d8e9f0` (`backend/models/database.py`).
@@ -199,6 +204,11 @@ The data these fixes protect was repaired by hand on 2026-11-03, before this rel
   matched as films);
 - clusters, mood axes and the neighbour table rebuilt.
 
+- **Frontend Dockerfile, Dependabot & CI hermeticity (`feature/infra-ci-hygiene`):**
+  - Aligned `frontend/Dockerfile` with `.github/workflows/ci.yml` (`node:24-alpine`, `pnpm@12`, `pnpm install --frozen-lockfile`, key-value `ENV` instructions).
+  - Removed obsolete package ignores (`fastapi[all]`, `groq`, `bcrypt`) from `.github/dependabot.yml`.
+  - Fixed `test_watchlist_index_route_requires_auth_and_shapes_items` (`backend/tests/test_block3_features.py`) to disable `slowapi`'s Redis limiter during hermetic test execution (`3 passed` with unreachable `REDIS_URL`).
+
 ### Added
 - **`scripts/check_integrity.py` and maintenance phase 12.** Offline check of what the 2026-11-03
   audit found broken without a single error:
@@ -348,6 +358,11 @@ PATCH: security only. No API changes.
 
 PATCH: dependency maintenance and test coverage only. No API changes.
 
+- **Frontend Dockerfile, Dependabot & CI hermeticity (`feature/infra-ci-hygiene`):**
+  - Aligned `frontend/Dockerfile` with `.github/workflows/ci.yml` (`node:24-alpine`, `pnpm@12`, `pnpm install --frozen-lockfile`, key-value `ENV` instructions).
+  - Removed obsolete package ignores (`fastapi[all]`, `groq`, `bcrypt`) from `.github/dependabot.yml`.
+  - Fixed `test_watchlist_index_route_requires_auth_and_shapes_items` (`backend/tests/test_block3_features.py`) to disable `slowapi`'s Redis limiter during hermetic test execution (`3 passed` with unreachable `REDIS_URL`).
+
 ### Added
 - Tests for the two dependency surfaces that the suite never touched: the sklearn contract
   used by K-Means cluster selection, and a live Qdrant neighbour search. Both upgrades
@@ -383,6 +398,11 @@ PATCH: dependency maintenance and test coverage only. No API changes.
 
 MINOR, not MAJOR: feed rows, filters and mood axes were added, but **no endpoint was removed** —
 which is what made 3.0.0 a MAJOR.
+
+- **Frontend Dockerfile, Dependabot & CI hermeticity (`feature/infra-ci-hygiene`):**
+  - Aligned `frontend/Dockerfile` with `.github/workflows/ci.yml` (`node:24-alpine`, `pnpm@12`, `pnpm install --frozen-lockfile`, key-value `ENV` instructions).
+  - Removed obsolete package ignores (`fastapi[all]`, `groq`, `bcrypt`) from `.github/dependabot.yml`.
+  - Fixed `test_watchlist_index_route_requires_auth_and_shapes_items` (`backend/tests/test_block3_features.py`) to disable `slowapi`'s Redis limiter during hermetic test execution (`3 passed` with unreachable `REDIS_URL`).
 
 ### Added
 - **Source-side provider filtering.** The provider filter moved into each row's own query
