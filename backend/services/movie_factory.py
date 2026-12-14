@@ -2,7 +2,7 @@ import asyncio
 import logging
 import re
 from typing import Optional, Tuple, Dict, Any, List
-from datetime import datetime
+from datetime import date, datetime
 
 from models.database import Movie
 from models.external_schemas import qdrant_payload
@@ -175,6 +175,19 @@ class MovieFactory:
                     f"— will be hidden from recommendations, visible in user-chosen surfaces"
                 )
 
+            # Derive country/earliest release dates directly from release_dates_map so
+            # newly ingested films match refresh_metadata.py without waiting for Phase 1.
+            def _parse_rd(val: Any) -> Optional[date]:
+                try:
+                    return date.fromisoformat(str(val)[:10])
+                except (TypeError, ValueError):
+                    return None
+
+            _rd_es = _parse_rd(release_dates_map.get("ES"))
+            _rd_us = _parse_rd(release_dates_map.get("US"))
+            _all_rds = [d for d in (_parse_rd(v) for v in release_dates_map.values()) if d]
+            _rd_ww = min(_all_rds) if _all_rds else None
+
             # 4. Construct Movie Object (SQL)
             movie = Movie(
                 tmdb_id=tmdb_id,
@@ -209,6 +222,9 @@ class MovieFactory:
                 directors=details.get("directors", []),
                 cast=details.get("cast", []),
                 release_dates=release_dates_map,
+                release_date_es=_rd_es,
+                release_date_us=_rd_us,
+                release_date_ww=_rd_ww,
 
                 # OMDb extended (migration o3p4q5r6s7t8)
                 mpaa_rating=mpaa_rating,

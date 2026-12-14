@@ -350,7 +350,7 @@ def _apply_exoticism_boost(score: float, original_language: str) -> float:
     return score
 
 
-_DIRECTOR_WEIGHTS = ((4.5, 2.0), (4.0, 1.5), (3.5, 1.0), (3.0, 0.5), (2.5, 0.2))
+_DIRECTOR_WEIGHTS = ((5.0, 2.5), (4.5, 2.0), (4.0, 1.5), (3.5, 1.0), (3.0, 0.5), (2.5, 0.2))
 
 
 def _director_weight(rating: float) -> float:
