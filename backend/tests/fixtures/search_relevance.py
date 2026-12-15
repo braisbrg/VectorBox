@@ -66,6 +66,8 @@ QUERIES = {
 }
 
 # tmdb_id -> grado. Ausente = 0.
+# 2026-12-15: calibrado con nuevas relevancias tras re-embed completo con
+# gemini-3.8-flash (Prompt v3.2) + P2 text-normalization.
 GRADES = {
     "duelo": {
         352197: 2, 465672: 2, 56978: 2, 315872: 2, 4496: 2, 202506: 2,
@@ -73,6 +75,7 @@ GRADES = {
         334541: 2, 16619: 2, 749004: 2, 34653: 2, 560644: 2, 255706: 2,
         260683: 2, 1329909: 2, 1678374: 2, 345920: 2, 245687: 2, 391804: 2,
         413762: 2, 248212: 2, 157827: 2, 25051: 2, 2103: 2, 376866: 2,
+        108: 2, 713776: 2, 18872: 2, 858024: 2, 1426451: 2, 428449: 2,
         577084: 1,   # ruptura amorosa, no duelo por muerte
         723419: 1,   # el muerto es un dispositivo de terror
     },
@@ -80,11 +83,14 @@ GRADES = {
         31026: 2, 144: 2, 21135: 2, 57564: 2, 24166: 2, 662400: 2, 11985: 2,
         57209: 2, 153: 2, 86814: 2, 12474: 2, 83540: 2, 27324: 2, 216156: 2,
         162500: 2, 27171: 2, 63555: 2, 213592: 2,
+        76696: 2, 29269: 2, 2593: 2, 103: 2, 26638: 2,
         102001: 1, 27102: 1, 153770: 1, 54326: 1, 172878: 1, 488453: 1, 39210: 1,
+        60142: 1,    # Edificio Master (documental sobre vidas en un bloque urbano)
         # 0: I Am Legend (post-apocalíptico), Baober in Love, Classical Period
     },
     "giallo italiano": {
         20126: 2, 11906: 2, 29702: 2, 28055: 2, 20115: 2, 20345: 2, 5486: 2,
+        49361: 2,    # Don't Torture a Duckling (Fulci, 1972)
         62789: 1, 150587: 1, 485894: 1, 890541: 1, 768334: 1, 823999: 1,
         56800: 1, 14029: 1, 889699: 1,
         # 0: Le Doulos, Crimson Rivers II, The Day of the Beast, Caligula,
@@ -95,6 +101,7 @@ GRADES = {
         40969: 2, 36599: 2, 39874: 2, 13555: 2, 24124: 2, 9725: 2, 47886: 2,
         27475: 2, 9728: 2, 13567: 2, 377: 2, 9730: 2, 10014: 2, 9731: 2,
         10131: 2, 11357: 2, 10281: 2, 10283: 2,
+        31150: 2, 27346: 2,   # Intruder (1989), Maniac (1980)
         40952: 1,    # psicópatas en asedio, slasher-adyacente
         # 0: Heathers (comedia negra)
     },
@@ -102,18 +109,22 @@ GRADES = {
         4689: 2, 25649: 2, 165213: 2, 269494: 2, 293413: 2, 401133: 2,
         488623: 2, 432836: 2, 581528: 2, 705996: 2, 800345: 2, 938008: 2,
         849869: 2, 838209: 2, 973628: 2, 1461254: 2,
+        491584: 2, 11423: 2, 2440: 2, 4550: 2,
         # 0: Secret in Their Eyes (el remake ESTADOUNIDENSE), Vanguard (china)
     },
     "noir 40s": {
         17801: 2, 16703: 2, 996: 2, 1939: 2, 17136: 2, 37992: 2, 17058: 2,
         25413: 2, 14638: 2, 25736: 2, 21336: 2, 20298: 2, 26038: 2, 36814: 2,
         26167: 2, 20362: 2,
+        303: 2, 678: 2, 910: 2, 3309: 2, 49842: 2, 19169: 2,
         35896: 1, 126265: 1,   # melodrama y drama social con aire noir
     },
     "anime 90s": {
         39323: 2, 39100: 2, 39102: 2, 11621: 2, 21057: 2, 39105: 2, 44251: 2,
         39106: 2, 42994: 2, 39108: 2, 39148: 2, 125521: 2, 128: 2, 26945: 2,
         16198: 2,
+        14282: 2, 15283: 2, 39107: 2, 823: 2,
+        15080: 1,    # Only Yesterday (1991), anime costumbrista (no fantástico)
     },
     "kung fu 70s": {
         96144: 2, 44154: 2, 12481: 2, 11713: 2, 9462: 2, 21964: 2, 9461: 2,
@@ -125,7 +136,7 @@ GRADES = {
     "atracos 70s": {
         9277: 2, 15371: 2, 31656: 2, 11583: 2, 2153: 2, 65066: 2, 11657: 2,
         968: 2, 46059: 2, 8348: 2, 16246: 2, 5916: 2, 42741: 2, 23397: 2,
-        11843: 2, 993: 2,
+        11843: 2, 993: 2, 27331: 2,
         5854: 1, 336: 1, 79645: 1, 19017: 1, 14839: 1, 19827: 1, 21949: 1,
         # 0: Super Fly, Pink Panther Strikes Again, A Clockwork Orange,
         #    The Godfather Part II, The Man Who Would Be King, Raining in
@@ -138,20 +149,20 @@ GRADES = {
         # 0: Night of the Living Dead (1968 y 1990), Day of the Dead, Land of
         #    the Dead — cine de zombis correcto, ÉPOCA equivocada. Y Dr Jekyll,
         #    Black Friday, Invisible Man Returns, Cat People, Dead of Night,
-        #    Secret Beyond the Door.
+        #    Secret Beyond the Door, Rebecca (13581, 223).
     },
     "found footage 60s": {
         26508: 2, 85535: 2, 85692: 2, 44783: 2, 109398: 2, 286302: 2,
-        32688: 1, 94580: 1, 195056: 1, 11167: 1,
+        32688: 1, 94580: 1, 195056: 1, 11167: 1, 105583: 1,
         # 0: Night of the Living Dead, Repulsion, Planet of the Vampires,
         #    The Trial, I Saw What You Did, Profound Desires of the Gods
     },
     "cyberpunk": {
         9323: 2, 14092: 2, 1706919: 2, 78: 2, 149: 2, 603: 2, 281: 2,
         9886: 2, 10428: 2, 5548: 2, 11633: 2, 10881: 2, 55931: 2, 20526: 2,
-        473072: 2,
+        473072: 2, 335984: 2, 604: 2, 399579: 2,
         5549: 1, 97020: 1, 8202: 1, 18501: 1, 31867: 1, 11525: 1, 949536: 1,
-        406761: 1, 10803: 1,
+        406761: 1, 10803: 1, 333339: 1, 2048: 1,
     },
 }
 

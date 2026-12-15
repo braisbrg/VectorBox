@@ -131,10 +131,11 @@ async def enrich_vectors(missing_only: bool = True, limit: int = None):
                     "title": title,
                     "overview": overview,
                     "genres": genres,
-                    "keywords": keywords 
+                    "keywords": keywords,
+                    "text_override": (movie.cinematic_description or "").strip() or None,
                 }
                 
-                vector = embedding_service.generate_embedding(embedding_data)
+                vector = embedding_service.generate_embedding(embedding_data, text_override=embedding_data["text_override"])
                 
                 # C. Upsert to Qdrant
                 # title/overview/genres/keywords are the freshly fetched values,
@@ -167,11 +168,11 @@ async def enrich_vectors(missing_only: bool = True, limit: int = None):
     logger.info(f"Enrichment Complete. Updated {success_count} movies.")
 
 
-from services.llm_models import ENRICH_CHAIN, create_async_llm_client
+from services.llm_models import ENRICH_CHAIN, GEMINI_ENRICH_MODEL, create_async_llm_client
 
 _QWEN = next(m for m in ENRICH_CHAIN if m.startswith("qwen/"))
 MODEL_ALIASES = {
-    "gemini":              "gemini-2.5-flash",
+    "gemini":              GEMINI_ENRICH_MODEL,
     "oss-120":             "openai/gpt-oss-120b",
     "oss-20":              "openai/gpt-oss-20b",
     _QWEN.split("/")[-1]:  _QWEN,
@@ -339,6 +340,12 @@ async def enrich_embeddings_via_groq(
                             groq_client=groq_client,
                             force_model=model_only,
                             model_chain_override=model_chain_override,
+                            original_language=movie.original_language,
+                            countries=movie.omdb_countries,
+                            runtime=movie.runtime,
+                            mpaa_rating=movie.mpaa_rating,
+                            tagline=movie.tagline,
+                            overview_alt=movie.overview_es,
                         )
 
                     if movie.tmdb_id in descs_by_tmdb:
@@ -530,6 +537,12 @@ async def enrich_embeddings_parallel(models: list[str], limit: int = None):
                             genres=movie.genres or [], keywords=movie.keywords or [],
                             directors=movie.directors or [], cast=movie.cast or [],
                             year=movie.year or 0, groq_client=client, force_model=model_id,
+                            original_language=movie.original_language,
+                            countries=movie.omdb_countries,
+                            runtime=movie.runtime,
+                            mpaa_rating=movie.mpaa_rating,
+                            tagline=movie.tagline,
+                            overview_alt=movie.overview_es,
                         )
                     except DailyLimitExhausted:
                         queue.put_nowait(movie_id)

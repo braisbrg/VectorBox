@@ -561,11 +561,12 @@ class DatabaseSeeder:
 
             if movies_batch:
                 try:
-                    db.add_all(movies_batch)
-                    await db.commit()
+                    # Upsert Qdrant FIRST (REL-2 invariant): if Qdrant fails, do NOT persist unsearchable PG rows.
                     if points_batch:
                         await self.qdrant.upsert_batch(points_batch)
-                        self.processed_count += len(movies_batch)
+                    db.add_all(movies_batch)
+                    await db.commit()
+                    self.processed_count += len(movies_batch)
                 except Exception as e:
                     logger.error(f"Batch commit failed: {e}")
                     await db.rollback()
@@ -576,6 +577,7 @@ class DatabaseSeeder:
         """Close all external clients. Call once after all seed_batch() calls."""
         await self.tmdb.aclose()
         await self.omdb.close()
+        await self.qdrant.aclose()
 
     async def run(self):
         """One-shot entry: init, seed one batch with current strategy, close."""

@@ -245,16 +245,24 @@ async def _reconcile_watchlist_removals(
 
 
 async def _resolve_watchlist_tmdb_id(item: dict, scraper: ScraperService, tmdb: TMDBClient) -> Optional[int]:
+    from services.cache_service import get_shared_redis
+    from services.letterboxd_slug_cache import get_cached_tmdb_id
+
     film_slug, film_year, film_title = item["film_slug"], item.get("year"), item.get("title")
+    cached = await get_cached_tmdb_id(film_slug, get_shared_redis())
+    if cached == "MISS":
+        return None
+    if isinstance(cached, int):
+        return cached
+
     tmdb_id = await scraper.get_tmdb_id(film_slug)
     if tmdb_id:
         return tmdb_id
-    params = {"query": film_title or film_slug.replace("-", " ")}
-    if film_year:
-        params["year"] = film_year
-    tmdb_results = await tmdb._make_request("/search/movie", params)
-    results = (tmdb_results or {}).get("results") or []
-    candidate = results[0] if results else None
+    # If the film page explicitly resolved to non-movie / negative cache ("MISS"), do not overwrite with fuzzy search.
+    if await get_cached_tmdb_id(film_slug, get_shared_redis()) == "MISS":
+        return None
+
+    candidate = await tmdb.search_movie(film_title or film_slug.replace("-", " "), film_year, strict=True)
     tmdb_id = candidate["id"] if candidate and _accept_fuzzy_match(candidate, film_title, film_year, film_slug) else None
     await scraper.set_resolved_tmdb_id(film_slug, tmdb_id)
     return tmdb_id

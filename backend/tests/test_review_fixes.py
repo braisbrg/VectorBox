@@ -19,6 +19,9 @@ All hermetic: no DB, no network, no Redis server (mock stubs only).
 """
 import os
 import sys
+from pathlib import Path
+
+_BACKEND_DIR = Path(__file__).resolve().parents[1]
 
 import numpy as np
 import pytest
@@ -76,7 +79,7 @@ def test_enrich_movie_reencode_passes_text_override():
     """Source guard: the enrich_movie re-encode block must thread
     text_override through to generate_embedding (behavioural test of the
     full enrich pipeline needs DB+OMDb; the recipe choice is what matters)."""
-    with open(os.path.join("services", "movie_service.py"), encoding="utf-8") as f:
+    with open(_BACKEND_DIR / "services" / "movie_service.py", encoding="utf-8") as f:
         src = f.read()
     # Both re-encode sites pass the override.
     assert src.count("text_override=text_override") >= 2
@@ -90,7 +93,7 @@ def test_enrich_movie_reencode_passes_text_override():
 def test_main_shutdown_redis_close_is_version_compatible():
     """redis==4.6.0 has no aclose(); an unconditional aclose() raised
     AttributeError on every shutdown and skipped close_services()."""
-    with open("main.py", encoding="utf-8") as f:
+    with open(_BACKEND_DIR / "main.py", encoding="utf-8") as f:
         src = f.read()
     assert 'r.aclose() if hasattr(r, "aclose") else r.close()' in src
     assert "await app.state.redis.aclose()" not in src

@@ -138,6 +138,7 @@ async def process_single_movie(movie_data: dict, tmdb_client, groq_client=None):
     title = movie_data.get("title")
     year = movie_data.get("year")
     letterboxd_uri = movie_data.get("letterboxd_uri")
+    lookup_uri = letterboxd_uri or movie_data.get("raw_letterboxd_uri")
 
     try:
         async with AsyncSessionLocal() as session:
@@ -154,12 +155,14 @@ async def process_single_movie(movie_data: dict, tmdb_client, groq_client=None):
                         await session.commit()
                         return existing.id, updated
 
-                tmdb_id = await resolve_tmdb_id(title, year, letterboxd_uri, tmdb_client)
+                tmdb_id = await resolve_tmdb_id(title, year, lookup_uri, tmdb_client)
                 if tmdb_id is None:
                     return None, False
 
                 existing = (await session.execute(select(Movie).where(Movie.tmdb_id == tmdb_id))).scalar_one_or_none()
                 if existing:
+                    if letterboxd_uri and not existing.letterboxd_uri:
+                        existing.letterboxd_uri = letterboxd_uri
                     updated = await movie_service.enrich_movie(existing, skip_qdrant=True)
                     await session.commit()
                     return existing.id, updated
@@ -228,7 +231,8 @@ async def enrich_user_movies_background(
                 return
 
             llm_client = create_async_llm_client()
-            if not llm_client:
+            has_gemini = bool(os.getenv("GEMINI_API_KEY", "").strip())
+            if not llm_client and not has_gemini:
                 logger.warning("[Enrichment] No LLM API key available, skipping enrichment")
                 return
 
@@ -247,6 +251,13 @@ async def enrich_user_movies_background(
                                 cast=movie.cast or [],
                                 year=movie.year or 0,
                                 groq_client=llm_client,
+                                original_language=movie.original_language,
+                                countries=movie.omdb_countries,
+                                runtime=movie.runtime,
+                                mpaa_rating=movie.mpaa_rating,
+                                tagline=movie.tagline,
+                                overview_alt=movie.overview_es,
+                                prefer_gemini=True,
                             )
                             if not description or model_used is None:
                                 continue

@@ -5,7 +5,6 @@ import sys
 import logging
 import argparse
 from sqlalchemy import text
-import redis.asyncio as redis
 # Fix paths for imports
 current_dir = os.path.dirname(os.path.abspath(__file__))
 backend_dir = os.path.dirname(current_dir)
@@ -74,7 +73,7 @@ async def reset_profiles(force: bool = False, recluster: bool = True):
         logger.info(
             f"✅ Invalidated {deleted} Redis cache keys." if deleted else "ℹ️ No relevant Redis cache keys found to clear."
         )
-        await close_shared_redis(r)
+        await close_shared_redis()
     except Exception as e:
         logger.error(f"❌ Failed to clear Redis: {e}")
 
@@ -100,7 +99,8 @@ async def reset_profiles(force: bool = False, recluster: bool = True):
                     logger.info(f"✅ User {uid} re-clustered.")
                 except Exception as e:
                     logger.error(f"❌ Failed for user {uid}: {e}")
-    
+
+        await qdrant.aclose()
         if groq_client:
             await groq_client.close()
     

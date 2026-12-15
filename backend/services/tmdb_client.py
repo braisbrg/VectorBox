@@ -86,6 +86,8 @@ def pick_search_result(
         best = min(exact, key=dist)
         if strict and sum(dist(r) == dist(best) for r in exact) > 1:
             return None
+        if strict and year is not None and _year_of(best) is None:
+            return None
         if year is None or _year_of(best) is None or dist(best) <= 1:
             return best
     return None if strict else results[0]
@@ -293,6 +295,18 @@ class TMDBClient:
                 await r.setex(cache_key, timedelta(days=7), json.dumps(results))
 
         picked = pick_search_result(results, title, year, strict=strict)
+        if picked is None and strict and year is not None:
+            any_key = f"tmdb:search:v2:{title}:any"
+            cached_any = await r.get(any_key)
+            if cached_any:
+                results_any = json.loads(cached_any)
+            else:
+                data_any = await self._make_request("/search/movie", {"query": title, "include_adult": "false"})
+                results_any = (data_any or {}).get("results") or []
+                if results_any:
+                    await r.setex(any_key, timedelta(days=7), json.dumps(results_any))
+            picked = pick_search_result(results_any, title, year, strict=True)
+            results = results_any or results
         if results and picked is None:
             logger.warning(
                 f"No TMDB result titled '{title}' ({year}); first was "

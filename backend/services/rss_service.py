@@ -145,10 +145,17 @@ class RSSService:
                 continue
                 
             # Extract data
+            raw_year = getattr(entry, "letterboxd_filmyear", None)
+            try:
+                parsed_year = int(raw_year) if raw_year not in (None, "") else None
+            except (ValueError, TypeError):
+                parsed_year = None
+            from services.csv_parser import CSVParser
+            canonical_uri = CSVParser.normalize_letterboxd_uri(getattr(entry, "link", None)) or getattr(entry, "link", None)
             item = {
                 'title': entry.letterboxd_filmtitle,
-                'year': int(entry.letterboxd_filmyear) if hasattr(entry, 'letterboxd_filmyear') else None,
-                'uri': entry.link,
+                'year': parsed_year,
+                'uri': canonical_uri,
                 'watched_date': None,
                 'rating': None,
                 'rewatch': False,
@@ -276,7 +283,8 @@ class RSSService:
                         Movie.year == item['year']
                     )
                     result = await self.db.execute(stmt)
-                    movie = result.scalar_one_or_none()
+                    matches = result.scalars().all()
+                    movie = matches[0] if len(matches) == 1 else None
                     if movie:
                         logger.info(f"Found movie by Title+Year: {movie.title}")
                         await _attach_uri_and_enrich(movie, item['uri'])
@@ -361,31 +369,6 @@ class RSSService:
                     await self.db.rollback()
                     logger.error(f"DB commit failed syncing rss item: {e}")
                     raise
-
-                
-                # CLEANUP: Check for "Phantom Movies" (Same date, different movie, NOT in RSS)
-                # This fixes the "Away" vs "Spirited Away" issue where both might exist on the same date
-                if item['watched_date']:
-                    # Get all TMDB IDs from the current RSS feed to know what is "valid"
-                    rss_tmdb_ids = {i.get('tmdb_id') for i in items if i.get('tmdb_id')}
-                    
-                    # Find other ratings for this user on this same date
-                    stmt = select(UserRating).join(Movie).where(
-                        UserRating.user_id == user_id,
-                        cast(UserRating.watched_date, Date) == item['watched_date'].date(),
-                        UserRating.movie_id != movie.id
-                    )
-                    result = await self.db.execute(stmt)
-                    conflicts = result.scalars().all()
-                    
-                    for conflict in conflicts:
-                        # If the conflicting movie is NOT in our RSS feed, it's likely a phantom/incorrect match
-                        # We need to fetch the movie to check its TMDB ID
-                        conflict_movie = await self.db.get(Movie, conflict.movie_id)
-                        if conflict_movie and conflict_movie.tmdb_id not in rss_tmdb_ids:
-                            logger.warning(f"Removing phantom rating: {conflict_movie.title} on {item['watched_date'].date()} (Not in RSS)")
-                            await self.db.delete(conflict)
-                            stats["processed"] += 1 # Count as an action
 
                 try:
                     await self.db.commit()
