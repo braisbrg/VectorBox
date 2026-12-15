@@ -3,6 +3,7 @@ K-Means Clustering Service for User Taste Profiles
 Implements dynamic clustering: n_clusters = min(5, max(2, total_movies // 20))
 """
 from sklearn.cluster import KMeans
+from sklearn.preprocessing import normalize
 from collections import Counter
 import numpy as np
 import math
@@ -75,7 +76,12 @@ def _score_rated_rows(rows, half_life_days: float = 730.0) -> Tuple[List[Tuple[f
     neutral_decay = float(np.median(dated_decays)) if dated_decays else 0.5
     scored: List[Tuple[float, UserRating, Movie]] = []
     for ur, m in rows:
-        base = max(0.0, ((ur.rating or 0) - 2.5) / 2.5) + (0.5 if ur.is_liked else 0.0)
+        if ur.rating is None:
+            # Unrated likes map to theoretical 4.5★ without stacking an extra heart boost,
+            # preserving strict 5.0★ > 4.5★+like > unrated-like ordering.
+            base = (4.5 - 2.5) / 2.5 if ur.is_liked else 0.0
+        else:
+            base = max(0.0, (ur.rating - 2.5) / 2.5) + (0.25 if ur.is_liked else 0.0)
         base += float(np.log1p(max(0, (ur.watch_count or 1) - 1))) * 0.3
         decay = _recency_decay(ur.watched_date, now, half_life_days)
         scored.append((base * (neutral_decay if decay is None else decay), ur, m))
@@ -87,12 +93,15 @@ from utils.genre_utils import GENERIC_GENRES as _GENERIC_GENRES
 _RATING_WEIGHT_TIERS = ((4.5, 1.0), (4.0, 0.85), (3.5, 0.65), (3.0, 0.35), (2.0, 0.15))
 
 
-def _compute_kmeans_weights(ratings_movies, ratings: List[float], use_recency_bias: bool) -> np.ndarray:
+def _compute_kmeans_weights(
+    aligned_entries: List[Tuple[UserRating, float]],
+    use_recency_bias: bool,
+) -> np.ndarray:
+    """Compute per-film KMeans sample weights aligned 1:1 with the clustered vector matrix."""
     now = datetime.now(timezone.utc)
     weights = []
-    for i, r in enumerate(ratings):
+    for rating_obj, r in aligned_entries:
         w = next((wt for thresh, wt in _RATING_WEIGHT_TIERS if r >= thresh), 0.05)
-        rating_obj = ratings_movies[i][0]
         if use_recency_bias and (decay := _recency_decay(rating_obj.watched_date, now, 730.0)) is not None:
             w *= max(0.6, decay)
         wc = getattr(rating_obj, "watch_count", 1) or 1
@@ -101,7 +110,225 @@ def _compute_kmeans_weights(ratings_movies, ratings: List[float], use_recency_bi
         elif wc == 2:
             w = min(w * 1.2, 1.0)
         weights.append(w)
-    return np.array(weights)
+    return np.array(weights, dtype=np.float32)
+
+
+def _cluster_k_bounds(n: int) -> Tuple[int, int]:
+    """Size-aware [k_min, k_max] bounds so large libraries don't collapse to k=2..3."""
+    if n < 40:
+        k_hi = min(3, max(2, n // 5))
+        return 2, max(2, k_hi)
+    k_hi = min(8, max(3, n // 15))
+    k_lo = min(k_hi, max(2, round(math.sqrt(n / 18))))
+    return k_lo, k_hi
+
+
+def _adaptive_genre_alpha(n: int, target: float = 0.15) -> float:
+    """Pure centered semantics for small libraries (n<40), ramping to `target` at n>=120."""
+    if n < 40:
+        return 0.0
+    return target * min(1.0, (n - 40) / 80.0)
+
+
+def _idf_genre_matrix(genres_list: List[List[str]]) -> np.ndarray:
+    """Build L2-normalized IDF-weighted multi-hot genre matrix (row-aligned)."""
+    n = len(genres_list)
+    df: Counter = Counter()
+    for genres in genres_list:
+        for g in set(genres or []):
+            df[g] += 1
+    vocab = sorted(df.keys())
+    g_idx = {g: i for i, g in enumerate(vocab)}
+    mat = np.zeros((n, max(1, len(vocab))), dtype=np.float32)
+    for row_i, genres in enumerate(genres_list):
+        for g in set(genres or []):
+            mat[row_i, g_idx[g]] = math.log((n + 1) / (df[g] + 1)) + 1.0
+    return normalize(mat)
+
+
+def _build_cluster_feature_matrix(
+    X_raw: np.ndarray,
+    genres_list: List[List[str]],
+    *,
+    alpha_target: float = 0.15,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Return (centered_semantic_unit, clustering_features_unit) using G8_adaptive_015."""
+    X_unit = normalize(np.asarray(X_raw, dtype=np.float32))
+    X_centered = normalize(X_unit - X_unit.mean(axis=0))
+    alpha = _adaptive_genre_alpha(len(X_unit), target=alpha_target)
+    if alpha <= 0.0:
+        return X_centered, X_centered
+    G_norm = _idf_genre_matrix(genres_list)
+    X_cluster = normalize(np.hstack([X_centered, alpha * G_norm]))
+    return X_centered, X_cluster
+
+
+def _merge_small_clusters(labels: np.ndarray, X_space: np.ndarray, min_size: int) -> np.ndarray:
+    """Merge clusters smaller than `min_size` into nearest surviving centroid; relabel 0..k-1."""
+    labels = labels.copy()
+    X_unit = normalize(np.asarray(X_space, dtype=np.float32))
+    while True:
+        counts = Counter(labels.tolist())
+        small = [cid for cid, cnt in counts.items() if cnt < min_size]
+        large = [cid for cid, cnt in counts.items() if cnt >= min_size]
+        if not small or not large:
+            break
+        centroids: Dict[int, np.ndarray] = {}
+        for cid in large:
+            c = X_unit[labels == cid].mean(axis=0)
+            nrm = float(np.linalg.norm(c))
+            centroids[cid] = c / (nrm if nrm > 0 else 1.0)
+        cid_small = min(small, key=lambda c: counts[c])
+        for idx in np.where(labels == cid_small)[0]:
+            best_cid = max(large, key=lambda lc: float(X_unit[idx] @ centroids[lc]))
+            labels[idx] = best_cid
+    uniq = sorted(set(labels.tolist()))
+    remap = {old: new for new, old in enumerate(uniq)}
+    return np.array([remap[int(l)] for l in labels], dtype=int)
+
+
+def compute_dynamic_anchor_count(n_eligible: int) -> int:
+    """Dynamic Signal A anchor count in [7, 15] scaling gently with library size."""
+    return max(7, min(15, round(math.sqrt(max(1, n_eligible)) * 0.85)))
+
+
+def compute_cluster_importance(size: float, avg_rating: float, liked_ratio: float = 0.0) -> float:
+    """Proportional cluster importance preserving dominant-taste weight (size**0.75)."""
+    return (
+        (max(1.0, float(size)) ** 0.75)
+        * ((max(3.0, float(avg_rating)) / 4.0) ** 1.5)
+        * (1.0 + 0.15 * float(liked_ratio))
+    )
+
+
+def _append_unique_anchor(
+    chosen: List[Movie],
+    chosen_ids: Set[int],
+    used_cols: Set[int],
+    movie: Movie,
+    *,
+    dedup_collection: bool = True,
+) -> bool:
+    if movie.tmdb_id in chosen_ids:
+        return False
+    col_id = getattr(movie, "collection_id", None)
+    if dedup_collection and col_id is not None and col_id in used_cols:
+        return False
+    chosen.append(movie)
+    chosen_ids.add(movie.tmdb_id)
+    if col_id is not None:
+        used_cols.add(col_id)
+    return True
+
+
+def select_cluster_anchors(
+    scored_rows: List[Tuple[float, Movie]],
+    recent: List[Tuple[datetime, Movie]],
+    n_anchors: int,
+    cluster_by_tmdb: Dict[int, int],
+    cluster_importance: Dict[int, float],
+) -> List[Movie]:
+    """Select `n_anchors` with recency reservation, saga dedup, and proportional cluster coverage."""
+    chosen: List[Movie] = []
+    chosen_ids: Set[int] = set()
+    used_cols: Set[int] = set()
+
+    for _, m in sorted(recent, key=lambda x: -x[0].timestamp()):
+        if len(chosen) >= RECENT_ANCHORS or len(chosen) >= n_anchors:
+            break
+        _append_unique_anchor(chosen, chosen_ids, used_cols, m, dedup_collection=True)
+
+    rem = n_anchors - len(chosen)
+    if rem <= 0:
+        return chosen
+
+    by_cluster: Dict[int, List[Movie]] = {}
+    for _, m in scored_rows:
+        cid = cluster_by_tmdb.get(m.tmdb_id)
+        if cid is not None:
+            by_cluster.setdefault(cid, []).append(m)
+
+    active_cids = [cid for cid in sorted(cluster_importance.keys(), key=lambda c: -cluster_importance[c]) if by_cluster.get(cid)]
+    if active_cids:
+        alloc: Dict[int, int] = {cid: 0 for cid in active_cids}
+        slots_left = rem
+        covered_in_fresh = {cluster_by_tmdb.get(m.tmdb_id) for m in chosen}
+        for cid in active_cids:
+            if slots_left <= 0:
+                break
+            if cid not in covered_in_fresh:
+                alloc[cid] += 1
+                slots_left -= 1
+
+        total_imp = sum(max(0.0, cluster_importance[cid]) for cid in active_cids) or 1.0
+        if slots_left > 0:
+            raw_shares = {cid: slots_left * (max(0.0, cluster_importance[cid]) / total_imp) for cid in active_cids}
+            for cid in active_cids:
+                take = int(math.floor(raw_shares[cid]))
+                alloc[cid] += take
+                slots_left -= take
+            for cid in sorted(active_cids, key=lambda c: -(raw_shares[c] - math.floor(raw_shares[c]))):
+                if slots_left <= 0:
+                    break
+                alloc[cid] += 1
+                slots_left -= 1
+
+        for cid in active_cids:
+            need = alloc[cid]
+            picked_c = 0
+            for m in by_cluster[cid]:
+                if picked_c >= need or len(chosen) >= n_anchors:
+                    break
+                if _append_unique_anchor(chosen, chosen_ids, used_cols, m, dedup_collection=True):
+                    picked_c += 1
+
+    # Fill any remaining anchor slots from overall ranking (first saga-deduped, then un-deduped).
+    for dedup_col in (True, False):
+        if len(chosen) >= n_anchors:
+            break
+        for _, m in scored_rows:
+            if len(chosen) >= n_anchors:
+                break
+            _append_unique_anchor(chosen, chosen_ids, used_cols, m, dedup_collection=dedup_col)
+    return chosen
+
+
+def apply_proportional_cluster_cap(
+    ordered_ids: List[int],
+    cand_cluster_map: Dict[int, int],
+    cluster_importance: Dict[int, float],
+    pool_size: int = 20,
+) -> List[int]:
+    """Cap per-cluster dominance in the head `pool_size` proportionally to cluster importance."""
+    if len(ordered_ids) <= 1 or len(cluster_importance) < 2 or pool_size <= 0:
+        return list(ordered_ids)
+    total_imp = sum(max(0.0, v) for v in cluster_importance.values())
+    if total_imp <= 0:
+        return list(ordered_ids)
+
+    max_head_cap = min(pool_size, round(pool_size * 0.80) + 1)
+    caps = {
+        cid: max(3, min(max_head_cap, round(pool_size * (max(0.0, imp) / total_imp) * 1.15) + 1))
+        for cid, imp in cluster_importance.items()
+    }
+
+    taken: List[int] = []
+    taken_set: Set[int] = set()
+    per_cluster: Dict[int, int] = {}
+    for mid in ordered_ids:
+        if len(taken) >= pool_size:
+            break
+        cid = cand_cluster_map.get(mid)
+        if cid is None or per_cluster.get(cid, 0) < caps.get(cid, pool_size):
+            taken.append(mid)
+            taken_set.add(mid)
+            if cid is not None:
+                per_cluster[cid] = per_cluster.get(cid, 0) + 1
+
+    for mid in ordered_ids:
+        if mid not in taken_set:
+            taken.append(mid)
+    return taken
 
 
 def _pick_cluster_medoid(cluster_movies: List[Dict], cluster_vectors: np.ndarray, dominant_genres: List[str]) -> int:
@@ -135,42 +362,48 @@ class ClusteringService:
         n_movies: int,
         X: Optional[np.ndarray] = None,
         sample_weights: Optional[np.ndarray] = None,
+        *,
+        k_min: Optional[int] = None,
+        k_max: Optional[int] = None,
+        metric: str = "cosine",
+        allow_small_silhouette: bool = False,
     ) -> int:
         """
-        Pick k via silhouette score over k ∈ [3, min(12, n//20)].
+        Pick k via silhouette score over k ∈ [k_min, k_max].
 
-        Falls back to the old fixed formula `min(5, max(2, n // 20))` when:
-          - X is not provided (callers that only know n_movies)
-          - n_movies < 30 (silhouette is unreliable on very small samples)
-
-        Silhouette is sub-sampled (max 500 points, seeded random) so cost stays
-        ≤2-3s even for 1700-film users.
+        Falls back to `min(5, max(2, n_movies // 20))` when X is absent or when
+        `n_movies < 30` unless `allow_small_silhouette=True`.
         """
-        if X is None or n_movies < 30:
+        if X is None or (n_movies < 30 and not allow_small_silhouette):
             n_clusters = max(2, n_movies // 20)
             return min(5, n_clusters)
 
         from sklearn.metrics import silhouette_score
 
-        k_max = min(12, max(3, n_movies // 20))
-        if k_max < 4:
-            return k_max  # not enough headroom to compare
+        k_hi = k_max if k_max is not None else min(12, max(3, n_movies // 20))
+        k_lo = k_min if k_min is not None else 3
+        k_hi = max(2, min(k_hi, n_movies - 1))
+        k_lo = max(2, min(k_lo, k_hi))
+        if k_hi <= k_lo:
+            return k_lo
 
-        best_k = 3
-        best_score = -1.0
-        for k in range(3, k_max + 1):
-            km = KMeans(n_clusters=k, random_state=42, n_init=5, max_iter=200)
+        best_k = k_lo
+        best_score = -2.0
+        n_init = 10 if (k_hi - k_lo) <= 6 else 5
+        for k in range(k_lo, k_hi + 1):
+            km = KMeans(n_clusters=k, random_state=42, n_init=n_init, max_iter=200)
             if sample_weights is not None:
                 labels = km.fit_predict(X, sample_weight=sample_weights)
             else:
                 labels = km.fit_predict(X)
-            # silhouette is O(n²) — subsample for speed; same seed for fair comparison
+            if len(set(labels.tolist())) < 2:
+                continue
             sample_size = min(500, n_movies)
-            score = float(silhouette_score(X, labels, sample_size=sample_size, random_state=42))
+            score = float(silhouette_score(X, labels, metric=metric, sample_size=sample_size, random_state=42))
             if score > best_score:
                 best_score = score
                 best_k = k
-        logger.info(f"Silhouette-optimal k={best_k} (score={best_score:.3f}, n={n_movies})")
+        logger.info(f"Silhouette-optimal k={best_k} (score={best_score:.3f}, n={n_movies}, metric={metric})")
         return best_k
 
     @staticmethod
@@ -241,25 +474,19 @@ class ClusteringService:
         stats_str = " | ".join(stats_line) if stats_line else ""
 
         prompt = (
-            f"Films in this cluster (top by rating):\n  - "
+            f"Representative films in this taste cluster (medoid + core + favorites):\n  - "
             + "\n  - ".join(titles_with_year)
             + f"\n\nDominant genres: {genres_str}"
             + (f"\nStats: {stats_str}" if stats_str else "")
-            + "\n\nName this cluster in 2-4 words (English). "
-            "Examples of GOOD labels for coherent themes: "
-            "'Slow Burn Noir', 'European Art House', '80s Synth Sci-Fi', "
-            "'Studio Ghibli Wonder', 'Korean Revenge Cinema'. "
-            "\n\nIMPORTANT: A cluster can span MANY decades and still have a "
-            "coherent MOOD/STYLE (e.g. 'Quiet Character Drama', 'Visual Auteur Cinema', "
-            "'Studio Ghibli Wonder'). Don't reject thematic labels just because of a "
-            "wide year range — focus on whether the films share a common emotional "
-            "register, visual style, or directorial sensibility. "
-            "\n\nONLY if the films genuinely lack any common mood/theme/style "
-            "(e.g. random blockbusters thrown together, or unrelated dramas that "
-            "happen to be highly rated), return a HONEST GENERIC label like "
-            "'Mixed Drama', 'Genre Crowd-Pleasers', '[Dominant Genre] Mix'. "
-            "Do NOT confabulate a fake theme, but DO surface a real one when present. "
-            "\n\nRespond with ONLY the label. No quotes, no explanation, no trailing punctuation."
+            + "\n\nName this cluster's shared mood, subgenre, setting, or visual/narrative sensibility in 2-4 evocative English words. "
+            "Examples of GOOD labels: "
+            "'Hardboiled 40s Noir', 'Revisionist Frontier Westerns', 'Melancholic European Romance', "
+            "'Paranoid Psychological Thrillers', 'Hand-Drawn Fantasy Worlds', 'Deadpan Indie Comedy'. "
+            "\n\nNEVER use empty praise or popularity filler words: Critically Acclaimed, Acclaimed, Mainstream, "
+            "Popular, Modern Classic, Classic, Must-Watch, Epic Narrative, Masterpiece, or Cinema. "
+            "A cluster can span decades and still share a coherent emotional register or style. "
+            "ONLY if the films truly share no mood/theme/style, return 'Mixed [Dominant Genre]'. "
+            "\n\nRespond with ONLY the 2-4 word label. No quotes, no explanation, no trailing punctuation."
         )
 
         from services.cinematic_enricher import (
@@ -271,8 +498,9 @@ class ClusteringService:
             {
                 "role": "system",
                 "content": (
-                    "You name film clusters honestly. Respond with ONLY a 2-4 word English label. "
-                    "No punctuation at the end. If films don't share a coherent theme, use a generic label."
+                    "You name film taste clusters in 2-4 specific English words capturing mood, subgenre, or aesthetic. "
+                    "Never use generic filler like Critically Acclaimed, Mainstream, Popular, Classic, or Masterpiece. "
+                    "No quotes or trailing punctuation."
                 ),
             },
             {"role": "user", "content": prompt},
@@ -376,56 +604,73 @@ class ClusteringService:
         raw_vectors_map = await self.qdrant.get_vectors_batch(movie_tmdb_ids)
 
         vectors = []
-        ratings = []
+        aligned_entries = []
         movies_data = []
 
         for rating, movie in ratings_movies:
             vector = raw_vectors_map.get(movie.tmdb_id)
             if vector is not None:
                 effective_rating = rating.rating
-                if effective_rating is None and rating.is_liked:
-                    effective_rating = 4.5
-                
+                if effective_rating is None:
+                    if rating.is_liked:
+                        effective_rating = 4.5
+                    elif (rating.watch_count or 1) >= 2:
+                        effective_rating = 3.5
+
                 if effective_rating is None:
                     continue
 
                 vectors.append(vector)
-                ratings.append(effective_rating)
+                aligned_entries.append((rating, float(effective_rating)))
                 movies_data.append({
                     "id": movie.id,
                     "tmdb_id": movie.tmdb_id,
                     "title": movie.title,
                     "year": movie.year,
                     "genres": movie.genres or [],
-                    "rating": effective_rating,
+                    "rating": float(effective_rating),
                     "vectorbox_score": movie.vectorbox_score or 0,
                     "embedding_quality_score": movie.embedding_quality_score,
                 })
-        
+
         if len(vectors) < 5:
             logger.warning("Insufficient movie vectors for clustering (Minimum 5 required)")
             return []
-        
+
         X = np.array(vectors)
-        
+
         if X.shape[1] != QdrantService.VECTOR_SIZE:
             logger.error(f"Vector Dimension Mismatch! Expected {QdrantService.VECTOR_SIZE}, got {X.shape[1]}. Aborting clustering.")
             return []
-        
-        from sklearn.preprocessing import normalize
+
         try:
             loop = asyncio.get_running_loop()
-            X_normalized = await loop.run_in_executor(None, normalize, X)
+            X_centered, X_cluster = await loop.run_in_executor(
+                None,
+                functools.partial(
+                    _build_cluster_feature_matrix,
+                    X,
+                    [m["genres"] for m in movies_data],
+                    alpha_target=0.15,
+                ),
+            )
         except Exception as e:
             logger.error(f"Normalization failed: {e}")
             return []
-        
-        # sample_weight re-weights centroid means without shrinking vector magnitudes.
-        weights_array = _compute_kmeans_weights(ratings_movies, ratings, use_recency_bias)
+
+        # sample_weight stays strictly aligned 1:1 with `vectors` / `X_cluster`.
+        weights_array = _compute_kmeans_weights(aligned_entries, use_recency_bias)
 
         def _fit_clusters_sync():
+            k_lo, k_hi = _cluster_k_bounds(len(vectors))
             k = self.calculate_optimal_clusters(
-                len(vectors), X=X_normalized, sample_weights=weights_array
+                len(vectors),
+                X=X_cluster,
+                sample_weights=weights_array,
+                k_min=k_lo,
+                k_max=k_hi,
+                metric="cosine",
+                allow_small_silhouette=True,
             )
             km = KMeans(
                 n_clusters=k,
@@ -433,7 +678,9 @@ class ClusteringService:
                 n_init=10,
                 max_iter=300,
             )
-            return km.fit_predict(X_normalized, sample_weight=weights_array), k
+            raw_labels = km.fit_predict(X_cluster, sample_weight=weights_array)
+            merged_labels = _merge_small_clusters(raw_labels, X_cluster, min_size=5 if len(vectors) >= 20 else 3)
+            return merged_labels, len(set(merged_labels.tolist()))
 
         loop = asyncio.get_running_loop()
         start_time = time.perf_counter()
@@ -462,46 +709,61 @@ class ClusteringService:
         if globally_dominant:
             logger.info(f"User {user_id}: globally dominant genres (>50%): {globally_dominant}")
         
-        for cluster_id in range(n_clusters):
+        for cluster_id in sorted(set(cluster_labels.tolist())):
             cluster_indices = np.where(cluster_labels == cluster_id)[0]
             cluster_movies = [movies_data[i] for i in cluster_indices]
-            
+
             if not cluster_movies:
                 continue
-            
-            if len(cluster_movies) < 5:
-                continue
-                
+
             avg_rating = np.mean([m["rating"] for m in cluster_movies])
-            
+
             all_genres = []
             for m in cluster_movies:
                 all_genres.extend(m["genres"])
-            
+
             genre_counts = Counter(all_genres)
             # Filter out globally dominant genres from per-cluster labels
             filtered_genres = [g for g, c in genre_counts.most_common(6) if g not in globally_dominant]
             # Fall back to unfiltered if filtering removes everything
             dominant_genres = filtered_genres[:3] if filtered_genres else [g for g, c in genre_counts.most_common(3)]
-            
-            years = [m["year"] for m in cluster_movies if m["year"]]
-            if years:
-                avg_year = int(np.mean(years))
-                decade = f"{(avg_year // 10) * 10}s"
-            else:
-                decade = "Various"
-            
-            medoid_movie_id = _pick_cluster_medoid(cluster_movies, X_normalized[cluster_indices], dominant_genres)
 
-            # Generate cluster label via LLM or fall back to genre-based.
-            # Pass top 12 films (title + year) plus stats so the LLM can decide
-            # whether to label a coherent theme or honestly return 'Mixed X'.
+            sub_centered = X_centered[cluster_indices]
+            medoid_movie_id = _pick_cluster_medoid(cluster_movies, sub_centered, dominant_genres)
+
+            c_mean = sub_centered.mean(axis=0)
+            c_norm = float(np.linalg.norm(c_mean))
+            centroid_unit = c_mean / (c_norm if c_norm > 0 else 1.0)
+            centroid_order = np.argsort(-(sub_centered @ centroid_unit)).tolist()
+
+            # Build prototype IDs (medoid + top-4 closest to centroid) and LLM label sample (medoid + core + favorites).
+            by_internal_id = {m["id"]: m for m in cluster_movies}
+            proto_ids: List[int] = [medoid_movie_id]
+            for pos in centroid_order:
+                mid = cluster_movies[pos]["id"]
+                if mid not in proto_ids:
+                    proto_ids.append(mid)
+                if len(proto_ids) >= 5:
+                    break
+            sample_movie_ids = proto_ids[:5]
+
             cluster_movies_sorted = sorted(cluster_movies, key=lambda x: x["rating"], reverse=True)
+            label_films_seq: List[Dict] = []
+            seen_label_ids: Set[int] = set()
+            for candidate in (
+                [by_internal_id[medoid_movie_id]]
+                + [cluster_movies[pos] for pos in centroid_order[:6]]
+                + cluster_movies_sorted[:5]
+            ):
+                if candidate["id"] not in seen_label_ids:
+                    seen_label_ids.add(candidate["id"])
+                    label_films_seq.append(candidate)
+                if len(label_films_seq) >= 12:
+                    break
             sample_films = [
                 {"title": m["title"], "year": m.get("year")}
-                for m in cluster_movies_sorted[:12]
+                for m in label_films_seq
             ]
-            sample_movie_ids = [m["id"] for m in cluster_movies_sorted[:5]]
             cluster_avg_rating = (
                 float(np.mean([m["rating"] for m in cluster_movies]))
                 if cluster_movies else None
@@ -514,18 +776,18 @@ class ClusteringService:
                 cluster_size=len(cluster_movies),
                 avg_rating=cluster_avg_rating,
             )
-            
+
             user_cluster = UserCluster(
                 user_id=user_id,
-                cluster_id=cluster_id,
+                cluster_id=int(cluster_id),
                 cluster_label=label,
                 movie_count=len(cluster_movies),
                 avg_rating=float(avg_rating),
                 dominant_genres=dominant_genres,
                 sample_movie_ids=sample_movie_ids,
-                medoid_movie_id=medoid_movie_id
+                medoid_movie_id=medoid_movie_id,
             )
-            
+
             db.add(user_cluster)
             cluster_objects.append(user_cluster)
         
@@ -585,21 +847,106 @@ class ClusteringService:
                     recent.append((wd, m))
         scored.sort(key=lambda x: -x[0])
 
-        N_ANCHORS = 7
+        n_anchors = compute_dynamic_anchor_count(len(all_ratings))
         PER_ANCHOR_LIMIT = 20
         K_RRF = 60
-        CONSENSUS_MIN = 2
 
-        anchors = select_anchors(scored, recent, N_ANCHORS)
-        anchor_tmdb_ids = [m.tmdb_id for m in anchors]
-        anchor_vecs_map = await self.qdrant.get_vectors_batch(anchor_tmdb_ids)
+        user_clusters = (
+            await db.execute(select(UserCluster).where(UserCluster.user_id == user_id))
+        ).scalars().all()
+
+        proto_internal_ids: Set[int] = set()
+        for uc in user_clusters:
+            if uc.medoid_movie_id:
+                proto_internal_ids.add(uc.medoid_movie_id)
+            for sid in (uc.sample_movie_ids or []):
+                proto_internal_ids.add(sid)
+
+        proto_internal_to_tmdb: Dict[int, int] = {}
+        if len(user_clusters) >= 2 and proto_internal_ids:
+            p_rows = (
+                await db.execute(select(Movie.id, Movie.tmdb_id).where(Movie.id.in_(proto_internal_ids)))
+            ).all()
+            proto_internal_to_tmdb = {pid: tid for pid, tid in p_rows if tid}
+
+        eligible_tmdb_ids = [m.tmdb_id for _, m in scored]
+        batch_fetch_ids = list(dict.fromkeys(eligible_tmdb_ids + list(proto_internal_to_tmdb.values())))
+        all_vecs_map = await self.qdrant.get_vectors_batch(batch_fetch_ids) if batch_fetch_ids else {}
+
+        mean_vec: Optional[np.ndarray] = None
+        proto_vecs: Dict[int, np.ndarray] = {}
+        cluster_importance: Dict[int, float] = {}
+        cluster_by_tmdb: Dict[int, int] = {}
+
+        if len(user_clusters) >= 2:
+            raw_elig_vecs = []
+            for tid in eligible_tmdb_ids:
+                v = all_vecs_map.get(tid)
+                if v is not None:
+                    arr = np.asarray(v, dtype=np.float32)
+                    nrm = float(np.linalg.norm(arr))
+                    if nrm > 0:
+                        raw_elig_vecs.append(arr / nrm)
+            if len(raw_elig_vecs) >= 2:
+                mean_vec = np.vstack(raw_elig_vecs).mean(axis=0)
+                for uc in user_clusters:
+                    uc_proto_vecs = []
+                    for pid in dict.fromkeys([uc.medoid_movie_id, *(uc.sample_movie_ids or [])]):
+                        tid = proto_internal_to_tmdb.get(pid) if pid else None
+                        v = all_vecs_map.get(tid) if tid else None
+                        if v is not None:
+                            arr = np.asarray(v, dtype=np.float32)
+                            nrm = float(np.linalg.norm(arr))
+                            if nrm > 0:
+                                uc_proto_vecs.append(arr / nrm)
+                    if uc_proto_vecs:
+                        pc = np.vstack(uc_proto_vecs).mean(axis=0) - mean_vec
+                        pn = float(np.linalg.norm(pc))
+                        if pn > 0:
+                            proto_vecs[uc.cluster_id] = pc / pn
+
+            if len(proto_vecs) >= 2 and mean_vec is not None:
+                c_liked: Dict[int, int] = {}
+                c_tot: Dict[int, int] = {}
+                for _, ur, m in scored_rows:
+                    v = all_vecs_map.get(m.tmdb_id)
+                    if v is None:
+                        continue
+                    arr = np.asarray(v, dtype=np.float32)
+                    nrm = float(np.linalg.norm(arr))
+                    if nrm <= 0:
+                        continue
+                    u_c = (arr / nrm) - mean_vec
+                    un = float(np.linalg.norm(u_c))
+                    if un <= 0:
+                        continue
+                    u_c = u_c / un
+                    cid = max(proto_vecs.keys(), key=lambda c: float(u_c @ proto_vecs[c]))
+                    cluster_by_tmdb[m.tmdb_id] = cid
+                    c_tot[cid] = c_tot.get(cid, 0) + 1
+                    if ur.is_liked:
+                        c_liked[cid] = c_liked.get(cid, 0) + 1
+                for uc in user_clusters:
+                    if uc.cluster_id in proto_vecs:
+                        tot = c_tot.get(uc.cluster_id, 0)
+                        liked_ratio = (c_liked.get(uc.cluster_id, 0) / tot) if tot else 0.0
+                        cluster_importance[uc.cluster_id] = compute_cluster_importance(
+                            uc.movie_count or max(1, tot),
+                            uc.avg_rating or 4.0,
+                            liked_ratio=liked_ratio,
+                        )
+
+        if len(cluster_importance) >= 2 and cluster_by_tmdb:
+            anchors = select_cluster_anchors(scored, recent, n_anchors, cluster_by_tmdb, cluster_importance)
+        else:
+            anchors = select_cluster_anchors(scored, recent, n_anchors, {}, {})
 
         # Per-anchor search + RRF aggregation
         rrf_scores: Dict[int, float] = {}
         anchor_count: Dict[int, int] = {}
         anchors_used = 0
         for m in anchors:
-            vec = anchor_vecs_map.get(m.tmdb_id)
+            vec = all_vecs_map.get(m.tmdb_id)
             if not vec:
                 continue
             anchors_used += 1
@@ -628,29 +975,51 @@ class ClusteringService:
                 user_id, db, watched_tmdb_ids, search_filters, limit, offset
             )
 
-        # Split consensus (≥2 anchors) vs single-anchor; consensus ranks first
-        consensus_sorted = sorted(
-            [mid for mid, n in anchor_count.items() if n >= CONSENSUS_MIN],
-            key=lambda mid: -rrf_scores[mid],
+        # Rank with soft consensus boost (+20% per confirming anchor, capped at +60%),
+        # preserving single-anchor niche discoveries instead of a hard consensus cliff.
+        ordered_ids = sorted(
+            rrf_scores.keys(),
+            key=lambda mid: rrf_scores[mid] * (1.0 + 0.20 * min(anchor_count[mid] - 1, 3)),
+            reverse=True,
         )
-        single_sorted = sorted(
-            [mid for mid, n in anchor_count.items() if n < CONSENSUS_MIN],
-            key=lambda mid: -rrf_scores[mid],
-        )
+
+        if len(cluster_importance) >= 2 and mean_vec is not None and ordered_ids:
+            head_n = min(len(ordered_ids), max(60, limit * 2))
+            cand_vecs = await self.qdrant.get_vectors_batch(ordered_ids[:head_n])
+            cand_cluster_map: Dict[int, int] = {}
+            for mid in ordered_ids[:head_n]:
+                v = cand_vecs.get(mid)
+                if v is None:
+                    continue
+                arr = np.asarray(v, dtype=np.float32)
+                nrm = float(np.linalg.norm(arr))
+                if nrm <= 0:
+                    continue
+                u_c = (arr / nrm) - mean_vec
+                un = float(np.linalg.norm(u_c))
+                if un > 0:
+                    cand_cluster_map[mid] = max(proto_vecs.keys(), key=lambda c: float((u_c / un) @ proto_vecs[c]))
+            ordered_ids = apply_proportional_cluster_cap(
+                ordered_ids,
+                cand_cluster_map,
+                cluster_importance,
+                pool_size=min(20, max(10, limit)),
+            )
+
         # Over-fetch (limit * 5) so caller's quality gate has headroom
         target = max(limit * 5, limit + offset)
-        result_ids = (consensus_sorted + single_sorted)[offset : offset + target]
+        result_ids = ordered_ids[offset : offset + target]
 
         recommendations = [
             {"movie_id": mid, "score": rrf_scores[mid]}
             for mid in result_ids
         ][:limit * 5]
 
-        consensus_n = len(consensus_sorted)
+        consensus_n = sum(1 for n in anchor_count.values() if n >= 2)
         logger.info(
-            f"User {user_id} G2 Recs: anchors_used={anchors_used}/{N_ANCHORS}, "
-            f"consensus={consensus_n}, single={len(single_sorted)}, "
-            f"returned={len(recommendations)} (watched filtered upstream)."
+            f"User {user_id} G2 Recs: anchors_used={anchors_used}/{n_anchors}, "
+            f"clusters={len(cluster_importance)}, consensus={consensus_n}, "
+            f"single={len(anchor_count) - consensus_n}, returned={len(recommendations)}."
         )
         return recommendations
 
