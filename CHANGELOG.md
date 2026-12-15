@@ -11,6 +11,9 @@ not just what changed. Where a number appears, it was taken from the running sys
 ## [Unreleased]
 
 ### Changed & Fixed
+- **Magic Box `include_genres` normalization & Compose env hygiene (`fix/post-e145-hygiene-and-genre-norm`):**
+  - Added canonical TMDB Title-Case genre normalization (`normalize_genres` + `@field_validator("include_genres")`) in `backend/services/nlp_search.py` to coerce lowercase/alias strings (`"crime"`, `"sci-fi"`, `"tv movie"`) to exact Qdrant payload names (`"Crime"`, `"Science Fiction"`, `"TV Movie"`) and drop non-TMDB subgenres (`"heist"`, `"giallo"`) instead of failing case-sensitive `MatchAny` filters with `0` hits; restores `scripts/warm_showcase.py` from `4/6` to `6/6` (`heist70/es`: `11` results, `heist70/en`: `9` results, led by *The Sting*, *Le Cercle Rouge*, *The Taking of Pelham One Two Three*).
+  - Removed unused `OPENAI_API_KEY` from `docker-compose.yml`, added `GEMINI_API_KEY` passthrough to `docker-compose.prod.yml`, and updated the Gemini comment in `.env.example`.
 - **Adaptive clustering (`G8_adaptive_015`), proportional dynamic anchors & Groq cluster labels (`feature/clusters-and-dynamic-anchors`):**
   - Replaced uncentered raw K-Means + `<5` cluster drop in `backend/services/clustering_service.py` with centered embeddings (`X_c = normalize(X - mean(X))`), size-adaptive IDF genre tie-breaking (`0.0` for `n < 40`, linear ramp to `0.15` at `n >= 120`), size-aware cosine silhouette bounds (`[k_min..k_max]`), and nearest-centroid merging (`min_size = 5 if n >= 20 else 3`). Across a 14-profile benchmark (`n=12..1,165`), mean `ARI` improved `0.7218 -> 0.9257` and `NMI` `0.7492 -> 0.9318` with `0` misfits and `0` dropped films.
   - Fixed index-alignment bug in `_compute_kmeans_weights` (affecting `6` unrated/unliked rewatch rows in `sabela`) and normalized unrated likes in `_score_rated_rows` to `4.5★` (`0.80`) without stacking an extra heart boost above explicit `5.0★` ratings (`1.00`).
