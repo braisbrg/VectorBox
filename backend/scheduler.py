@@ -67,6 +67,17 @@ async def warm_showcase_if_cold():
         logger.error(f"[showcase] warm falló: {e}")
 
 
+async def run_anonymous_cleanup():
+    """Delete anonymous guest accounts inactive beyond `ANONYMOUS_CLEANUP_DAYS`."""
+    days = int(os.getenv("ANONYMOUS_CLEANUP_DAYS", "90"))
+    try:
+        from scripts.cleanup_anonymous_users import cleanup as cleanup_stale_guests
+        deleted = await cleanup_stale_guests(days=days, dry_run=False)
+        logger.info("Anonymous user cleanup done (days=%d, deleted=%s)", days, deleted)
+    except Exception as e:
+        logger.error(f"Anonymous user cleanup failed: {e}")
+
+
 def start_scheduler():
     # Run every day at 00:00 UTC
     scheduler.add_job(
@@ -87,5 +98,12 @@ def start_scheduler():
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=3),
         replace_existing=True
     )
+    if os.getenv("ENVIRONMENT", "development") == "production":
+        scheduler.add_job(
+            run_anonymous_cleanup,
+            CronTrigger(hour=3, minute=0),
+            id="cleanup_anonymous_users",
+            replace_existing=True,
+        )
     scheduler.start()
     logger.info("Scheduler started.")

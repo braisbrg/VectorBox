@@ -32,6 +32,13 @@ not just what changed. Where a number appears, it was taken from the running sys
   - Added `backend/tests/test_signal_b_and_pipeline.py` (6 tests); verified `pytest -q` (`663 passed`), `tsc --noEmit` exit `0`, and live HTTP `200` across `:8000/health`, `:3000`, and `/api/directors/Christopher%20Nolan`.
 
 ### Security
+- **Rate-limiter proxy trust (`M-1`), frontend CSP (`M-2`), restore hardening (`L-4`) & prod cleanup cron (`feature/block-a-security-infra`):**
+  - Hardened `backend/limiter.py` (`client_ip`) to honor `CF-Connecting-IP` and rightmost untrusted `X-Forwarded-For` hops only when `request.client.host` matches `TRUSTED_PROXY_CIDRS` (defaulting to loopback + RFC1918/Docker bridges), with `CLIENT_IP_PREFER_XFF` toggle for Vercel rewrite deployments exposed across `docker-compose.yml`, `docker-compose.prod.yml`, and `.env.example`.
+  - Added a strict Clerk-aware `Content-Security-Policy` header (`script-src`, `connect-src`, `img-src`, `worker-src`, `frame-src`, `frame-ancestors 'none'`, `object-src 'none'`, dynamic Clerk FAPI origin from `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`) in `frontend/next.config.js`.
+  - Hardened `backend/scripts/restore_manager.py` and `backend/scripts/backup_manager.py` with PostgreSQL identifier/host allowlists, safe `DATABASE_URL` parsing via `urllib.parse.urlparse`, `psql -v target_db=...` variable binding instead of SQL string interpolation, HTTP timeouts, and Zip Slip traversal guards (`safe_extract_zip`).
+  - Added daily `cleanup_anonymous_users` job (`03:00 UTC`) in `backend/scheduler.py` gated strictly to `ENVIRONMENT=production` so local dev benchmark guests remain untouched.
+  - Added `backend/tests/test_block_a_security.py` (11 hermetic tests); verified `pytest -q` (`697 passed, 46 deselected`), `security_audit.py` (`0` vulnerabilities, `0` ignored), `tsc --noEmit`, `pnpm build` (`25/25`), `pnpm audit` (`0` high/critical), and fresh full backup `vectorbox_backup_20261215_214851.zip` (`157.07 MB`).
+
 - **ML stack upgrade (`IGNORED = []`) & `pip` → `uv` migration (`feature/ml-upgrade-and-uv`):**
   - Upgraded `torch` (`2.10.0+cpu` → `2.15.0+cpu`), `transformers` (`4.57.6` → `5.27.1`), and `sentence-transformers` (`5.6.1` → `6.3.0`) after verifying `1.000000` cosine parity on real catalog films against Qdrant (zero vector drift, no re-embedding needed).
   - Emptied `IGNORED = []` in `backend/scripts/security_audit.py` (clearing all 8 previously deferred ML CVEs) and updated `.github/dependabot.yml` (`sentence-transformers` ignore `>=7`).
