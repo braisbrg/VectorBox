@@ -92,8 +92,10 @@ async def reset_profiles(force: bool = False, recluster: bool = True):
             user_ids = result.scalars().all()
 
             logger.info(f"Triggering clustering for {len(user_ids)} users...")
-            for uid in user_ids:
+            for idx, uid in enumerate(user_ids):
                 try:
+                    if idx > 0:
+                        await asyncio.sleep(1.0)
                     logger.info(f"Re-clustering User {uid}...")
                     await clustering.create_user_clusters(uid, db, groq_client=groq_client)
                     logger.info(f"✅ User {uid} re-clustered.")
