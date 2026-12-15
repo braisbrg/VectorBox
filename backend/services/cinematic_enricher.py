@@ -8,9 +8,11 @@ import json
 import logging
 import os
 import re
-from typing import List
+from typing import Any, List
 
-from services.llm_models import ENRICH_CHAIN, REASONING_EFFORT
+import httpx
+
+from services.llm_models import ENRICH_CHAIN, GEMINI_ENRICH_MODEL, REASONING_EFFORT
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +53,7 @@ def _get_model_chain() -> list[str]:
     if os.getenv("GROQ_API_KEY"):
         return list(ENRICH_CHAIN)
     if os.getenv("GEMINI_API_KEY"):
-        return ["gemini-2.5-flash"]
+        return [GEMINI_ENRICH_MODEL]
     return []
 
 
@@ -102,6 +104,233 @@ def _is_daily_limit(error_message: str) -> bool:
     return "per day" in error_message.lower() or "(rpd)" in error_message.lower() or "(tpd)" in error_message.lower()
 
 
+def build_cinematic_messages(
+    title: str,
+    overview: str,
+    genres: list[str],
+    keywords: list[str],
+    directors: list[str],
+    cast: list[str],
+    year: int,
+    *,
+    original_language: str | None = None,
+    countries: list[str] | None = None,
+    runtime: int | None = None,
+    mpaa_rating: str | None = None,
+    tagline: str | None = None,
+    overview_alt: str | None = None,
+) -> tuple[str, str]:
+    """Build the canonical (system_content, user_prompt) pair (Prompt v3.2) for cinematic enrichment."""
+    genres_str = ", ".join(genres) if genres else "Unknown"
+    keywords_str = ", ".join(keywords[:10]) if keywords else "None"
+    directors_str = ", ".join(directors) if directors else "Unknown"
+    cast_str = ", ".join(cast[:3]) if cast else "Unknown"
+    decade = f"{(year // 10) * 10}s" if year else "unspecified era"
+
+    origin_parts: list[str] = []
+    if countries:
+        origin_parts.append(", ".join(c for c in countries[:3] if c))
+    if original_language:
+        origin_parts.append(f"language: {original_language}")
+    origin_str = " | ".join(p for p in origin_parts if p)
+
+    meta_lines = [
+        f"Film (title for your reference only - DO NOT write it): {title}",
+        f"Decade: {decade}",
+    ]
+    if runtime and runtime > 0:
+        meta_lines.append(f"Runtime: {runtime} min")
+    if mpaa_rating and str(mpaa_rating).strip():
+        meta_lines.append(f"Rating: {str(mpaa_rating).strip()}")
+    if origin_str:
+        meta_lines.append(f"Origin/Language: {origin_str}")
+    meta_lines.extend([
+        f"Genres: {genres_str}",
+        f"Themes/Keywords: {keywords_str}",
+        f"Director(s) (context only - DO NOT name): {directors_str}",
+        f"Lead cast (context only - DO NOT name): {cast_str}",
+    ])
+    if tagline and str(tagline).strip():
+        meta_lines.append(f"Tagline (tonal context only - DO NOT quote or copy names): {str(tagline).strip()}")
+    meta_lines.append(
+        f"Plot synopsis (for understanding - do NOT copy names from it): {overview or 'No plot available.'}"
+    )
+    en_clean = (overview or "").strip()
+    alt_clean = (overview_alt or "").strip()
+    if alt_clean and len(en_clean) < 150 and len(alt_clean) > len(en_clean) + 40:
+        meta_lines.append(
+            "Additional synopsis context (Spanish - translate concepts only, output strictly in English, do NOT copy names): "
+            + alt_clean
+        )
+
+    system_content = (
+        "You are a cinematic analyst writing concise, evocative descriptions for "
+        "film-recommendation embeddings. Always respond in English regardless of "
+        "the film's original language.\n\n"
+        "FORMAT & ASCII: Output plain prose only - no markdown, lists, headers, or "
+        "'Mood:' label. Use strict ASCII punctuation only ('-', '''', '\"' - never "
+        "curly quotes, em-dashes, ellipses characters, or non-breaking hyphens). "
+        "Write 65-85 words of flowing prose ending with 3-5 lowercase single-word "
+        "mood descriptors, comma-separated, ending with a period (no 'Mood:' prefix). "
+        "Never write numeric runtimes, release years, or MPAA ratings (such as "
+        "'PG-13', 'R', 'G') in the output.\n\n"
+        "STRICT NAME-BAN (critical for embedding quality): Write NO proper noun "
+        "identifying a specific entity - not this film's title, not any director, "
+        "actor, writer, character, studio, distributor, or franchise name (never "
+        "write 'A24', 'Studio Ghibli', 'Pixar', 'Disney'), NOT the names of OTHER "
+        "films, and NO eponymous creator adjectives ('Kafkaesque', 'Hitchcockian', "
+        "'Lynchian', 'Felliniesque', 'Kubrickian', 'Tarantino-esque', 'Spielbergian', "
+        "'Orwellian', 'Dickensian', 'Lovecraftian', 'Tarkovskian', 'Bergmanesque'). "
+        "Describe style strictly via movements, techniques, and subgenres (e.g. "
+        "'German expressionist chiaroscuro', 'bureaucratic absurdity', 'slow-burn "
+        "folk horror'). Mention a specific national cinema movement or tradition (e.g. "
+        "'German expressionism', 'Japanese hand-drawn animation', 'Italian western', 'Korean "
+        "social thriller', 'French New Wave', 'Nordic noir') ONLY when it genuinely "
+        "defines aesthetic style - NEVER use broad continental or generic national "
+        "buckets (such as 'European', 'Asian', 'American', 'British', 'Latin American', "
+        "'international'), and never copy plot place names.\n\n"
+        "ANTI-CLICHE & HONEST REGISTER: Avoid empty hype and lazy cliches "
+        "('masterpiece', 'masterclass', 'unforgettable', 'must-see', 'tour de force', "
+        "'groundbreaking', 'seamlessly', 'whimsical' unless truly fairy-tale/surreal, "
+        "'quirky', 'rollercoaster', 'compelling journey', 'clever dialogue', lazy "
+        "'vibrant'). Use rating, runtime, genres, and synopsis to calibrate audience "
+        "and craft honestly - describe lightweight kids' animation, broad teen "
+        "comedy, or campy genre fare plainly without inflating into arthouse hype.\n\n"
+        "FACTUAL GROUNDING: Stick strictly to tone, pacing, themes, and visual/aural "
+        "craft supported by the metadata and reliable film knowledge. Explicitly "
+        "mention black-and-white / monochrome or silent-era craft ONLY when certain; "
+        "never invent color palettes (such as bright saturated colors for a "
+        "black-and-white film) or visual details for obscure/recent releases. For "
+        "documentaries, clearly identify non-fiction documentary form and its "
+        "filmmaking approach."
+    )
+    prompt = (
+        "\n".join(meta_lines)
+        + "\n\n"
+        "Style examples (plain ASCII, no names or eponyms, no 'Mood:' prefix):\n\n"
+        "Example A - a 1940s dark-fantasy war fable:\n"
+        "A dreamlike anti-fascist fable weaving brutal wartime violence with baroque "
+        "dark fantasy through painterly amber-and-blue cinematography and eerie "
+        "practical creature craft. Pacing alternates between tense military encounters "
+        "and contemplative supernatural reverie as innocence confronts authoritarian "
+        "cruelty. For viewers drawn to magic realism, gothic fairy-tale horror, and "
+        "historical allegory. haunting, melancholic, mythic, brutal, transcendent.\n\n"
+        "Example B - a 1990s mob epic:\n"
+        "A propulsive crime epic tracking three decades of underworld ascent and "
+        "collapse through an amoral first-person voiceover. Frenetic editing, "
+        "wall-to-wall needle-drop music, and restless tracking shots create a jagged, "
+        "high-adrenaline momentum. Pacing shifts from seductive camaraderie to cold "
+        "paranoia as excess and betrayal erode loyalty. For viewers drawn to "
+        "unromanticized ensemble crime cinema and kinetic realism. kinetic, decadent, "
+        "paranoid, cynical, propulsive.\n\n"
+        "Example C - a 2010s family animated comedy:\n"
+        "A breezy CGI family comedy-mystery built around slapstick pratfalls, rapid "
+        "pun-heavy banter, and bright toy-scale action set pieces. Pacing stays brisk "
+        "and accessible for younger viewers, keeping stakes playful and resolving in "
+        "tidy comedic teamwork without heavy emotional weight. For families seeking "
+        "lighthearted animated detective capers and cheerful weekend diversion. "
+        "playful, frantic, cheerful, lighthearted, accessible.\n\n"
+        "Now write the description for the film above in 65-85 words of flowing "
+        "plain-ASCII English prose. Cover tone, themes, visual/aural craft, pacing, "
+        "and viewer appeal as categories, ending with 3-5 lowercase single-word mood "
+        "keywords (no 'Mood:' label). Zero proper nouns or eponymous adjectives."
+    )
+    return system_content, prompt
+
+
+_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com"
+
+
+def _gemini_thinking_config(model: str) -> dict[str, Any]:
+    """Return minimal supported thinkingConfig per Gemini model family."""
+    m = (model or "").lower()
+    if "gemini-2.5" in m:
+        return {"thinkingBudget": 0}
+    if "gemini-3.8" in m or "gemini-3.7" in m or m.startswith("gemini-4"):
+        return {"thinkingLevel": "low"}
+    return {"thinkingLevel": "minimal"}
+
+
+async def generate_cinematic_description_gemini(
+    *,
+    title: str,
+    overview: str,
+    genres: list[str],
+    keywords: list[str],
+    directors: list[str],
+    cast: list[str],
+    year: int,
+    model: str = GEMINI_ENRICH_MODEL,
+    original_language: str | None = None,
+    countries: list[str] | None = None,
+    runtime: int | None = None,
+    mpaa_rating: str | None = None,
+    tagline: str | None = None,
+    overview_alt: str | None = None,
+    temperature: float = 0.20,
+) -> tuple[str | None, str | None]:
+    """Generate a single Prompt v3.2 description via Gemini REST `:generateContent`."""
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return None, None
+
+    system_content, prompt = build_cinematic_messages(
+        title=title,
+        overview=overview,
+        genres=genres,
+        keywords=keywords,
+        directors=directors,
+        cast=cast,
+        year=year,
+        original_language=original_language,
+        countries=countries,
+        runtime=runtime,
+        mpaa_rating=mpaa_rating,
+        tagline=tagline,
+        overview_alt=overview_alt,
+    )
+    thinking_cfg = _gemini_thinking_config(model)
+    gen_cfg: dict[str, Any] = {
+        "temperature": temperature,
+        "maxOutputTokens": 4096 if thinking_cfg.get("thinkingLevel") == "low" else 250,
+        "thinkingConfig": thinking_cfg,
+    }
+    payload = {
+        "system_instruction": {"parts": [{"text": system_content}]},
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": gen_cfg,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            resp = await client.post(
+                f"{_GEMINI_BASE_URL}/v1beta/models/{model}:generateContent",
+                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                json=payload,
+            )
+            if resp.status_code == 429:
+                logger.warning("Gemini (%s) rate limited for '%s': %s", model, title, resp.text[:200])
+                return None, None
+            if resp.status_code != 200:
+                logger.warning("Gemini (%s) HTTP %s for '%s': %s", model, resp.status_code, title, resp.text[:200])
+                return None, None
+            data = resp.json()
+    except Exception as exc:
+        logger.warning("Gemini (%s) request failed for '%s': %s", model, title, exc)
+        return None, None
+
+    candidates = data.get("candidates") or []
+    if not candidates:
+        return None, None
+    cand0 = candidates[0] or {}
+    if cand0.get("finishReason") == "MAX_TOKENS":
+        logger.warning("Gemini (%s) truncated MAX_TOKENS for '%s'", model, title)
+        return None, None
+    parts = (cand0.get("content") or {}).get("parts") or []
+    chunks = [p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought") and p.get("text")]
+    desc = _strip_think("".join(chunks))
+    return (desc, model) if len(desc) > 20 else (None, None)
+
+
 async def generate_cinematic_description(
     title: str,
     overview: str,
@@ -113,104 +342,77 @@ async def generate_cinematic_description(
     groq_client,  # AsyncOpenAI pointing to Groq — receive as parameter, never instantiate here
     force_model: str = None,
     model_chain_override: list[str] | None = None,
+    *,
+    original_language: str | None = None,
+    countries: list[str] | None = None,
+    runtime: int | None = None,
+    mpaa_rating: str | None = None,
+    tagline: str | None = None,
+    overview_alt: str | None = None,
+    prefer_gemini: bool = False,
 ) -> tuple[str, str | None]:
     """
-    Use Groq to generate a rich cinematic description for embedding.
-    Falls back to the legacy concatenation if Groq fails.
-
-    Returns: (description, model_id) — model_id is None when fallback is used.
-
-    Rate limit strategy:
-    - Per-minute 429 (RPM/TPM): wait the indicated time, retry SAME model
-    - Per-day 429 (RPD/TPD): fall back to NEXT model in chain
+    Use Gemini (Prompt v3.2, when prefer_gemini=True) or Groq to generate a rich
+    cinematic description for embedding. Falls back cleanly across providers and
+    finally to legacy concatenation.
     """
     fallback = _build_legacy_text(title, overview, genres, keywords)
+
+    # No real source text → refuse before any LLM API call (prevents hallucination).
+    if len((overview or "").strip()) < MIN_OVERVIEW_CHARS:
+        return fallback, None
+
+    gemini_model = force_model if (force_model and force_model.startswith("gemini-")) else GEMINI_ENRICH_MODEL
+    wants_gemini = bool(os.getenv("GEMINI_API_KEY", "").strip()) and (
+        (force_model and force_model.startswith("gemini-"))
+        or (
+            prefer_gemini
+            and force_model is None
+            and (model_chain_override is None or any(m.startswith("gemini-") for m in model_chain_override))
+        )
+    )
+    if wants_gemini:
+        g_desc, g_model = await generate_cinematic_description_gemini(
+            title=title,
+            overview=overview,
+            genres=genres,
+            keywords=keywords,
+            directors=directors,
+            cast=cast,
+            year=year,
+            model=gemini_model,
+            original_language=original_language,
+            countries=countries,
+            runtime=runtime,
+            mpaa_rating=mpaa_rating,
+            tagline=tagline,
+            overview_alt=overview_alt,
+        )
+        if g_desc and g_model:
+            return g_desc, g_model
+        if force_model and force_model.startswith("gemini-"):
+            if groq_client is None:
+                return fallback, None
+        elif groq_client is None:
+            return fallback, None
 
     if groq_client is None:
         return fallback, None
 
-    # No real source text → the model hallucinates a plausible description from
-    # the title/genre alone. Observed live: an overview-less TMDB stub ("Wolf
-    # Totem", tmdb 417613) got a fabricated "nature-infused animation"
-    # description that scored 0.81 to Nausicaä. Refuse: return the legacy
-    # fallback with model_id=None so the caller never stamps
-    # has_enriched_embedding — the film stays out of gated recommendations.
-    # ponytail: <20 chars = effectively empty; raise the floor if real
-    # terse-overview films start getting skipped.
-    if len((overview or "").strip()) < MIN_OVERVIEW_CHARS:
-        return fallback, None
-
-    genres_str = ", ".join(genres) if genres else "Unknown"
-    keywords_str = ", ".join(keywords[:10]) if keywords else "None"
-    directors_str = ", ".join(directors) if directors else "Unknown"
-    cast_str = ", ".join(cast[:3]) if cast else "Unknown"
-    decade = f"{(year // 10) * 10}s" if year else "unspecified era"
-
-    # Prompt recipe "v2" (2026-06). This text is the embedding recipe — every
-    # caller (new ingest, RSS, re-enrich, maintenance) MUST use this exact
-    # prompt so the catalogue stays in one vector space. Design rules, learned
-    # the hard way from the title-token-leakage incident:
-    #   - NO proper nouns of ANY kind in the output. Not the film's title /
-    #     director / actor / character, and crucially not OTHER films, directors,
-    #     studios, or franchises (the old prompt literally said "fans of Kubrick,
-    #     A24 films" — those identity tokens create false similarity between
-    #     unrelated films, exactly like the title leak did).
-    #   - Comparables expressed ONLY as movements / subgenres / descriptive
-    #     categories ("magic realism", "Korean revenge thriller").
-    #   - No awards / "critically acclaimed" language: quality lives in VBS, not
-    #     in the thematic embedding, and "award-winning" glues unrelated films.
-    #   - Plain decade, not editorialised era tags ("Reagan-era", "post-9/11"),
-    #     which inject shared political tokens across unrelated genres.
-    system_content = (
-        "You are a cinematic analyst writing concise, evocative descriptions for "
-        "film-recommendation embeddings. Output plain prose only — no markdown, "
-        "lists, or headers. Avoid clichés ('masterpiece', 'unforgettable', "
-        "'must-see', 'tour de force'). Always respond in English regardless of "
-        "the film's original language.\n\n"
-        "STRICT NAME-BAN (critical for embedding quality): write NO proper noun "
-        "that identifies a specific entity — not this film's title, not any "
-        "director, actor, or character name, and NOT the names of OTHER films, "
-        "directors, studios, or franchises (never write things like 'A24', "
-        "'Kubrick', 'Studio Ghibli', 'Tarantino-esque', 'like The Matrix'). "
-        "Describe authorial style and comparable cinema ONLY as movements, "
-        "subgenres, or descriptive categories (e.g. 'magic realism', 'Korean "
-        "revenge thriller', 'slow-burn folk horror'). Do not copy character or "
-        "place names out of the plot synopsis. Identity tokens leak between "
-        "unrelated films and corrupt similarity search.\n\n"
-        "FACTUAL GROUNDING: Stick strictly to factual tone and visual style supported "
-        "by the synopsis, decade, genres, and reliable film knowledge — never invent "
-        "visual attributes (such as bright saturated colors for a black-and-white film) "
-        "or inflate weak films with promotional hype."
-    )
-    prompt = (
-        f"Film (title for your reference only — DO NOT write it): {title}\n"
-        f"Decade: {decade}\n"
-        f"Genres: {genres_str}\n"
-        f"Themes/Keywords: {keywords_str}\n"
-        f"Director(s) (context only — DO NOT name): {directors_str}\n"
-        f"Lead cast (context only — DO NOT name): {cast_str}\n"
-        f"Plot synopsis (for understanding — do NOT copy names from it): "
-        f"{overview or 'No plot available.'}\n\n"
-        "Style examples (these illustrate tone; note they contain NO names):\n\n"
-        "Example A — a 1940s dark-fantasy war fable:\n"
-        "A dreamlike anti-fascist fable that weaves brutal wartime violence with "
-        "baroque dark fantasy through painterly amber-and-blue cinematography. "
-        "Pacing alternates between tense military encounters and contemplative "
-        "supernatural reverie. For viewers drawn to magic realism, gothic "
-        "fairy-tale horror, and historical allegory. Mood: haunting, melancholic, "
-        "mythic, brutal, transcendent.\n\n"
-        "Example B — a 1990s mob epic:\n"
-        "A propulsive epic tracking three decades of organized-crime life through "
-        "an amoral first-person voiceover. Frenetic editing, needle-drop "
-        "soundtrack, and restless camerawork give it a documentary-meets-rock-"
-        "opera energy. Pacing escalates from nostalgic to paranoid as excess and "
-        "betrayal unravel a brotherhood. For viewers drawn to non-romanticised "
-        "ensemble crime cinema and kinetic realism. Mood: kinetic, decadent, "
-        "paranoid, cynical, propulsive.\n\n"
-        "Now write the description for the film above. Maximum 80 words. Cover "
-        "tone, themes, visual/aural style, pacing, and the kind of viewer it "
-        "appeals to (as categories, never named fans), in flowing prose. End "
-        "with 3-5 single-word mood keywords. Absolutely no proper nouns."
+    system_content, prompt = build_cinematic_messages(
+        title=title,
+        overview=overview,
+        genres=genres,
+        keywords=keywords,
+        directors=directors,
+        cast=cast,
+        year=year,
+        original_language=original_language,
+        countries=countries,
+        runtime=runtime,
+        mpaa_rating=mpaa_rating,
+        tagline=tagline,
+        overview_alt=overview_alt,
     )
 
     if force_model:
@@ -327,27 +529,45 @@ async def generate_cinematic_descriptions_batch(
             groq_client=groq_client,
             force_model=force_model,
             model_chain_override=model_chain_override,
+            original_language=m.get("original_language"),
+            countries=m.get("countries") or m.get("omdb_countries"),
+            runtime=m.get("runtime"),
+            mpaa_rating=m.get("mpaa_rating"),
+            tagline=m.get("tagline"),
+            overview_alt=m.get("overview_es"),
         )
         return results
 
     system_content = (
-        "You are a cinematic analyst writing concise English descriptions for "
+        "You are a cinematic analyst writing concise plain-ASCII English descriptions for "
         "film-recommendation embeddings. Return ONLY a valid JSON object mapping "
-        'each film\'s numeric id string (e.g. "123") to a plain-prose description '
-        "(<=80 words, no markdown, no clichés, ending with 'Mood: w1, w2, w3, w4, w5.').\n\n"
-        "STRICT NAME-BAN: write NO proper noun of any kind — no title, director, actor, "
-        "character, place, studio, franchise, or other film. Describe style ONLY via "
-        "movements, subgenres, or categories (e.g. 'magic realism', 'slow-burn folk horror')."
+        'each film\'s numeric id string (e.g. "123") to plain prose '
+        "(65-85 words, no markdown, no cliches like 'masterpiece'/'masterclass'/'whimsical', "
+        "no numeric runtimes/years/MPAA ratings, ending with 3-5 lowercase single-word mood "
+        "keywords and NO 'Mood:' label).\n\n"
+        "STRICT NAME-BAN: write NO proper noun of any kind - no title, director, actor, "
+        "character, place, studio, franchise, or other film, NO eponymous adjectives "
+        "('Kafkaesque', 'Hitchcockian', 'Lynchian'), and NO macro-region labels "
+        "('European', 'Asian', 'American', 'British', 'Latin American'). Describe style ONLY "
+        "via movements, techniques, and subgenres."
     )
 
     blocks = []
     for m in eligible:
         yr = m.get("year") or 0
         decade = f"{(yr // 10) * 10}s" if yr else "unspecified era"
+        extras = []
+        if m.get("runtime"):
+            extras.append(f"Runtime: {m['runtime']} min")
+        if m.get("mpaa_rating"):
+            extras.append(f"Rating: {m['mpaa_rating']}")
+        if m.get("original_language"):
+            extras.append(f"Language: {m['original_language']}")
         blocks.append(
             f"ID: {m['tmdb_id']}\n"
             f"Title (DO NOT write): {m.get('title') or ''}\n"
-            f"Decade: {decade} | Genres: {', '.join(m.get('genres') or []) or 'Unknown'}\n"
+            f"Decade: {decade}" + (f" | {' | '.join(extras)}" if extras else "") + "\n"
+            f"Genres: {', '.join(m.get('genres') or []) or 'Unknown'}\n"
             f"Keywords: {', '.join((m.get('keywords') or [])[:10]) or 'None'}\n"
             f"Director (DO NOT write): {', '.join(m.get('directors') or []) or 'Unknown'} | "
             f"Cast (DO NOT write): {', '.join((m.get('cast') or [])[:3]) or 'Unknown'}\n"
@@ -355,11 +575,11 @@ async def generate_cinematic_descriptions_batch(
         )
 
     prompt = (
-        "Style reference (no proper nouns):\n"
-        "A dreamlike anti-fascist fable that weaves brutal wartime violence with baroque "
+        "Style reference (plain ASCII, no proper nouns or 'Mood:' prefix):\n"
+        "A dreamlike anti-fascist fable weaving brutal wartime violence with baroque "
         "dark fantasy through painterly amber-and-blue cinematography. Pacing alternates "
         "between tense encounters and contemplative reverie. For viewers drawn to magic "
-        "realism and historical allegory. Mood: haunting, melancholic, mythic, brutal, transcendent.\n\n"
+        "realism and historical allegory. haunting, melancholic, mythic, brutal, transcendent.\n\n"
         f"Write descriptions for these {len(eligible)} films and return ONLY JSON "
         '{"<id>": "<description>"}:\n\n' + "\n---\n".join(blocks)
     )
@@ -439,5 +659,11 @@ async def generate_cinematic_descriptions_batch(
             groq_client=groq_client,
             force_model=force_model,
             model_chain_override=model_chain_override,
+            original_language=m.get("original_language"),
+            countries=m.get("countries") or m.get("omdb_countries"),
+            runtime=m.get("runtime"),
+            mpaa_rating=m.get("mpaa_rating"),
+            tagline=m.get("tagline"),
+            overview_alt=m.get("overview_es"),
         )
     return results

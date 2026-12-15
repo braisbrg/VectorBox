@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 import re
 from typing import Optional, Tuple, Dict, Any, List
 from datetime import date, datetime
@@ -239,7 +240,7 @@ class MovieFactory:
             keywords = movie.keywords or []
             text_override = None
             
-            if self.groq_client:
+            if self.groq_client or os.getenv("GEMINI_API_KEY"):
                 try:
                     text_override, model_used = await generate_cinematic_description(
                         title=movie.title or "",
@@ -250,6 +251,13 @@ class MovieFactory:
                         cast=movie.cast or [],
                         year=movie.year or 0,
                         groq_client=self.groq_client,
+                        original_language=movie.original_language,
+                        countries=movie.omdb_countries,
+                        runtime=movie.runtime,
+                        mpaa_rating=movie.mpaa_rating,
+                        tagline=movie.tagline,
+                        overview_alt=movie.overview_es,
+                        prefer_gemini=True,
                     )
                     # Only mark as enriched if an LLM model actually produced it
                     if model_used is not None:

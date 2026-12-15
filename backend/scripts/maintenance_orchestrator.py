@@ -360,20 +360,27 @@ async def phase_embedding_repair(limit: int, dry_run: bool) -> dict:
             return stats
 
         groq = _build_groq_client()
-        if groq is None:
+        has_gemini = bool(os.getenv("GEMINI_API_KEY", "").strip())
+        if groq is None and not has_gemini:
             logger.warning("[Phase 3] No GROQ/GEMINI key — skipping repair phase")
             return stats
+        if len(movies) > 200 and has_gemini:
+            logger.info(
+                "[Phase 3] Large backlog (%d > 200) — consider running `python scripts/gemini_batch_enrich.py submit --mode weak` for 50%% Batch discount",
+                len(movies),
+            )
 
         qdrant = QdrantService()
         embedding_service = EmbeddingService()
         prog = _Progress("[Phase 3]", len(movies))
+        chain_override = None if has_gemini else REENRICH_CHAIN
         try:
             for i, movie in enumerate(movies, 1):
                 prog.step(i)
                 try:
                     ok = await _re_enrich_movie(
                         movie, groq, qdrant, embedding_service,
-                        model_chain_override=REENRICH_CHAIN,
+                        model_chain_override=chain_override,
                     )
                 except DailyLimitExhausted as e:
                     logger.warning(f"[Phase 3] Groq daily limit hit ({e}). Stopping early.")
@@ -411,10 +418,12 @@ async def phase_embedding_repair(limit: int, dry_run: bool) -> dict:
                     await db.commit()
             await db.commit()
         finally:
-            try:
-                await groq.close()
-            except Exception:
-                pass
+            await qdrant.aclose()
+            if groq is not None:
+                try:
+                    await groq.close()
+                except Exception:
+                    pass
 
     logger.info(f"[Phase 3] Done: repaired={stats['repaired']}, failed={stats['failed']}, stopped_early={stats['stopped_early']}")
     return stats
@@ -426,7 +435,7 @@ async def phase_embedding_repair(limit: int, dry_run: bool) -> dict:
 
 async def phase_backfill_descriptions(limit: int, dry_run: bool) -> dict:
     """Fill cinematic_description for movies that have an enriched embedding but no description."""
-    from services.cinematic_enricher import generate_cinematic_description, DailyLimitExhausted
+    from services.cinematic_enricher import DailyLimitExhausted, MIN_OVERVIEW_CHARS, generate_cinematic_description
 
     stats = {"queued": 0, "filled": 0, "failed": 0, "stopped_early": False}
 
@@ -435,6 +444,7 @@ async def phase_backfill_descriptions(limit: int, dry_run: bool) -> dict:
             select(Movie)
             .where(Movie.has_enriched_embedding.is_(True))
             .where(or_(Movie.cinematic_description.is_(None), Movie.cinematic_description == ""))
+            .where(func.length(func.trim(func.coalesce(Movie.overview, ""))) >= MIN_OVERVIEW_CHARS)
             .order_by(Movie.popularity.desc().nullslast())
             .limit(limit)
         )
@@ -446,7 +456,8 @@ async def phase_backfill_descriptions(limit: int, dry_run: bool) -> dict:
             return stats
 
         groq = _build_groq_client()
-        if groq is None:
+        has_gemini = bool(os.getenv("GEMINI_API_KEY", "").strip())
+        if groq is None and not has_gemini:
             logger.warning("[Phase 4] No GROQ/GEMINI key — skipping backfill phase")
             return stats
 
@@ -467,6 +478,13 @@ async def phase_backfill_descriptions(limit: int, dry_run: bool) -> dict:
                         cast=movie.cast or [],
                         year=movie.year or 0,
                         groq_client=groq,
+                        original_language=movie.original_language,
+                        countries=movie.omdb_countries,
+                        runtime=movie.runtime,
+                        mpaa_rating=movie.mpaa_rating,
+                        tagline=movie.tagline,
+                        overview_alt=movie.overview_es,
+                        prefer_gemini=True,
                     )
                 except DailyLimitExhausted as e:
                     logger.warning(f"[Phase 4] Groq daily limit hit. Stopping early.")
@@ -504,10 +522,12 @@ async def phase_backfill_descriptions(limit: int, dry_run: bool) -> dict:
                     await db.commit()
             await db.commit()
         finally:
-            try:
-                await groq.close()
-            except Exception:
-                pass
+            await qdrant.aclose()
+            if groq is not None:
+                try:
+                    await groq.close()
+                except Exception:
+                    pass
 
     logger.info(f"[Phase 4] Done: filled={stats['filled']}, failed={stats['failed']}, stopped_early={stats['stopped_early']}")
     return stats
@@ -605,6 +625,8 @@ async def phase_recalc_vbs(dry_run: bool) -> dict:
                 if previous is not None:
                     m.vectorbox_score = None
                     stats["cleared"] += 1
+                    if m.tmdb_id is not None:
+                        pg_scores[m.tmdb_id] = None
                 else:
                     stats["unchanged"] += 1
                 continue
@@ -803,7 +825,7 @@ async def phase_popular_refresh(dry_run: bool) -> dict:
             stats["cached"] = True
             logger.info(f"[Phase 8] cached {len(items)} items at {POPULAR_IDS_KEY} (with_rating={stats['with_rating']}, TTL 7d)")
         finally:
-            await close_shared_redis(r)
+            await close_shared_redis()
     finally:
         await scraper.close()
     return stats
@@ -833,7 +855,7 @@ async def phase_neighbor_table(dry_run: bool) -> dict:
         if meta:
             stats.update(_json.loads(meta))
     finally:
-        await close_shared_redis(r)
+        await close_shared_redis()
     logger.info(f"[Phase 9] neighbour table rebuilt: {stats}")
     return stats
 
@@ -856,7 +878,7 @@ async def phase_seed_new(limit: int, dry_run: bool) -> dict:
     call; those are catalogue EXPANSION, a decision to take deliberately, never
     something to leave running on a cron.
     """
-    from seed_db import DatabaseSeeder
+    from scripts.seed_db import DatabaseSeeder
 
     stats = {"before": 0, "after": 0, "ingested": 0}
 
@@ -1062,7 +1084,7 @@ async def run(
         logger.info(f"  {name}: {stats}")
 
 
-DEFAULT_PHASES = "10,1,14,2,3,4,12,5,6,7,13,8,9,11"
+DEFAULT_PHASES = "10,1,14,6,2,3,4,7,12,13,5,8,9,11"
 
 
 def main():

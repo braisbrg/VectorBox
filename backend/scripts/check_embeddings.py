@@ -100,7 +100,7 @@ async def _re_enrich_movie(
     orchestrator passes the standardised qwen3-32b + gpt-oss-120b pair so a
     full 8-phase run matches the bulk re-enrich recipe). None = default chain.
     """
-    from services.cinematic_enricher import generate_cinematic_description
+    from services.cinematic_enricher import DailyLimitExhausted, generate_cinematic_description
 
     try:
         description, model_used = await generate_cinematic_description(
@@ -113,7 +113,16 @@ async def _re_enrich_movie(
             year=movie.year or 0,
             groq_client=llm_client,
             model_chain_override=model_chain_override,
+            original_language=movie.original_language,
+            countries=movie.omdb_countries,
+            runtime=movie.runtime,
+            mpaa_rating=movie.mpaa_rating,
+            tagline=movie.tagline,
+            overview_alt=movie.overview_es,
+            prefer_gemini=True,
         )
+    except DailyLimitExhausted:
+        raise
     except Exception as e:
         logger.warning(f"Re-enrich LLM failed for {movie.title}: {e}")
         return False
@@ -201,6 +210,8 @@ async def main():
             llm_client = AsyncOpenAI(
                 api_key=gemini_key,
                 base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+                max_retries=0,
+                timeout=30.0,
             )
         else:
             print("--fix requires GROQ_API_KEY or GEMINI_API_KEY; aborting.")

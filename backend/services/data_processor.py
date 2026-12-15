@@ -151,13 +151,33 @@ class DataProcessor:
 
     @staticmethod
     def _get_key(row) -> str:
-        title = str(row.get('Name', '')).strip()
+        title = str(row.get('Name', '') or '').strip()
+        if not title or title == 'nan':
+            return ""
         raw_year = row.get('Year', '')
         try:
             year = str(int(float(raw_year))) if pd.notna(raw_year) and str(raw_year) not in ('', 'nan') else ''
         except (ValueError, TypeError):
             year = ''
         return f"{title}_{year}"
+
+    @staticmethod
+    def _raw_uri(raw_uri) -> Optional[str]:
+        if not raw_uri or (isinstance(raw_uri, float) and pd.isna(raw_uri)):
+            return None
+        s = str(raw_uri).strip()
+        return s if s and s.lower() != 'nan' else None
+
+    @staticmethod
+    def _merge_uri_fields(target: Dict, row) -> None:
+        if not target.get("letterboxd_uri"):
+            norm = DataProcessor._normalize_uri(row.get('Letterboxd URI'))
+            if norm:
+                target["letterboxd_uri"] = norm
+        if not target.get("raw_letterboxd_uri"):
+            raw = DataProcessor._raw_uri(row.get('Letterboxd URI'))
+            if raw:
+                target["raw_letterboxd_uri"] = raw
 
     @staticmethod
     def _parse_date(date_str: Optional[str]):
@@ -182,6 +202,7 @@ class DataProcessor:
             "title": DataProcessor._title(row),
             "year": DataProcessor._year(row),
             "letterboxd_uri": DataProcessor._normalize_uri(row.get('Letterboxd URI')),
+            "raw_letterboxd_uri": DataProcessor._raw_uri(row.get('Letterboxd URI')),
             "rating": None,
             "watched_date": None,
             "review": None,
@@ -217,6 +238,7 @@ class DataProcessor:
             else:
                 movies_map[key]["is_watchlist"] = True
                 movies_map[key]["watchlist_rank"] = ranks.get(idx)
+                DataProcessor._merge_uri_fields(movies_map[key], row)
 
     @staticmethod
     def _watchlist_ranks(df: pd.DataFrame) -> Dict:
@@ -237,6 +259,7 @@ class DataProcessor:
 
             if key in movies_map:
                 movies_map[key]["is_liked"] = True
+                DataProcessor._merge_uri_fields(movies_map[key], row)
             else:
                 movies_map[key] = DataProcessor._base_entry(row, is_liked=True)
 
@@ -248,6 +271,7 @@ class DataProcessor:
 
             if key in movies_map:
                 movies_map[key]["is_watched"] = True
+                DataProcessor._merge_uri_fields(movies_map[key], row)
             else:
                 # watched.csv 'Date' is log date (not watch date), so leave watched_date NULL.
                 movies_map[key] = DataProcessor._base_entry(row)
@@ -274,6 +298,7 @@ class DataProcessor:
                 diary_rating = DataProcessor._rating(row)
                 if diary_rating is not None and movies_map[key].get("rating") is None:
                     movies_map[key]["rating"] = diary_rating
+                DataProcessor._merge_uri_fields(movies_map[key], row)
             else:
                 movies_map[key] = DataProcessor._base_entry(
                     row, rating=DataProcessor._rating(row), watched_date=watched_date, diary_seen=True
@@ -290,6 +315,7 @@ class DataProcessor:
 
             if key in movies_map:
                 movies_map[key]["review"] = DataProcessor._review(review_text)
+                DataProcessor._merge_uri_fields(movies_map[key], row)
             else:
                 movies_map[key] = DataProcessor._base_entry(
                     row,
