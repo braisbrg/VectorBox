@@ -93,7 +93,6 @@ services:
       - DEFAULT_COUNTRY=ES
       - GROQ_API_KEY=${GROQ_API_KEY:-}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
-      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - OMDB_API_KEY=${OMDB_API_KEY}
       # Streaming Availability (MovieOfTheNight), vía DIRECTA: base
       # https://api.movieofthenight.com/v4 y cabecera X-Api-Key. NO es la de

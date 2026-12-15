@@ -170,3 +170,37 @@ def test_sprint2_filters_compose_with_sprint1():
     assert intent.min_oscar_wins == 1
     # Sprint 1 defaults preserved
     assert intent.safe_mode is True
+
+
+def test_include_genres_normalizes_lowercase_aliases_and_drops_subgenres():
+    intent = MovieSearchIntent(
+        semantic_query="stylish heists, slick robberies",
+        reasoning="heist query",
+        include_genres=["crime", "heist", "thriller"],
+    )
+    assert intent.include_genres == ["Crime", "Thriller"]
+
+
+def test_include_genres_handles_special_casing_and_unknown_only():
+    mixed = MovieSearchIntent(
+        semantic_query="sci fi anthology",
+        reasoning="mixed genres",
+        include_genres=["sci-fi", "tv movie", "Crime", "crime"],
+    )
+    assert mixed.include_genres == ["Science Fiction", "TV Movie", "Crime"]
+
+    subgenres_only = MovieSearchIntent(
+        semantic_query="italian giallo",
+        reasoning="subgenre only",
+        include_genres=["heist", "giallo", "cyberpunk"],
+    )
+    assert subgenres_only.include_genres is None
+
+
+def test_include_genres_self_heals_from_cached_json():
+    cached_json = (
+        '{"semantic_query": "stylish heists", "year_min": 1970, "year_max": 1979, '
+        '"include_genres": ["crime", "heist", "thriller"], "reasoning": "cached"}'
+    )
+    rehydrated = MovieSearchIntent.model_validate_json(cached_json)
+    assert rehydrated.include_genres == ["Crime", "Thriller"]

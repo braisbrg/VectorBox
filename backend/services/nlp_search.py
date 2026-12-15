@@ -405,7 +405,7 @@ class MovieSearchIntent(BaseModel):
     )
     year_min: Optional[int] = Field(None, description="Start year ('80s'->1980, 'modern'->2010, 'recent'->2020).")
     year_max: Optional[int] = Field(None, description="End year ('classic'->1985, '90s'->1999).")
-    include_genres: Optional[List[str]] = Field(None, description="Official TMDB genre names.")
+    include_genres: Optional[List[str]] = Field(None, description="Official Title-Case TMDB genres only (e.g. Action, Crime, Drama, Science Fiction, Thriller, TV Movie). Omit subgenres.")
     min_runtime_minutes: Optional[int] = Field(None, description="Min runtime (minutes).")
     max_runtime_minutes: Optional[int] = Field(None, description="Max runtime (minutes).")
     min_rating: Optional[float] = Field(None, description="Min TMDB rating (0-10) ONLY for explicit numbers.")
@@ -417,6 +417,11 @@ class MovieSearchIntent(BaseModel):
     @classmethod
     def _coerce_lang_iso(cls, v):
         return normalize_language(v)
+
+    @field_validator("include_genres")
+    @classmethod
+    def _coerce_tmdb_genres(cls, v):
+        return normalize_genres(v)
 
     reference_movie: Optional[str] = Field(None, description="Reference film title for 'like X' queries.")
     quality_gate_bypass: bool = Field(False, description="True only for campy/trash/B-movie requests.")
@@ -492,6 +497,57 @@ _SIMPLE_GENRES = {
     "familia": "Family",
     "family": "Family",
 }
+
+_TMDB_GENRES = (
+    "Action", "Adventure", "Animation", "Comedy", "Crime", "Documentary",
+    "Drama", "Family", "Fantasy", "History", "Horror", "Music", "Mystery",
+    "Romance", "Science Fiction", "TV Movie", "Thriller", "War", "Western",
+)
+
+_EXTRA_GENRE_ALIASES = {
+    "sci-fi": "Science Fiction",
+    "sf": "Science Fiction",
+    "tv movie": "TV Movie",
+    "tv-movie": "TV Movie",
+    "tv": "TV Movie",
+    "telefilm": "TV Movie",
+    "musicals": "Music",
+    "anime": "Animation",
+    "animated": "Animation",
+    "rom-com": "Romance",
+    "romcom": "Romance",
+    "romantic": "Romance",
+    "historical": "History",
+    "doc": "Documentary",
+    "docs": "Documentary",
+    "crimes": "Crime",
+    "horrors": "Horror",
+    "adventures": "Adventure",
+}
+
+_GENRE_CANONICAL_MAP = {
+    **{g.lower(): g for g in _TMDB_GENRES},
+    **_SIMPLE_GENRE_PHRASES,
+    **_SIMPLE_GENRES,
+    **_EXTRA_GENRE_ALIASES,
+}
+
+
+def normalize_genres(values: Optional[List[str]]) -> Optional[List[str]]:
+    """Coerce genre strings to official Title-Case TMDB names; drop non-TMDB subgenres."""
+    if values is None:
+        return None
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw in values:
+        if not isinstance(raw, str):
+            continue
+        key = " ".join(raw.strip().lower().translate(_ACCENTS).split())
+        canonical = _GENRE_CANONICAL_MAP.get(key)
+        if canonical and canonical not in seen:
+            seen.add(canonical)
+            normalized.append(canonical)
+    return normalized or None
 
 _SIMPLE_COUNTRIES = {
     "japones": "Japan", "japonesa": "Japan", "japoneses": "Japan", "japonesas": "Japan", "japanese": "Japan", "japon": "Japan", "japan": "Japan",
