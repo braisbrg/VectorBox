@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import datetime
 import subprocess
@@ -7,6 +8,7 @@ import glob
 import zipfile
 import logging
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 # Configure Logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -16,30 +18,41 @@ logger = logging.getLogger(__name__)
 BACKUP_DIR = Path("/app/backups")
 TIMESTAMP = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
 TEMP_DIR = BACKUP_DIR / "temp"
+_PG_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_$-]{0,62}$")
+_HOST_RE = re.compile(r"^[A-Za-z0-9._:-]{1,253}$")
+
+
+def _parse_pg_config():
+    """Extract (host, port, user, db, password) from env with DATABASE_URL fallback."""
+    pg_host = os.getenv("POSTGRES_HOST", "vectorbox-postgres")
+    pg_port = os.getenv("POSTGRES_PORT")
+    pg_user = os.getenv("POSTGRES_USER", "postgres")
+    pg_db = os.getenv("POSTGRES_DB", "vectorbox")
+    pg_password = os.getenv("PGPASSWORD") or os.getenv("POSTGRES_PASSWORD")
+
+    raw_url = os.getenv("DATABASE_URL", "")
+    if raw_url and "://" in raw_url:
+        parsed = urlparse(raw_url)
+        if parsed.username:
+            pg_user = unquote(parsed.username)
+        if parsed.password and not pg_password:
+            pg_password = unquote(parsed.password)
+        if parsed.hostname:
+            pg_host = parsed.hostname
+        if parsed.port:
+            pg_port = str(parsed.port)
+        path_db = (parsed.path or "").lstrip("/").split("?")[0]
+        if path_db:
+            pg_db = path_db
+    return pg_host, pg_port, pg_user, pg_db, pg_password
+
 
 # Service Config
 QDRANT_HOST = os.getenv("QDRANT_HOST", "vectorbox-qdrant")
-QDRANT_URL = f"http://{QDRANT_HOST}:6333"
+QDRANT_URL = os.getenv("QDRANT_URL", f"http://{QDRANT_HOST}:6333").rstrip("/")
 COLLECTION_NAME = "movies"
 
-db_url = os.getenv("DATABASE_URL", "")
-PG_HOST = os.getenv("POSTGRES_HOST", "vectorbox-postgres")
-PG_USER = os.getenv("POSTGRES_USER", "postgres")
-PG_DB = os.getenv("POSTGRES_DB", "vectorbox")
-
-if db_url and "://" in db_url:
-    try:
-        # postgresql+asyncpg://user:pass@host:port/db
-        auth_host_db = db_url.split("://")[1]
-        auth_part = auth_host_db.split("@")[0]
-        host_db_part = auth_host_db.split("@")[1]
-        
-        PG_USER = auth_part.split(":")[0]
-        PG_HOST = host_db_part.split(":")[0]
-        PG_DB = host_db_part.split("/")[1].split("?")[0]
-    except Exception:
-        pass
-# Password should be in env `PGPASSWORD` for pg_dump
+PG_HOST, PG_PORT, PG_USER, PG_DB, _PG_PASSWORD = _parse_pg_config()
 
 REDIS_HOST = os.getenv("REDIS_HOST", "vectorbox-redis")
 REDIS_PORT = int(os.getenv("REDIS_PORT", "6379"))
@@ -62,7 +75,7 @@ def backup_qdrant():
     # 1. Create Snapshot
     try:
         create_url = f"{QDRANT_URL}/collections/{COLLECTION_NAME}/snapshots"
-        resp = requests.post(create_url)
+        resp = requests.post(create_url, timeout=120)
         resp.raise_for_status()
         data = resp.json()
         snapshot_name = data["result"]["name"]
@@ -72,7 +85,7 @@ def backup_qdrant():
         download_url = f"{QDRANT_URL}/collections/{COLLECTION_NAME}/snapshots/{snapshot_name}"
         save_path = TEMP_DIR / f"qdrant_snapshot_{TIMESTAMP}.snapshot"
         
-        with requests.get(download_url, stream=True) as r:
+        with requests.get(download_url, stream=True, timeout=300) as r:
             r.raise_for_status()
             with open(save_path, 'wb') as f:
                 for chunk in r.iter_content(chunk_size=8192):
@@ -88,25 +101,27 @@ def backup_qdrant():
 def backup_postgres():
     """Run pg_dump"""
     logger.info("Step B: Dumping Postgres Database...")
-    
+
+    if not _HOST_RE.fullmatch((PG_HOST or "").strip()):
+        raise ValueError(f"Invalid Postgres host: {PG_HOST!r}")
+    if not _PG_IDENT_RE.fullmatch((PG_USER or "").strip()):
+        raise ValueError(f"Invalid Postgres user: {PG_USER!r}")
+    if not _PG_IDENT_RE.fullmatch((PG_DB or "").strip()):
+        raise ValueError(f"Invalid Postgres database: {PG_DB!r}")
+
     dump_path = TEMP_DIR / f"postgres_dump_{TIMESTAMP}.sql"
     
     # Ensure PGPASSWORD is set
     env = os.environ.copy()
-    if "PGPASSWORD" not in env:
-        if "POSTGRES_PASSWORD" in env:
-            env["PGPASSWORD"] = env["POSTGRES_PASSWORD"]
-        elif "DATABASE_URL" in env:
-            try:
-                env["PGPASSWORD"] = env["DATABASE_URL"].split("://")[1].split("@")[0].split(":")[1]
-            except Exception:
-                pass
+    if "PGPASSWORD" not in env and _PG_PASSWORD:
+        env["PGPASSWORD"] = _PG_PASSWORD
     
     cmd = [
         "pg_dump",
-        "-h", PG_HOST,
-        "-U", PG_USER,
-        "-d", PG_DB,
+        "-h", PG_HOST.strip(),
+        *(["-p", str(int(PG_PORT))] if PG_PORT else []),
+        "-U", PG_USER.strip(),
+        "-d", PG_DB.strip(),
         "-f", str(dump_path)
     ]
     
