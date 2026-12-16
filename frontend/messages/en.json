@@ -22,6 +22,7 @@
         "leaving_soon": "Leaving Your Services",
         "auteur": "From Your Favorite Directors",
         "cult_actor": "Cast Picks",
+        "remember": "From Your Vault",
         "wildcard": "Outside Your Comfort Zone",
         "random_picks": "Random Picks",
         "group_vibe": "Group Sync",
@@ -702,6 +703,7 @@
         "auteur": "More from a director you rate highly.",
         "cult_actor": "More featuring an actor who keeps appearing in your favourites.",
         "upcoming": "Unreleased films matched to your taste, with their release date.",
+        "remember": "Rediscover films like the favorites you loved over a year ago, without recency decay.",
         "group_vibe": "Films that fit everyone in a group."
     },
     "stats": {

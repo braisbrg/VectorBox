@@ -28,6 +28,7 @@ async def untouched_rows(db, user_id: int, kept_movie_ids, watchlist_only: bool 
         .where(UserRating.user_id == user_id)
         .where(UserRating.movie_id.notin_(kept_movie_ids))
         .where(func.coalesce(UserRating.watch_count, 1) != 0)
+        .where(func.coalesce(UserRating.source, "letterboxd") != "app")
     )
     if watchlist_only:
         stmt = stmt.where(UserRating.is_watchlist.is_(True))

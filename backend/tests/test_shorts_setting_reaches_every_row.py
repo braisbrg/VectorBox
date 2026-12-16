@@ -23,7 +23,7 @@ from models.schemas import FeedItem, FeedSection
 # are not here: they list unreleased films, expiring catalogue and the user's own watchlist.
 ROWS_THAT_FILTER_SHORTS = {
     "popular_letterboxd", "picked_for_you", "because_you_watched", "hidden_gems",
-    "niche_picks", "wildcard", "random_picks", "auteur", "cult_actor",
+    "niche_picks", "wildcard", "random_picks", "auteur", "cult_actor", "remember",
 }
 
 
@@ -81,6 +81,7 @@ async def test_every_row_that_filters_shorts_receives_the_users_setting(monkeypa
         ("get_because_you_watched_section", "because_you_watched"),
         ("get_hidden_gems_section", "hidden_gems"),
         ("get_niche_picks_section", "niche_picks"),
+        ("get_remember_section", "remember"),
         ("get_wildcard_section", "wildcard"),
         ("get_random_recommendations_section", "random_picks"),
         ("get_available_now_section", "available_now"),

@@ -33,6 +33,7 @@ class User(Base):
     # alto (Paperman 93.4, Piper 94.9). Las superficies que el usuario elige
     # (watchlist, historial, búsqueda por título) los sirven igualmente.
     include_shorts = Column(Boolean, nullable=False, server_default="false")
+    min_vbs = Column(Integer, nullable=True)  # NULL = adaptive floor min(62, max(45, median(loved_vbs)))
 
     # Onboarding (carousel cold-start flow)
     tag_preferences = Column(JSONB, nullable=True)  # {"avoided": [...]}
@@ -174,6 +175,7 @@ class UserRating(Base):
     watchlist_rank = Column(Integer)
     watched_date = Column(DateTime)
     watch_count = Column(Integer, default=1, server_default="1")
+    source = Column(String(20), nullable=False, default="letterboxd", server_default="letterboxd")  # 'letterboxd' | 'app'
     review = Column(Text)  # Optional review text
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     

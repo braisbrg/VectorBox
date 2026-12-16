@@ -612,7 +612,7 @@ async def mark_watched(
     """Mark a movie as watched from the web (watch_count=0 sentinel preserves existing watch_count on conflict)."""
     movie = await get_movie_by_tmdb_or_404(db, tmdb_id)
     stmt = pg_insert(UserRating).values(
-        user_id=current_user.user_id, movie_id=movie.id, is_watched=True, watch_count=0
+        user_id=current_user.user_id, movie_id=movie.id, is_watched=True, watch_count=0, source="app"
     ).on_conflict_do_update(
         index_elements=[UserRating.user_id, UserRating.movie_id],
         set_={"is_watched": True},

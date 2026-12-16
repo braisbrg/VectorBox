@@ -489,6 +489,7 @@ async def rate_movie(
             is_watched=True,
             is_liked=is_favorite,
             watch_count=0,
+            source="app",
         )
         .on_conflict_do_update(
             index_elements=[UserRating.user_id, UserRating.movie_id],

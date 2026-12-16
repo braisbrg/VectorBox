@@ -482,6 +482,7 @@ async def _serialize_user(db: AsyncSession, user: User) -> dict:
         "has_data": (rating_count or 0) > 0,
         "letterboxd_username": user.letterboxd_username,
         "include_shorts": user.include_shorts,
+        "min_vbs": user.min_vbs,
     }
 
 
@@ -522,8 +523,14 @@ async def update_preferences(
 ):
     """Update user discovery settings and invalidate cached feed sections on change."""
     user = await get_user_or_404(db, current_user.user_id)
+    changed = False
     if body.include_shorts is not None and body.include_shorts != user.include_shorts:
         user.include_shorts = body.include_shorts
+        changed = True
+    if "min_vbs" in body.model_fields_set and body.min_vbs != user.min_vbs:
+        user.min_vbs = body.min_vbs
+        changed = True
+    if changed:
         await db.commit()
         from services.cache_service import invalidate_user_cache
         await invalidate_user_cache(user.id)

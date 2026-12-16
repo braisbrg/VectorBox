@@ -69,6 +69,7 @@ def rss_rating_upsert(user_id: int, movie_id: int, item: Dict, rewatch_flag: boo
         watched_date=item.get('watched_date'),
         review=item.get('review'),
         watch_count=1,  # initial value for new rows
+        source="letterboxd",
     ).on_conflict_do_update(
         index_elements=["user_id", "movie_id"],
         set_={
@@ -86,6 +87,7 @@ def rss_rating_upsert(user_id: int, movie_id: int, item: Dict, rewatch_flag: boo
                 if rewatch_flag
                 else func.coalesce(UserRating.watch_count, 1)
             ),
+            "source": "letterboxd",
         },
     )
 

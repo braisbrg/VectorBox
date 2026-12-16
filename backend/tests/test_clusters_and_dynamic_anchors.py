@@ -43,16 +43,19 @@ def _movie(tmdb_id, genres=None, collection_id=None):
 
 def test_compute_kmeans_weights_aligned_even_after_skipped_rows():
     # Entry 0: 5.0★ watch_count=1 -> tier 1.0
-    # Entry 1: 3.0★ watch_count=3 -> tier 0.35 * 1.5 = 0.525
+    # Entry 1: 3.0★ watch_count=3 -> tier 0.35 (unworthy rewatch is NOT boosted)
+    # Entry 2: 4.5★ watch_count=3 -> tier 0.80 * 1.5 = 1.0 (capped)
     # Index alignment stays 1:1 regardless of earlier dropped/unrated DB rows.
     aligned = [
         (_ur(rating=5.0, watch_count=1, days_ago=10), 5.0),
         (_ur(rating=3.0, watch_count=3, days_ago=20), 3.0),
+        (_ur(rating=4.5, watch_count=3, days_ago=20), 4.5),
     ]
     w = _compute_kmeans_weights(aligned, use_recency_bias=False)
-    assert len(w) == 2
+    assert len(w) == 3
     assert float(w[0]) == pytest.approx(1.0)
-    assert float(w[1]) == pytest.approx(0.525)
+    assert float(w[1]) == pytest.approx(0.35)
+    assert float(w[2]) == pytest.approx(1.0)
 
 
 def test_adaptive_genre_alpha_and_feature_matrix_by_size():
