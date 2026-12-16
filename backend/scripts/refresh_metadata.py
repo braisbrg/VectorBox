@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import async_object_session
 
 from config import AsyncSessionLocal
 from models.database import Movie
-from services.tmdb_client import TMDBClient
+from services.tmdb_client import TMDBClient, extract_extended_tmdb_metadata
 from services.omdb_client import OMDbClient, parse_oscar_wins, split_omdb_csv
 
 logging.basicConfig(
@@ -147,8 +147,32 @@ async def refresh_movie(movie: Movie, tmdb: TMDBClient, omdb: OMDbClient) -> boo
             movie.keywords = tmdb_data["keywords_flat"]
         if tmdb_data.get("directors"):
             movie.directors = tmdb_data["directors"]
-        if tmdb_data.get("cast"):
+        ext = extract_extended_tmdb_metadata(tmdb_data)
+        if ext["cast"]:
+            movie.cast = ext["cast"]
+        elif tmdb_data.get("cast"):
             movie.cast = tmdb_data["cast"]
+        if "production_companies" in tmdb_data or "production_companies_flat" in tmdb_data:
+            movie.production_companies = ext["production_companies"]
+        if "credits" in tmdb_data:
+            movie.writers = ext["writers"]
+            movie.composers = ext["composers"]
+            movie.cinematographers = ext["cinematographers"]
+        elif any(k in tmdb_data for k in ("writers", "composers", "cinematographers")):
+            if tmdb_data.get("writers") is not None:
+                movie.writers = ext["writers"]
+            if tmdb_data.get("composers") is not None:
+                movie.composers = ext["composers"]
+            if tmdb_data.get("cinematographers") is not None:
+                movie.cinematographers = ext["cinematographers"]
+        if "budget" in tmdb_data or "budget_clean" in tmdb_data:
+            if ext["budget"] is not None:
+                movie.budget = ext["budget"]
+        if "revenue" in tmdb_data or "revenue_clean" in tmdb_data:
+            if ext["revenue"] is not None:
+                movie.revenue = ext["revenue"]
+        if "videos" in tmdb_data or "videos_clean" in tmdb_data:
+            movie.videos = ext["videos"]
         if tmdb_data.get("title_es"):
             movie.title_es = tmdb_data["title_es"]
         if tmdb_data.get("overview_es"):

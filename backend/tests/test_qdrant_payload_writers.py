@@ -28,7 +28,7 @@ FILTERED = [
     "vote_count", "vote_average", "imdb_rating", "metacritic_rating",
     "imdb_vote_count", "letterboxd_vote_count",
     "has_enriched_embedding", "countries", "spoken_languages", "mpaa_rating",
-    "oscar_wins", "is_adult",
+    "oscar_wins", "is_adult", "production_companies",
     # 2026-08-19: no estaban, y por eso nada gritó cuando cada re-upsert los
     # borraba. Phase 7 curó un punto y salió sin ejes de mood; 7 puntos tenían
     # el valor en Postgres y no en el payload.
@@ -44,7 +44,7 @@ def _fake_movie():
     for f in ("title", "overview", "original_language", "poster_path", "title_es",
               "overview_es", "mpaa_rating"):
         setattr(m, f, "x")
-    for f in ("genres", "keywords", "directors", "cast", "omdb_countries", "omdb_languages"):
+    for f in ("genres", "keywords", "directors", "cast", "production_companies", "omdb_countries", "omdb_languages"):
         setattr(m, f, [])
     for f in ("vote_average", "vectorbox_score", "imdb_rating", "metacritic_rating",
               "letterboxd_rating", "mood_gravedad", "mood_humanidad"):
