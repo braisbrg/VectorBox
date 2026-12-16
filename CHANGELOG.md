@@ -55,6 +55,12 @@ not just what changed. Where a number appears, it was taken from the running sys
   - Fixed `test_watchlist_index_route_requires_auth_and_shapes_items` (`backend/tests/test_block3_features.py`) to disable `slowapi`'s Redis limiter during hermetic test execution (`3 passed` with unreachable `REDIS_URL`).
 
 ### Added
+- **Free TMDB `/movie/{id}` extended metadata (`feature/block-b-tmdb-extended-metadata`):**
+  - Added 7 nullable columns + GIN/partial indexes (`production_companies`, `writers`, `composers`, `cinematographers`, `BIGINT` `budget`/`revenue`, curated JSONB `videos`) and widened `cast` from top-3 to top-8 (`backend/alembic/versions/b6c7d8e9f0a1_add_tmdb_extended_metadata.py`, `backend/models/database.py`).
+  - Added pure `extract_extended_tmdb_metadata` & `pick_primary_trailer_key` in `backend/services/tmdb_client.py` (appending `,videos` on `append_to_response` for 0 extra TMDB calls; cache key `tmdb:movie:v2:{id}`), wired into `MovieFactory.build_movie`, `refresh_metadata.refresh_movie`, and `enrich_vectors.py`.
+  - Added `production_companies` to `QdrantPayload`, `qdrant_payload()`, `QdrantService.init_payload_indexes`, and `QdrantService.search_similar` (`MatchAny`), and exposed all new fields plus `trailer_key` and stored `letterboxd_rating`/`letterboxd_vote_count` on `GET /api/movies/{tmdb_id}` (`backend/routers/movies.py`).
+  - Added resumable CLI `backend/scripts/backfill_tmdb_extended.py` with Qdrant `OverwritePayloadOperation` sync; live smoke backfill of top 200 films updated `200/200` (`12.96s`, `0` failures, `200` studios/trailers/budgets/revenues, `192` composers, `191` cinematographers, `avg_cast_len = 7.99`, `4` `BIGINT` revenues >2.14B), verified `check_integrity.py --no-vectors` `ok: True`, `GET /api/movies/27205` HTTP `200`, `tsc --noEmit` exit `0`, and `pytest -q` (`702 passed, 46 deselected`).
+
 - **MDBList Letterboxd ratings ingestion (`feature/mdblist-ingestion`):**
   - Added nullable `letterboxd_rating`, `letterboxd_vote_count`, and `mdblist_synced_at` columns (plus partial unsynced index `ix_movies_mdblist_unsynced`) via Alembic migration `a5b6c7d8e9f0` (`backend/models/database.py`).
   - Added async `MDBListClient` (`backend/services/mdblist_client.py`) with 0–5/0–10 Letterboxd batch scale disambiguation, quota header parsing, HTTP 429 guard, zero secret logging, and CLI backfill script `backend/scripts/sync_mdblist_ratings.py` (VBS v2 unchanged until backfill coverage is ready).

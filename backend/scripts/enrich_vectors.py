@@ -95,12 +95,12 @@ async def enrich_vectors(missing_only: bool = True, limit: int = None):
                         # Directors handled in get_movie_details -> "directors" key
                         movie.directors = fetched_details.get("directors", [])
                         
-                        # Cast - Extract Top 3
+                        # Cast - Extract Top 8
                         cast_list = []
                         if "credits" in fetched_details and "cast" in fetched_details["credits"]:
                             # Sort by order just in case, though TMDB usually returns sorted
                             sorted_cast = sorted(fetched_details["credits"]["cast"], key=lambda x: x.get("order", 999))
-                            cast_list = [member["name"] for member in sorted_cast[:3]]
+                            cast_list = [member["name"] for member in sorted_cast[:8]]
                         
                         movie.cast = cast_list
                         db_updated = True

@@ -67,6 +67,7 @@ class QdrantPayload(BaseModel):
     # Credits
     directors: List[str] = Field(default_factory=list)
     cast: List[str] = Field(default_factory=list)
+    production_companies: List[str] = Field(default_factory=list)
 
     # Enriched-vector gate flag (recommendation surfaces filter on this).
     # Optional so legacy callers don't break, but populate it explicitly:
@@ -118,6 +119,7 @@ def qdrant_payload(movie, *, enriched: Optional[bool] = None, **overrides) -> di
         "keywords": movie.keywords or [],
         "directors": movie.directors,
         "cast": movie.cast,
+        "production_companies": getattr(movie, "production_companies", None) or [],
         "vectorbox_score": movie.vectorbox_score,
         "imdb_rating": movie.imdb_rating,
         "metacritic_rating": movie.metacritic_rating,

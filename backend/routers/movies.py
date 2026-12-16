@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from config import get_db
 from models.database import Movie, UserRating
 from dependencies import get_tmdb_client, get_current_user, get_optional_current_user
-from services.tmdb_client import TMDBClient
+from services.tmdb_client import TMDBClient, extract_extended_tmdb_metadata, pick_primary_trailer_key
 from services.movie_service import MovieService
 from services.onboarding_service import maybe_complete_onboarding
 from models.schemas import TokenResponse
@@ -80,8 +80,14 @@ def _serialize_movie_detail(
     overview_es: Optional[str], vote_average: Optional[float], vote_count: Optional[int],
     vectorbox_score: Optional[float] = None, imdb_rating: Optional[float] = None,
     metacritic_rating: Optional[float] = None, imdb_vote_count: Optional[int] = None,
+    letterboxd_rating: Optional[float] = None, letterboxd_vote_count: Optional[int] = None,
+    production_companies: list | None = None, writers: list | None = None,
+    composers: list | None = None, cinematographers: list | None = None,
+    budget: Optional[int] = None, revenue: Optional[int] = None,
+    videos: list | None = None,
     streaming_providers: list | None = None, user_state: Optional[dict] = None,
 ) -> dict:
+    curated_videos = videos or []
     return {
         "tmdb_id": tmdb_id,
         "title": title,
@@ -93,6 +99,14 @@ def _serialize_movie_detail(
         "backdrop_path": backdrop_path,
         "directors": directors,
         "cast": cast,
+        "production_companies": production_companies or [],
+        "writers": writers or [],
+        "composers": composers or [],
+        "cinematographers": cinematographers or [],
+        "budget": budget,
+        "revenue": revenue,
+        "videos": curated_videos,
+        "trailer_key": pick_primary_trailer_key(curated_videos),
         "tagline": tagline,
         "match_score": None,
         "vectorbox_score": vectorbox_score,
@@ -101,6 +115,8 @@ def _serialize_movie_detail(
         "vote_average": vote_average,
         "vote_count": vote_count,
         "imdb_vote_count": imdb_vote_count,
+        "letterboxd_rating": letterboxd_rating,
+        "letterboxd_vote_count": letterboxd_vote_count,
         "title_es": title_es,
         "overview_es": overview_es,
         "streaming_providers": streaming_providers or [],
@@ -140,6 +156,11 @@ async def get_movie_details(
                 vote_average=movie.vote_average, vote_count=movie.vote_count,
                 vectorbox_score=movie.vectorbox_score, imdb_rating=movie.imdb_rating,
                 metacritic_rating=movie.metacritic_rating, imdb_vote_count=movie.imdb_vote_count,
+                letterboxd_rating=movie.letterboxd_rating, letterboxd_vote_count=movie.letterboxd_vote_count,
+                production_companies=movie.production_companies or [],
+                writers=movie.writers or [], composers=movie.composers or [],
+                cinematographers=movie.cinematographers or [],
+                budget=movie.budget, revenue=movie.revenue, videos=movie.videos or [],
                 streaming_providers=streaming_providers,
                 user_state=await _user_state(db, movie.id, current_user.user_id if current_user else None),
             )
@@ -149,6 +170,7 @@ async def get_movie_details(
         if not details:
             raise HTTPException(status_code=404, detail="Movie not found in external provider.")
 
+        ext = extract_extended_tmdb_metadata(details)
         return _serialize_movie_detail(
             tmdb_id,
             title=details.get("title"),
@@ -157,7 +179,11 @@ async def get_movie_details(
             genres=[g["name"] for g in details.get("genres", [])],
             overview=details.get("overview", ""),
             poster_url=details.get("poster_path"), backdrop_path=details.get("backdrop_path"),
-            directors=details.get("directors") or [], cast=details.get("cast") or [],
+            directors=details.get("directors") or [], cast=ext["cast"] or details.get("cast") or [],
+            production_companies=ext["production_companies"],
+            writers=ext["writers"], composers=ext["composers"],
+            cinematographers=ext["cinematographers"],
+            budget=ext["budget"], revenue=ext["revenue"], videos=ext["videos"],
             tagline=details.get("tagline"), title_es=details.get("title_es"),
             overview_es=details.get("overview_es"),
             vote_average=details.get("vote_average"), vote_count=details.get("vote_count"),

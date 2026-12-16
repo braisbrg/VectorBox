@@ -142,6 +142,7 @@ class QdrantService:
             ("letterboxd_vote_count", PayloadSchemaType.INTEGER),
             ("original_language", PayloadSchemaType.KEYWORD),
             ("keywords", PayloadSchemaType.KEYWORD),
+            ("production_companies", PayloadSchemaType.KEYWORD),
         ]
         for field_name, field_schema in indexes:
             try:
@@ -278,6 +279,7 @@ class QdrantService:
         "min_runtime", "max_runtime", "min_rating", "min_vote_count",
         "max_vote_count", "min_audience_gate", "popularity_vibe", "original_language",
         "include_keywords", "include_tmdb_ids", "exclude_tmdb_ids",
+        "production_companies",
         "min_vectorbox_score", "min_imdb_rating", "min_metacritic",
         # Payload-backed since 2026-07-29 (see scripts/sync_qdrant_payload.py).
         "countries", "spoken_languages", "mpaa_ratings", "min_oscar_wins",
@@ -384,6 +386,15 @@ class QdrantService:
                         FieldCondition(
                             key="genres",
                             match=MatchAny(any=filters["include_genres"])
+                        )
+                    )
+
+                if "production_companies" in filters and filters["production_companies"]:
+                    from qdrant_client.models import MatchAny
+                    must_conditions.append(
+                        FieldCondition(
+                            key="production_companies",
+                            match=MatchAny(any=filters["production_companies"]),
                         )
                     )
 

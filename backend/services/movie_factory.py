@@ -7,7 +7,7 @@ from datetime import date, datetime
 
 from models.database import Movie
 from models.external_schemas import qdrant_payload
-from services.tmdb_client import TMDBClient
+from services.tmdb_client import TMDBClient, extract_extended_tmdb_metadata
 from services.omdb_client import OMDbClient, parse_oscar_wins, split_omdb_csv
 from services.embedding_service import EmbeddingService
 from services.cinematic_enricher import generate_cinematic_description
@@ -189,6 +189,8 @@ class MovieFactory:
             _all_rds = [d for d in (_parse_rd(v) for v in release_dates_map.values()) if d]
             _rd_ww = min(_all_rds) if _all_rds else None
 
+            ext = extract_extended_tmdb_metadata(details)
+
             # 4. Construct Movie Object (SQL)
             movie = Movie(
                 tmdb_id=tmdb_id,
@@ -221,7 +223,14 @@ class MovieFactory:
                 collection_name=collection.get("name"),
                 keywords=details.get("keywords_flat", []),
                 directors=details.get("directors", []),
-                cast=details.get("cast", []),
+                cast=ext["cast"] or details.get("cast", []),
+                production_companies=ext["production_companies"],
+                writers=ext["writers"],
+                composers=ext["composers"],
+                cinematographers=ext["cinematographers"],
+                budget=ext["budget"],
+                revenue=ext["revenue"],
+                videos=ext["videos"],
                 release_dates=release_dates_map,
                 release_date_es=_rd_es,
                 release_date_us=_rd_us,

@@ -28,6 +28,142 @@ logger = logging.getLogger(__name__)
 # de más para la misma respuesta.
 TMDB_LANGS = {"es": "es-ES"}
 
+_YOUTUBE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{6,32}$")
+_WRITER_JOBS = ("Screenplay", "Writer", "Story")
+_COMPOSER_JOBS = ("Original Music Composer", "Music")
+_ALLOWED_VIDEO_TYPES = ("Trailer", "Teaser")
+
+
+def _dedupe_strs(items, limit: int) -> List[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw in items or ():
+        s = (raw.get("name") if isinstance(raw, dict) else raw) or ""
+        s = str(s).strip()
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
+            if len(out) >= limit:
+                break
+    return out
+
+
+def _positive_int(val) -> Optional[int]:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    n = int(val)
+    return n if n > 0 else None
+
+
+def extract_extended_tmdb_metadata(data: Optional[dict]) -> dict:
+    """Extract normalized studios, crew (writers/composers/DoP), top-8 cast,
+    positive budget/revenue, and curated top-3 YouTube trailers/teasers from TMDB payload."""
+    d = data or {}
+    credits = d.get("credits") or {}
+    crew = credits.get("crew") or []
+
+    # Cast: top 8 sorted by billing order; falls back to pre-extracted list
+    raw_cast = credits.get("cast")
+    if isinstance(raw_cast, list) and raw_cast:
+        sorted_cast = sorted(raw_cast, key=lambda x: x.get("order", 999) if isinstance(x, dict) else 999)
+        cast = _dedupe_strs(sorted_cast, 8)
+    else:
+        cast = _dedupe_strs(d.get("cast"), 8)
+
+    # Production companies (studios): prefer raw TMDB objects or pre-flattened list
+    raw_companies = d.get("production_companies")
+    if raw_companies is None:
+        raw_companies = d.get("production_companies_flat")
+    production_companies = _dedupe_strs(raw_companies, 10)
+
+    # Writers: Screenplay + Writer first, then Story
+    writers_raw = [m.get("name") for job in _WRITER_JOBS for m in crew if isinstance(m, dict) and m.get("job") == job]
+    writers = _dedupe_strs(writers_raw, 5) or _dedupe_strs(d.get("writers"), 5)
+
+    # Composers: Original Music Composer first, fallback to Music
+    prim_comp = [m.get("name") for m in crew if isinstance(m, dict) and m.get("job") == "Original Music Composer"]
+    comp_src = prim_comp or [m.get("name") for m in crew if isinstance(m, dict) and m.get("job") == "Music"]
+    composers = _dedupe_strs(comp_src, 3) or _dedupe_strs(d.get("composers"), 3)
+
+    # Cinematographers: Director of Photography
+    dop_raw = [m.get("name") for m in crew if isinstance(m, dict) and m.get("job") == "Director of Photography"]
+    cinematographers = _dedupe_strs(dop_raw, 3) or _dedupe_strs(d.get("cinematographers"), 3)
+
+    # Budget / revenue: keep strictly positive integers (BIGINT-safe)
+    budget = _positive_int(d.get("budget")) or _positive_int(d.get("budget_clean"))
+    revenue = _positive_int(d.get("revenue")) or _positive_int(d.get("revenue_clean"))
+
+    # Videos: curated top-3 YouTube Trailer/Teaser
+    raw_videos_block = d.get("videos")
+    if isinstance(raw_videos_block, dict):
+        raw_videos = raw_videos_block.get("results") or []
+    elif isinstance(raw_videos_block, list):
+        raw_videos = raw_videos_block
+    else:
+        raw_videos = d.get("videos_clean") or []
+
+    candidates = []
+    for v in raw_videos:
+        if not isinstance(v, dict):
+            continue
+        if v.get("site", "YouTube") != "YouTube":
+            continue
+        vtype = v.get("type")
+        if vtype not in _ALLOWED_VIDEO_TYPES:
+            continue
+        key = (v.get("key") or "").strip()
+        if not _YOUTUBE_KEY_RE.fullmatch(key):
+            continue
+        lang = (v.get("iso_639_1") or v.get("lang") or "en").strip().lower()
+        candidates.append({
+            "key": key,
+            "name": (v.get("name") or "").strip()[:200],
+            "type": vtype,
+            "official": bool(v.get("official", False)),
+            "lang": lang or "en",
+            "_pub": str(v.get("published_at") or ""),
+        })
+
+    # Sort newest published_at first among equal priority tier (Timsort is stable)
+    candidates.sort(key=lambda x: x["_pub"], reverse=True)
+    candidates.sort(key=lambda x: (
+        not x["official"],
+        0 if x["type"] == "Trailer" else 1,
+        0 if x["lang"] == "en" else (1 if x["lang"] == "es" else 2),
+    ))
+    videos: list[dict] = []
+    seen_keys: set[str] = set()
+    for c in candidates:
+        if c["key"] in seen_keys:
+            continue
+        seen_keys.add(c["key"])
+        videos.append({k: c[k] for k in ("key", "name", "type", "official", "lang")})
+        if len(videos) >= 3:
+            break
+
+    return {
+        "cast": cast,
+        "production_companies": production_companies,
+        "writers": writers,
+        "composers": composers,
+        "cinematographers": cinematographers,
+        "budget": budget,
+        "revenue": revenue,
+        "videos": videos,
+    }
+
+
+def pick_primary_trailer_key(videos: Optional[List[dict]]) -> Optional[str]:
+    """Return the primary YouTube video key from curated `videos` JSONB, or None."""
+    if not isinstance(videos, list) or not videos:
+        return None
+    first = videos[0]
+    if isinstance(first, dict):
+        key = (first.get("key") or "").strip()
+        if key and _YOUTUBE_KEY_RE.fullmatch(key):
+            return key
+    return None
+
 
 def pick_fallback_overview(
     original_language: Optional[str], usable_overviews: Dict[str, str]
@@ -374,7 +510,7 @@ class TMDBClient:
         Get detailed movie information
         Cache: 7 days
         """
-        cache_key = f"tmdb:movie:{tmdb_id}"
+        cache_key = f"tmdb:movie:v2:{tmdb_id}"
         r = await self._get_redis()
         
         if not force_refresh:
@@ -383,8 +519,8 @@ class TMDBClient:
                 logger.debug(f"Cache hit for movie {tmdb_id}")
                 return json.loads(cached)
         
-        # Phase 13: Data Enrichment - Fetch keywords, credits, translations, and providers in single call
-        params = {"append_to_response": "keywords,credits,translations,watch/providers,release_dates"}
+        # Phase 13 + Bloque B: Fetch keywords, credits, translations, providers, release_dates, videos in 1 call
+        params = {"append_to_response": "keywords,credits,translations,watch/providers,release_dates,videos"}
         data = await self._make_request(f"/movie/{tmdb_id}", params=params)
         
         if data:
@@ -403,11 +539,15 @@ class TMDBClient:
                     if member.get("job") == "Director"
                 ]
             
-            # Process Cast from credits (Top 3)
-            data["cast"] = []
-            if "credits" in data and "cast" in data["credits"]:
-                sorted_cast = sorted(data["credits"]["cast"], key=lambda x: x.get("order", 999))
-                data["cast"] = [member["name"] for member in sorted_cast[:3]]
+            ext = extract_extended_tmdb_metadata(data)
+            data["cast"] = ext["cast"]
+            data["production_companies_flat"] = ext["production_companies"]
+            data["writers"] = ext["writers"]
+            data["composers"] = ext["composers"]
+            data["cinematographers"] = ext["cinematographers"]
+            data["budget_clean"] = ext["budget"]
+            data["revenue_clean"] = ext["revenue"]
+            data["videos_clean"] = ext["videos"]
 
             # Phase 12: Fetch Spanish metadata (Parsed from appended translations)
             title_es = None

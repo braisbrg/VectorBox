@@ -1,7 +1,7 @@
 """
 SQLAlchemy database models with security considerations
 """
-from sqlalchemy import Column, Integer, String, Float, DateTime, Date, ForeignKey, Text, Boolean, Index
+from sqlalchemy import Column, Integer, BigInteger, String, Float, DateTime, Date, ForeignKey, Text, Boolean, Index
 from sqlalchemy.orm import relationship
 from sqlalchemy.dialects.postgresql import ARRAY, UUID, JSONB
 from datetime import datetime, timezone
@@ -79,7 +79,14 @@ class Movie(Base):
     keywords = Column(ARRAY(String))  # New: For vibe filtering
     letterboxd_uri = Column(String(500))  # From CSV
     directors = Column(ARRAY(String))  # Signal B: Auteur Expert
-    cast = Column(ARRAY(String))  # Top 3 Cast Members
+    cast = Column(ARRAY(String))  # Top 8 Cast Members
+    production_companies = Column(ARRAY(String), nullable=True)  # TMDB studios (A24, Ghibli, Pixar...)
+    writers = Column(ARRAY(String), nullable=True)               # Screenplay / Writer / Story (top 5)
+    composers = Column(ARRAY(String), nullable=True)             # Original Music Composer / Music (top 3)
+    cinematographers = Column(ARRAY(String), nullable=True)      # Director of Photography (top 3)
+    budget = Column(BigInteger, nullable=True)
+    revenue = Column(BigInteger, nullable=True)
+    videos = Column(JSONB, nullable=True)                        # Curated YouTube trailers/teasers (top 3)
     
     # Phase 12: VectorBox Score & i18n
     imdb_id = Column(String(20), unique=True)
