@@ -37,6 +37,7 @@ def web_rating_upsert(user_id: int, movie_id: int, payload: RateMovieRequest):
         is_watched=payload.rating is not None,
         watched_date=None,  # rating != watch date
         watch_count=0,
+        source="app",
         created_at=datetime.now(timezone.utc),
     ).on_conflict_do_update(
         index_elements=['user_id', 'movie_id'],

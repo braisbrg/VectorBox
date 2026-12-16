@@ -66,6 +66,23 @@ def _recency_decay(ref_date: Optional[datetime], now: datetime, half_life_days: 
     return 0.5 ** (days / half_life_days)
 
 
+def guarded_rewatch_bonus(
+    rating: Optional[float],
+    is_liked: bool,
+    watch_count: Optional[int],
+    *,
+    step: float = 0.08,
+    cap: float = 0.15,
+) -> float:
+    """Bounded log2 rewatch bonus only for genuine favorites (>=4.0★ or liked)."""
+    count = int(watch_count or 1)
+    if count < 2:
+        return 0.0
+    if not (bool(is_liked) or (rating is not None and float(rating) >= 4.0)):
+        return 0.0
+    return min(cap, step * math.log2(count))
+
+
 def _score_rated_rows(rows, half_life_days: float = 730.0) -> Tuple[List[Tuple[float, UserRating, Movie]], datetime]:
     """Score (UserRating, Movie) rows using taste weight * recency decay (median neutral when undated)."""
     now = datetime.now(timezone.utc)
@@ -82,7 +99,9 @@ def _score_rated_rows(rows, half_life_days: float = 730.0) -> Tuple[List[Tuple[f
             base = (4.5 - 2.5) / 2.5 if ur.is_liked else 0.0
         else:
             base = max(0.0, (ur.rating - 2.5) / 2.5) + (0.25 if ur.is_liked else 0.0)
-        base += float(np.log1p(max(0, (ur.watch_count or 1) - 1))) * 0.3
+        base += guarded_rewatch_bonus(
+            ur.rating, bool(ur.is_liked), getattr(ur, "watch_count", 1), step=0.08, cap=0.15
+        )
         decay = _recency_decay(ur.watched_date, now, half_life_days)
         scored.append((base * (neutral_decay if decay is None else decay), ur, m))
     return scored, now
@@ -105,10 +124,11 @@ def _compute_kmeans_weights(
         if use_recency_bias and (decay := _recency_decay(rating_obj.watched_date, now, 730.0)) is not None:
             w *= max(0.6, decay)
         wc = getattr(rating_obj, "watch_count", 1) or 1
-        if wc >= 3:
-            w = min(w * 1.5, 1.0)
-        elif wc == 2:
-            w = min(w * 1.2, 1.0)
+        if bool(getattr(rating_obj, "is_liked", False)) or r >= 4.0:
+            if wc >= 3:
+                w = min(w * 1.5, 1.0)
+            elif wc == 2:
+                w = min(w * 1.2, 1.0)
         weights.append(w)
     return np.array(weights, dtype=np.float32)
 

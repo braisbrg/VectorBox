@@ -20,7 +20,7 @@ from models.database import UserRating, Movie, UserCluster, MovieAvailability
 from models.schemas import FeedSection, FeedItem
 from services.tmdb_client import TMDBClient
 from services.qdrant_service import QdrantService
-from services.clustering_service import ClusteringService
+from services.clustering_service import ClusteringService, guarded_rewatch_bonus
 from services.provider_service import ProviderService
 from services.recommendation_service import RecommendationService
 from services.embedding_service import EmbeddingService
@@ -165,6 +165,12 @@ def movie_quality_gate(include_shorts: bool = False) -> list:
 BYW_MIN_VBS = 60
 BYW_ANTI_VECTOR_DEMOTE_FACTOR = 0.6
 
+# Vault ("remember") section: historical favorites older than 365 days, zero recency decay.
+REMEMBER_MIN_AGE_DAYS = 365
+REMEMBER_MIN_ANCHORS = 3
+REMEMBER_ANCHOR_SLOTS = 3
+REMEMBER_LIMIT = 10
+
 # Global evocative themes rotating independently of user clusters
 GLOBAL_THEMES = [
     {
@@ -290,7 +296,7 @@ def _score_anchor_candidate(rating, watched_date, now, watch_count: int = 1,
         now = now.replace(tzinfo=timezone.utc)
 
     decay = 0.5 ** (max(0, (now - watched_date).days) / 730) if watched_date else neutral_decay
-    rewatch_boost = min(1.0 + (watch_count - 1) * 0.15, 1.4)
+    rewatch_boost = 1.0 + guarded_rewatch_bonus(rating, is_liked, watch_count, step=0.05, cap=0.10)
     return (effective_rating / 5.0) * decay * rewatch_boost
 
 
@@ -400,7 +406,7 @@ class RecommendationEngine:
         # "biggest cluster ≠ most loved" problem — see
         # scripts/experiment_feed_sections.py for the user 210 case where
         # Drama dominates by weight but Action led the biggest cluster.
-        from services.clustering_service import ClusteringService
+        from services.clustering_service import ClusteringService, guarded_rewatch_bonus
         prefs = await ClusteringService.get_user_genre_preferences(user_id, db)
         fallback_genres = [g for g, _ in prefs[:3]] or ["Drama", "Thriller"]
 
@@ -730,6 +736,169 @@ class RecommendationEngine:
 
             span.set_attribute("result_count", 0)
             return await self._get_genre_fallback_section(user_id, db, tmdb, seen_ids, country, provider_service)
+
+    async def get_remember_section(
+        self,
+        user_id: int,
+        db: AsyncSession,
+        tmdb: TMDBClient,
+        qdrant: QdrantService,
+        seen_ids: Set[int],
+        country: str,
+        provider_service: ProviderService = None,
+        filters: Dict = None,
+        include_shorts: bool = False,
+        excluded_movie_ids: Optional[Set[int]] = None,
+        precomputed_anti_vector=None,
+        min_vbs: Optional[int] = None,
+    ) -> Optional[FeedSection]:
+        """Historical vault row: films matching favorites watched >365d ago without recency decay."""
+        if qdrant is None:
+            return None
+
+        now_utc = datetime.now(timezone.utc)
+        # UserRating.watched_date is TIMESTAMP WITHOUT TIME ZONE -> asyncpg requires naive UTC.
+        cutoff = (now_utc - timedelta(days=REMEMBER_MIN_AGE_DAYS)).replace(tzinfo=None)
+        rows = (
+            await db.execute(
+                select(UserRating, Movie)
+                .join(Movie, UserRating.movie_id == Movie.id)
+                .where(
+                    UserRating.user_id == user_id,
+                    UserRating.watched_date.is_not(None),
+                    UserRating.watched_date < cutoff,
+                    or_(UserRating.rating >= 4.5, UserRating.is_liked.is_(True)),
+                    or_(Movie.embedding_quality_score >= 0.25, Movie.embedding_quality_score.is_(None)),
+                )
+            )
+        ).all()
+        if not rows:
+            return None
+
+        def _priority(pair: tuple[UserRating, Movie]) -> tuple[float, float]:
+            ur, _ = pair
+            score = float(ur.rating if ur.rating is not None else 4.5) + (0.25 if ur.is_liked else 0.0)
+            return (score, -ur.watched_date.timestamp())
+
+        ordered_rows = sorted(rows, key=_priority, reverse=True)
+        deduped: list[tuple[UserRating, Movie]] = []
+        seen_cols: Set[int] = set()
+        for ur, movie in ordered_rows:
+            cid = getattr(movie, "collection_id", None)
+            if cid is not None and cid in seen_cols:
+                continue
+            if cid is not None:
+                seen_cols.add(cid)
+            deduped.append((ur, movie))
+
+        if len(deduped) < REMEMBER_MIN_ANCHORS:
+            return None
+
+        iso_year, iso_week, _ = now_utc.isocalendar()
+        week_seed = int(hashlib.sha256(f"{user_id}:{iso_year}-W{iso_week:02d}".encode()).hexdigest()[:8], 16)
+        pool = deduped[: min(len(deduped), 30)]
+        chosen_anchors = random.Random(week_seed).sample(pool, min(REMEMBER_ANCHOR_SLOTS, len(pool)))
+
+        anchor_vecs = await qdrant.get_vectors_batch([m.tmdb_id for _, m in chosen_anchors])
+        valid_anchors = [(ur, m, anchor_vecs[m.tmdb_id]) for ur, m in chosen_anchors if anchor_vecs.get(m.tmdb_id)]
+        if not valid_anchors:
+            return None
+
+        eff_min_vbs = min_vbs if min_vbs is not None else 62
+        qdrant_filters = {**(filters or {}), "exclude_adult": True}
+        qdrant_filters.setdefault("min_vectorbox_score", float(eff_min_vbs))
+
+        anchor_tmdb_ids = {m.tmdb_id for _, m, _ in valid_anchors}
+        best_by_tmdb: Dict[int, tuple[float, Movie, UserRating]] = {}
+        for anchor_ur, anchor_m, vec in valid_anchors:
+            hits = await qdrant.search_similar(query_vector=list(vec), limit=40, filters=qdrant_filters)
+            for hit in hits:
+                tid = int(hit["movie_id"])
+                if tid in seen_ids or tid in anchor_tmdb_ids:
+                    continue
+                sim = float(hit.get("score", 0.0))
+                prev = best_by_tmdb.get(tid)
+                if prev is None or sim > prev[0]:
+                    best_by_tmdb[tid] = (sim, anchor_m, anchor_ur)
+
+        if not best_by_tmdb:
+            return None
+
+        excluded_internal = (
+            excluded_movie_ids if excluded_movie_ids is not None else await get_excluded_movie_ids(db, user_id)
+        )
+        conds = [
+            Movie.tmdb_id.in_(list(best_by_tmdb.keys())),
+            *movie_quality_gate(include_shorts),
+            Movie.has_enriched_embedding.is_(True),
+            Movie.vectorbox_score >= eff_min_vbs,
+        ]
+        if excluded_internal:
+            conds.append(Movie.id.notin_(excluded_internal))
+        cand_rows = (await db.execute(select(Movie).where(*conds))).scalars().all()
+        if not cand_rows:
+            return None
+
+        anti_vec = (
+            precomputed_anti_vector
+            if precomputed_anti_vector is not None
+            else await self._get_anti_vector(user_id, db, qdrant)
+        )
+        demoted_tids: Set[int] = set()
+        if anti_vec:
+            anti_np = np.array(anti_vec)
+            if float(np.linalg.norm(anti_np)) > 0:
+                cand_vecs = await qdrant.get_vectors_batch([m.tmdb_id for m in cand_rows])
+                cos_by_id = batch_cosine_similarities(cand_vecs, anti_np)
+                demoted_tids = set(most_anti_similar(cos_by_id))
+
+        scored_movies = []
+        for movie in cand_rows:
+            sim, anchor_m, anchor_ur = best_by_tmdb[movie.tmdb_id]
+            adj_score = sim * (BYW_ANTI_VECTOR_DEMOTE_FACTOR if movie.tmdb_id in demoted_tids else 1.0)
+            scored_movies.append((adj_score, sim, movie, anchor_m, anchor_ur))
+        scored_movies.sort(key=lambda row: row[0], reverse=True)
+
+        selected: list[Movie] = []
+        contrib_meta: Dict[int, tuple[float, Movie, UserRating]] = {}
+        seen_directors: Set[str] = set()
+        seen_cand_cols: Set[int] = set()
+        for _, sim, movie, anchor_m, anchor_ur in scored_movies:
+            dirs = movie.directors or []
+            if any(d in seen_directors for d in dirs):
+                continue
+            cid = getattr(movie, "collection_id", None)
+            if cid is not None and cid in seen_cand_cols:
+                continue
+            seen_directors.update(dirs)
+            if cid is not None:
+                seen_cand_cols.add(cid)
+            selected.append(movie)
+            contrib_meta[movie.tmdb_id] = (sim, anchor_m, anchor_ur)
+            if len(selected) >= REMEMBER_LIMIT:
+                break
+
+        if not selected:
+            return None
+
+        items = await hydrate_feed_items(
+            self,
+            selected,
+            country,
+            tmdb,
+            provider_service=provider_service,
+            contributors_fn=lambda m: [{
+                "type": "anchor",
+                "seed_title": contrib_meta[m.tmdb_id][1].title,
+                "seed_year": contrib_meta[m.tmdb_id][1].year,
+                "seed_rating": float(contrib_meta[m.tmdb_id][2].rating or 0),
+                "similarity": round(contrib_meta[m.tmdb_id][0], 3),
+            }],
+            seen_ids=seen_ids,
+        )
+        if not items:
+            return None
+        return FeedSection(id="remember", title="From Your Vault", items=items)
 
     async def get_niche_picks_section(
         self,
@@ -1138,7 +1307,7 @@ class RecommendationEngine:
         genre_preferences=None,
     ) -> Optional[FeedSection]:
         """Wildcard Section: Outside Your Comfort Zone (excludes top-3 rating-weighted genres)."""
-        from services.clustering_service import ClusteringService
+        from services.clustering_service import ClusteringService, guarded_rewatch_bonus
         prefs = genre_preferences if genre_preferences is not None else await ClusteringService.get_user_genre_preferences(user_id, db)
         excluded_genres = [g for g, _ in prefs[:3]]
         if not excluded_genres:
@@ -1372,7 +1541,7 @@ class RecommendationEngine:
         from sqlalchemy import cast, String
         today = date.today()
 
-        from services.clustering_service import ClusteringService
+        from services.clustering_service import ClusteringService, guarded_rewatch_bonus
         prefs = genre_preferences if genre_preferences is not None else await ClusteringService.get_user_genre_preferences(user_id, db)
         user_genres = [g for g, _ in prefs[:5]]
 

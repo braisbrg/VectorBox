@@ -46,6 +46,7 @@ def zip_rating_upsert(user_id: int, movie_id: int, movie_data: dict):
         review=movie_data.get("review"),
         watch_count=movie_data.get("watch_count", 1),
         watchlist_rank=movie_data.get("watchlist_rank"),
+        source="letterboxd",
     ).on_conflict_do_update(
         index_elements=["user_id", "movie_id"],
         set_={
@@ -57,6 +58,7 @@ def zip_rating_upsert(user_id: int, movie_id: int, movie_data: dict):
             "review": incoming.review,
             "watch_count": incoming.watch_count,
             "watchlist_rank": incoming.watchlist_rank,
+            "source": "letterboxd",
         },
     )
 

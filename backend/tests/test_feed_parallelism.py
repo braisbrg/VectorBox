@@ -21,10 +21,10 @@ import pytest
 import services.feed_service as feed_service
 from models.schemas import FeedItem, FeedSection
 
-# Las 12 tareas de get_main_feed, con la clave de caché de cada una como id de fila.
+# Las 13 tareas de get_main_feed, con la clave de caché de cada una como id de fila.
 ROWS = {
     "popular_letterboxd", "picked_for_you", "because_you_watched", "hidden_gems",
-    "niche_picks", "wildcard", "random_picks", "auteur", "cult_actor",
+    "niche_picks", "wildcard", "random_picks", "auteur", "cult_actor", "remember",
     "available_now", "upcoming", "leaving_soon",
 }
 
@@ -105,6 +105,7 @@ async def test_main_feed_builds_its_12_rows_in_parallel_each_with_its_own_sessio
         ("get_because_you_watched_section", "because_you_watched"),
         ("get_hidden_gems_section", "hidden_gems"),
         ("get_niche_picks_section", "niche_picks"),
+        ("get_remember_section", "remember"),
         ("get_wildcard_section", "wildcard"),
         ("get_random_recommendations_section", "random_picks"),
         ("get_available_now_section", "available_now"),
@@ -117,12 +118,12 @@ async def test_main_feed_builds_its_12_rows_in_parallel_each_with_its_own_sessio
         tmdb=None, qdrant=None, redis_client=object(),
     )
 
-    assert rows.peak == 12, (
-        f"sólo {rows.peak} de las 12 filas llegaron a estar a la vez en marcha: "
+    assert rows.peak == 13, (
+        f"sólo {rows.peak} de las 13 filas llegaron a estar a la vez en marcha: "
         "el feed ya no las construye en paralelo"
     )
-    assert len(rows.sessions) == 12
-    assert len({id(s) for s in rows.sessions}) == 12, (
+    assert len(rows.sessions) == 13
+    assert len({id(s) for s in rows.sessions}) == 13, (
         "dos filas compartieron una sesión, y una AsyncSession no aguanta tareas concurrentes"
     )
     assert {s.id for s in resp.feed} == ROWS

@@ -61,6 +61,7 @@ class UserResponse(BaseModel):
     has_data: bool = False
     letterboxd_username: Optional[str] = None
     include_shorts: bool = False
+    min_vbs: Optional[int] = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -68,6 +69,7 @@ class UserResponse(BaseModel):
 class UserPreferencesRequest(BaseModel):
     """Ajustes de descubrimiento. Todo opcional: sólo se aplica lo que llega."""
     include_shorts: Optional[bool] = None
+    min_vbs: Optional[conint(ge=0, le=85)] = None
 
 
 class TokenResponse(BaseModel):

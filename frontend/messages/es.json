@@ -29,6 +29,7 @@
         "leaving_soon": "Se va de tus servicios",
         "auteur": "De tus directores favoritos",
         "cult_actor": "Por su reparto",
+        "remember": "De tu archivo",
         "genre_fallback": "Recomendadas para ti",
         "byw_prefix": "Porque viste",
         "sleep_optional": "Dormir es Opcional",
@@ -702,6 +703,7 @@
         "auteur": "Más de un director que puntúas alto.",
         "cult_actor": "Más con un actor que se repite en tus favoritas.",
         "upcoming": "Películas aún sin estrenar que encajan con tu gusto, con su fecha de estreno.",
+        "remember": "Redescubre películas como las favoritas que te encantaron hace más de un año, sin penalización por antigüedad.",
         "group_vibe": "Películas que encajan con todo el grupo."
     },
     "stats": {

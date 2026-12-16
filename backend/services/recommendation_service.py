@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config import AsyncSessionLocal
 from models.database import Movie, User, UserRating
 from models.schemas import FeedItem, FeedSection
-from services.clustering_service import ClusteringService
+from services.clustering_service import ClusteringService, guarded_rewatch_bonus
 from services.movie_service import MovieService
 from services.provider_service import ProviderService
 from services.qdrant_service import QdrantService
@@ -55,7 +55,22 @@ AUTEUR_VBS_BLEND = 0.65
 
 TRIDENT_QUALITY_FLOOR = 0.65  # Softens quality sigmoid (~1.21x across 62..90)
 TRIDENT_MIN_QUALITY_SCORE = 62
+ADAPTIVE_MIN_VBS_FLOOR = 45
+ADAPTIVE_MIN_VBS_MIN_LOVED = 5
 TRIDENT_RRF_K = 20
+
+
+def compute_adaptive_min_vbs(
+    loved_vbs: List[float],
+    user_min_vbs: Optional[int] = None,
+) -> int:
+    """Resolve effective min VBS: explicit user override, or median-derived adaptive floor [45..62]."""
+    if user_min_vbs is not None:
+        return max(0, min(85, int(user_min_vbs)))
+    clean = [float(v) for v in loved_vbs if v is not None]
+    if len(clean) < ADAPTIVE_MIN_VBS_MIN_LOVED:
+        return TRIDENT_MIN_QUALITY_SCORE
+    return min(TRIDENT_MIN_QUALITY_SCORE, max(ADAPTIVE_MIN_VBS_FLOOR, round(float(np.median(clean)))))
 SIGNAL_A_AUDIENCE_GATE = {"tmdb": 200, "imdb": 2000, "letterboxd": 1500}
 PICKED_FOR_YOU_MAX_PER_DIRECTOR = 1
 PICKED_FOR_YOU_MAX_PURE_AUTEUR = 3
@@ -127,6 +142,23 @@ class RecommendationService:
         self.clustering = ClusteringService(qdrant=qdrant)
         self.movie_service = MovieService(db, tmdb=tmdb)
 
+    async def _resolve_user_min_vbs(self, user_id: int, user_obj: Optional[User] = None) -> int:
+        u = user_obj if user_obj is not None else await self.db.get(User, user_id)
+        if u is not None and u.min_vbs is not None:
+            return max(0, min(85, int(u.min_vbs)))
+        vbs_rows = (
+            await self.db.execute(
+                select(Movie.vectorbox_score)
+                .join(UserRating, Movie.id == UserRating.movie_id)
+                .where(
+                    UserRating.user_id == user_id,
+                    or_(UserRating.rating >= 4.0, UserRating.is_liked.is_(True)),
+                    Movie.vectorbox_score.is_not(None),
+                )
+            )
+        ).scalars().all()
+        return compute_adaptive_min_vbs(list(vbs_rows), None)
+
     @safe_execution(fallback_return=FeedSection(id="picked_for_you", title="Picked For You (Signal Lost)", items=[]))
     async def get_hybrid_picks_section(
         self,
@@ -140,8 +172,11 @@ class RecommendationService:
         include_shorts: bool = False,
         excluded_movie_ids: Optional[Set[int]] = None,
         precomputed_anti_vector=None,
+        min_vbs: Optional[int] = None,
     ) -> FeedSection:
         """Main entry point for The Trident row."""
+        effective_min_vbs = min_vbs if min_vbs is not None else await self._resolve_user_min_vbs(user_id)
+
         async def measure_signal(name: str, method_name: str, *args, **kwargs):
             t0 = time.time()
             async with AsyncSessionLocal() as session:
@@ -154,17 +189,17 @@ class RecommendationService:
             measure_signal(
                 "A (Vibe)", "get_signal_a_vibe", user_id,
                 exclude_ids=seen_ids, background_tasks=background_tasks, filters=filters,
-                precomputed_anti_vector=precomputed_anti_vector,
+                precomputed_anti_vector=precomputed_anti_vector, min_vbs=effective_min_vbs,
             ),
             measure_signal(
                 "Auteur", "get_signal_b_auteur", user_id,
                 exclude_ids=seen_ids, excluded_movie_ids=excluded_movie_ids,
-                precomputed_anti_vector=precomputed_anti_vector,
+                precomputed_anti_vector=precomputed_anti_vector, min_vbs=effective_min_vbs,
             ),
             measure_signal(
                 "C (Crowd)", "get_signal_c_crowd", user_id,
                 exclude_ids=seen_ids, background_tasks=background_tasks,
-                excluded_movie_ids=excluded_movie_ids,
+                excluded_movie_ids=excluded_movie_ids, min_vbs=effective_min_vbs,
             ),
             return_exceptions=True,
         )
@@ -199,6 +234,7 @@ class RecommendationService:
             pool_limit=pool_limit,
             include_shorts=include_shorts,
             rotation_seed=rotation_seed,
+            min_vbs=effective_min_vbs,
         )
         for item in final_items:
             seen_ids.add(item.id)
@@ -264,14 +300,17 @@ class RecommendationService:
         background_tasks=None,
         filters: Dict = None,
         precomputed_anti_vector=None,
+        min_vbs: Optional[int] = None,
     ) -> List[Movie]:
         user_obj = await self.db.get(User, user_id)
         if not user_obj:
             return []
+        eff_min_vbs = min_vbs if min_vbs is not None else await self._resolve_user_min_vbs(user_id, user_obj)
         params = {
             "exclude_ids": list(exclude_ids),
             "background_tasks": background_tasks,
             "precomputed_anti_vector": precomputed_anti_vector,
+            "min_vbs": eff_min_vbs,
         }
         if filters:
             params["filters"] = filters
@@ -304,9 +343,18 @@ class RecommendationService:
         return await get_distinctive_user_genres(user_id, self.db)
 
     async def _compute_vibe_signal_raw(
-        self, user_id: int, exclude_ids: Set[int], background_tasks=None, filters: Dict = None, precomputed_anti_vector=None
+        self,
+        user_id: int,
+        exclude_ids: Set[int],
+        background_tasks=None,
+        filters: Dict = None,
+        precomputed_anti_vector=None,
+        min_vbs: Optional[int] = None,
     ) -> List[Movie]:
+        eff_min_vbs = min_vbs if min_vbs is not None else TRIDENT_MIN_QUALITY_SCORE
         base_filters = {} if (filters and "min_vote_count" in filters) else {"min_audience_gate": SIGNAL_A_AUDIENCE_GATE}
+        if not (filters and "min_vectorbox_score" in filters):
+            base_filters["min_vectorbox_score"] = float(eff_min_vbs)
         raw_recs = await self.clustering.get_user_centric_recommendations(
             user_id=user_id,
             db=self.db,
@@ -339,7 +387,7 @@ class RecommendationService:
 
         movies = (
             await self.db.execute(
-                select(Movie).where(Movie.tmdb_id.in_(tmdb_ids), Movie.vectorbox_score >= TRIDENT_MIN_QUALITY_SCORE)
+                select(Movie).where(Movie.tmdb_id.in_(tmdb_ids), Movie.vectorbox_score >= eff_min_vbs)
             )
         ).scalars().all()
         movies_map = {m.tmdb_id: m for m in movies}
@@ -363,12 +411,14 @@ class RecommendationService:
         exclude_ids: Set[int],
         excluded_movie_ids: Optional[Set[int]] = None,
         precomputed_anti_vector=None,
+        min_vbs: Optional[int] = None,
     ) -> List[Movie]:
         with _tracer.start_as_current_span("trident.signal_b.auteur") as span:
             span.set_attribute("user_id", user_id)
             user_obj = await self.db.get(User, user_id)
             if not user_obj:
                 return []
+            eff_min_vbs = min_vbs if min_vbs is not None else await self._resolve_user_min_vbs(user_id, user_obj)
             return await self._get_signal_with_cache_and_lock(
                 user_obj,
                 "auteur",
@@ -376,6 +426,7 @@ class RecommendationService:
                     "exclude_ids": list(exclude_ids),
                     "excluded_movie_ids": excluded_movie_ids,
                     "precomputed_anti_vector": precomputed_anti_vector,
+                    "min_vbs": eff_min_vbs,
                 },
                 self._compute_auteur_signal_raw,
             )
@@ -426,6 +477,9 @@ class RecommendationService:
                 base_weight = _director_weight(AUTEUR_UNRATED_LIKE_RATING) if ur.is_liked else 0.0
             else:
                 base_weight = _director_weight(ur.rating) + (AUTEUR_LIKE_BOOST if ur.is_liked else 0.0)
+            base_weight *= 1.0 + guarded_rewatch_bonus(
+                ur.rating, bool(ur.is_liked), getattr(ur, "watch_count", 1), step=0.12, cap=0.25
+            )
             if base_weight <= 0:
                 continue
             decay = _row_decay(ur.watched_date)
@@ -453,8 +507,16 @@ class RecommendationService:
         exclude_ids: Set[int],
         excluded_movie_ids: Optional[Set[int]] = None,
         precomputed_anti_vector=None,
+        min_vbs: Optional[int] = None,
     ) -> List[Movie]:
         from services.recommendation_engine import movie_quality_gate
+
+        eff_min_vbs = min_vbs if min_vbs is not None else TRIDENT_MIN_QUALITY_SCORE
+        auteur_vbs_clause = (
+            Movie.vectorbox_score > 70
+            if eff_min_vbs >= TRIDENT_MIN_QUALITY_SCORE
+            else Movie.vectorbox_score >= min(70, eff_min_vbs + 8)
+        )
 
         director_scores = await self._compute_director_scores(user_id)
         top_directors = [
@@ -470,7 +532,7 @@ class RecommendationService:
                 .where(
                     *movie_quality_gate(),
                     Movie.has_enriched_embedding.is_(True),
-                    Movie.vectorbox_score > 70,
+                    auteur_vbs_clause,
                     Movie.directors.overlap(top_directors),
                 )
                 .order_by(Movie.vectorbox_score.desc().nullslast())
@@ -554,10 +616,12 @@ class RecommendationService:
         exclude_ids: Set[int],
         background_tasks=None,
         excluded_movie_ids: Optional[Set[int]] = None,
+        min_vbs: Optional[int] = None,
     ) -> List[Movie]:
         user_obj = await self.db.get(User, user_id)
         if not user_obj:
             return []
+        eff_min_vbs = min_vbs if min_vbs is not None else await self._resolve_user_min_vbs(user_id, user_obj)
         return await self._get_signal_with_cache_and_lock(
             user_obj,
             "crowd",
@@ -565,6 +629,7 @@ class RecommendationService:
                 "exclude_ids": list(exclude_ids),
                 "background_tasks": background_tasks,
                 "excluded_movie_ids": excluded_movie_ids,
+                "min_vbs": eff_min_vbs,
             },
             self._compute_crowd_signal_raw,
         )
@@ -585,6 +650,9 @@ class RecommendationService:
                 base = SIGNAL_C_UNRATED_LIKE_RATING if ur.is_liked else 0.0
             else:
                 base = float(ur.rating) + (SIGNAL_C_LIKED_BOOST if ur.is_liked else 0.0)
+            base += guarded_rewatch_bonus(
+                ur.rating, bool(ur.is_liked), getattr(ur, "watch_count", 1), step=0.10, cap=0.20
+            )
 
             wd = ur.watched_date
             if wd is not None:
@@ -610,6 +678,7 @@ class RecommendationService:
         exclude_ids: Set[int],
         background_tasks=None,
         excluded_movie_ids: Optional[Set[int]] = None,
+        min_vbs: Optional[int] = None,
     ) -> List[Movie]:
         if not self.tmdb:
             return []
@@ -677,7 +746,7 @@ class RecommendationService:
                 continue
             if cross_val_pass is not None and m.tmdb_id not in cross_val_pass:
                 continue
-            if (m.vectorbox_score or 0) < MIN_SIGNAL_C_SCORE:
+            if (m.vectorbox_score or 0) < (min_vbs if min_vbs is not None else MIN_SIGNAL_C_SCORE):
                 continue
             unique.append(m)
             seen_local.add(m.id)
@@ -705,6 +774,7 @@ class RecommendationService:
         pool_limit: int = None,
         include_shorts: bool = False,
         rotation_seed: Optional[int] = None,
+        min_vbs: Optional[int] = None,
     ) -> List[FeedItem]:
         from services.recommendation_engine import movie_quality_gate
 
@@ -732,7 +802,7 @@ class RecommendationService:
                 select(Movie).where(Movie.id.in_(list(rrf_scores.keys())), *movie_quality_gate(include_shorts))
             )
         ).scalars().all()
-        movies = [m for m in movies if (m.vectorbox_score or 0) >= TRIDENT_MIN_QUALITY_SCORE]
+        movies = [m for m in movies if (m.vectorbox_score or 0) >= (min_vbs if min_vbs is not None else TRIDENT_MIN_QUALITY_SCORE)]
 
         scored_rows = [
             (

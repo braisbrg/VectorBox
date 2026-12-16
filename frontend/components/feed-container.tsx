@@ -29,7 +29,7 @@ interface FeedContainerProps {
     onClearFilterResults?: () => void;
 }
 
-const RATING_GATED_SECTIONS = ["picked_for_you", "because_you_watched", "auteur", "cult_actor"];
+const RATING_GATED_SECTIONS = ["picked_for_you", "because_you_watched", "auteur", "cult_actor", "remember"];
 
 const SECTION_DESCRIPTIONS: Record<string, string> = {
     picked_for_you: "sec_info.picked_for_you",
@@ -42,6 +42,7 @@ const SECTION_DESCRIPTIONS: Record<string, string> = {
     popular_letterboxd: "sec_info.popular_letterboxd",
     auteur: "sec_info.auteur",
     cult_actor: "sec_info.cult_actor",
+    remember: "sec_info.remember",
     upcoming: "sec_info.upcoming",
     group_vibe: "sec_info.group_vibe",
 };
