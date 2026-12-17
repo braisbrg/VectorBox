@@ -84,36 +84,93 @@ def build_qdrant_filters(
     return qdrant_filters
 
 
+_SHORTER_CUES = ("shorter", "mas corta", "más corta", "mas breve", "más breve")
+
+
 async def item_to_item_search(
     movie_id: int,
     movie_title: str,
     qdrant: QdrantService,
     watchlist_ids: Optional[List[int]] = None,
     watched_tmdb_ids: Optional[List[int]] = None,
+    *,
+    db: Optional[AsyncSession] = None,
+    intent: Optional[MovieSearchIntent] = None,
+    reference_runtime: Optional[int] = None,
+    raw_query: Optional[str] = None,
 ) -> Optional[dict]:
     """Vector-similarity search anchored on a single reference film."""
     vector = await qdrant.get_vector(movie_id)
     if not vector:
         return None
-    filters: dict = {
-        "exclude_tmdb_ids": list({movie_id, *(watched_tmdb_ids or [])}),
-        "exclude_adult": True,
-    }
-    if watchlist_ids:
-        filters["include_tmdb_ids"] = watchlist_ids
+    excluded_ids = list({movie_id, *(watched_tmdb_ids or [])})
+    shorter_cap: Optional[int] = None
+    if intent is not None:
+        filters = build_qdrant_filters(intent, watchlist_ids or [], excluded_ids)
+        filters["exclude_adult"] = True
+        filters["exclude_tmdb_ids"] = excluded_ids
+        if (
+            intent.max_runtime_minutes is None
+            and reference_runtime is not None
+            and reference_runtime > 45
+            and any(cue in (raw_query or "").lower() for cue in _SHORTER_CUES)
+        ):
+            shorter_cap = reference_runtime - 5
+            filters["max_runtime"] = shorter_cap
+    else:
+        filters = {
+            "exclude_tmdb_ids": excluded_ids,
+            "exclude_adult": True,
+        }
+        if watchlist_ids:
+            filters["include_tmdb_ids"] = watchlist_ids
+
+    fetch_lim = 40 if (intent is not None or db is not None) else 25
     raw_results = await qdrant.search_similar(
         query_vector=vector,
-        limit=25,
+        limit=fetch_lim,
         score_threshold=0.4,
         filters=filters,
     )
-    results = []
+    filtered = []
     for r in raw_results:
         meta = r.get("metadata", {})
         if meta.get("is_adult") or meta.get("is_upcoming"):
             continue
+        if meta.get("vote_count") is not None and meta["vote_count"] < 10:
+            continue
+        if meta.get("vote_average") is not None and meta["vote_average"] < 4.0:
+            continue
+        filtered.append(r)
+
+    db_movies: dict[int, Movie] = {}
+    if db is not None and filtered:
+        cand_ids = [int(r.get("metadata", {}).get("tmdb_id") or r["movie_id"]) for r in filtered]
+        db_rows = (
+            await db.execute(
+                select(Movie).where(
+                    Movie.tmdb_id.in_(cand_ids),
+                    Movie.is_excluded.is_(False),
+                    Movie.is_upcoming.is_(False),
+                    Movie.year.is_not(None),
+                    Movie.vote_count >= 10,
+                )
+            )
+        ).scalars().all()
+        db_movies = {m.tmdb_id: m for m in db_rows}
+
+    results = []
+    for r in filtered:
+        meta = r.get("metadata", {})
+        tid = int(meta.get("tmdb_id") or r["movie_id"])
+        db_movie = db_movies.get(tid)
+        if db is not None:
+            if db_movie is None:
+                continue
+            if intent is not None and not movie_passes_post_filter(db_movie, intent):
+                continue
         results.append({
-            "movie_id": meta.get("tmdb_id") or r["movie_id"],
+            "movie_id": tid,
             "title": meta.get("title", "Unknown"),
             "overview": meta.get("overview", ""),
             "poster_path": meta.get("poster_path"),
@@ -122,15 +179,31 @@ async def item_to_item_search(
             "runtime": meta.get("runtime"),
             "genres": meta.get("genres", []),
             "vote_average": meta.get("vote_average"),
+            "vectorbox_score": db_movie.vectorbox_score if db_movie else meta.get("vectorbox_score"),
+            "imdb_rating": db_movie.imdb_rating if db_movie else None,
+            "metacritic_rating": db_movie.metacritic_rating if db_movie else None,
+            "title_es": db_movie.title_es if db_movie else None,
+            "overview_es": db_movie.overview_es if db_movie else None,
         })
         if len(results) >= 20:
             break
-    return {
-        "results": results,
-        "intent": {
+
+    intent_out = (
+        {
+            **intent.model_dump(),
+            **({"max_runtime_minutes": shorter_cap} if shorter_cap is not None else {}),
             "semantic_query": f"Movies like {movie_title}",
             "reasoning": f"Showing movies similar to '{movie_title}'.",
-        },
+        }
+        if intent is not None
+        else {
+            "semantic_query": f"Movies like {movie_title}",
+            "reasoning": f"Showing movies similar to '{movie_title}'.",
+        }
+    )
+    return {
+        "results": results,
+        "intent": intent_out,
         "watchlist_applied": bool(watchlist_ids),
     }
 
@@ -141,23 +214,61 @@ async def catalogue_selection(
     genres: Optional[List[str]] = None,
     top_ranked: bool = False,
     *,
+    require_all_genres: bool = False,
     watchlist_ids: Optional[List[int]] = None,
     watched_tmdb_ids: Optional[List[int]] = None,
     mpaa_ratings: Optional[List[str]] = None,
     exclude_genres: Optional[List[str]] = None,
     production_companies: Optional[List[str]] = None,
+    max_runtime_minutes: Optional[int] = None,
+    min_runtime_minutes: Optional[int] = None,
+    year_min: Optional[int] = None,
+    year_max: Optional[int] = None,
+    min_oscar_wins: Optional[int] = None,
+    min_imdb_rating: Optional[float] = None,
+    min_metacritic: Optional[int] = None,
+    min_rating: Optional[float] = None,
+    countries: Optional[List[str]] = None,
+    original_language: Optional[str] = None,
+    spoken_languages: Optional[List[str]] = None,
 ):
     """Select quality-gated films directly from Postgres when vector search is bypassed."""
-    from services.recommendation_engine import movie_quality_gate
+    from services.recommendation_engine import movie_quality_gate, runtime_at_most
 
     conds = [*movie_quality_gate(), Movie.vectorbox_score >= floor, Movie.poster_path.is_not(None)]
     if genres:
-        conds.append(Movie.genres.overlap(genres))
+        if require_all_genres:
+            for req_g in genres:
+                conds.append(any_(Movie.genres) == req_g)
+        else:
+            conds.append(Movie.genres.overlap(genres))
     if exclude_genres:
         for ex_g in exclude_genres:
             conds.append(~(any_(Movie.genres) == ex_g))
     if production_companies:
         conds.append(Movie.production_companies.overlap(production_companies))
+    if max_runtime_minutes is not None:
+        conds.append(runtime_at_most(max_runtime_minutes))
+    if min_runtime_minutes is not None:
+        conds.append(Movie.runtime >= min_runtime_minutes)
+    if year_min is not None:
+        conds.append(Movie.year >= year_min)
+    if year_max is not None:
+        conds.append(Movie.year <= year_max)
+    if min_oscar_wins is not None:
+        conds.append(Movie.oscar_wins >= min_oscar_wins)
+    if min_imdb_rating is not None:
+        conds.append(Movie.imdb_rating >= min_imdb_rating)
+    if min_metacritic is not None:
+        conds.append(Movie.metacritic_rating >= min_metacritic)
+    if min_rating is not None:
+        conds.append(Movie.vote_average >= min_rating)
+    if countries:
+        conds.append(Movie.omdb_countries.overlap(countries))
+    if original_language:
+        conds.append(Movie.original_language == original_language)
+    if spoken_languages:
+        conds.append(Movie.omdb_languages.overlap(spoken_languages))
     if watchlist_ids:
         conds.append(Movie.tmdb_id.in_(watchlist_ids))
     if watched_tmdb_ids:
@@ -180,10 +291,14 @@ async def catalogue_selection(
         base_id_q = select(Movie.id).where(*conds)
         tag_parts = [
             f"f={floor}",
-            f"g={','.join(sorted(genres or []))}",
+            f"g={','.join(sorted(genres or []))}:all={int(require_all_genres)}",
             f"eg={','.join(sorted(exclude_genres or []))}",
             f"st={','.join(sorted(production_companies or []))}",
             f"mp={','.join(sorted(mpaa_ratings or []))}",
+            f"rt={min_runtime_minutes}-{max_runtime_minutes}",
+            f"yr={year_min}-{year_max}",
+            f"ow={min_oscar_wins}:im={min_imdb_rating}:mc={min_metacritic}:r={min_rating}",
+            f"co={','.join(sorted(countries or []))}:ol={original_language}:sl={','.join(sorted(spoken_languages or []))}",
         ]
         if watchlist_ids or watched_tmdb_ids:
             # User-scoped selections must not cross-contaminate global sample cache.
@@ -202,7 +317,9 @@ async def catalogue_selection(
             rows = (await db.execute(select(Movie).where(Movie.id.in_(sampled_ids)))).scalars().all()
             by_id = {m.id: m for m in rows}
             picks = [by_id[mid] for mid in sampled_ids if mid in by_id]
-    if genres or production_companies:
+    if any((genres, production_companies, countries, original_language, spoken_languages,
+            min_oscar_wins, min_imdb_rating, min_metacritic, min_rating,
+            max_runtime_minutes, min_runtime_minutes, year_min, year_max)):
         return picks[:CATALOGUE_SELECTION_SIZE]
 
     seen_genres: set[str] = set()

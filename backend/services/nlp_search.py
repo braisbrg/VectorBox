@@ -181,8 +181,30 @@ def ensure_audience_request(intent: "MovieSearchIntent", query: str) -> "MovieSe
         intent.audience_request = True
     if not intent.include_genres:
         intent.include_genres = list(AUDIENCE_CUE_GENRES)
+    q_norm = (query or "").lower().translate(_ACCENTS)
+    if any(k in q_norm for k in ("animaci", "animad", "animation", "animated", "dibujos", "anime")):
+        genres = list(intent.include_genres or [])
+        for req_g in ("Family", "Animation"):
+            if req_g not in genres:
+                genres.append(req_g)
+        intent.include_genres = genres
     if intent.mpaa_ratings is None:
         intent.mpaa_ratings = ["G", "PG"]
+    return intent
+
+
+def ensure_country_filter(intent: "MovieSearchIntent", query: str) -> "MovieSearchIntent":
+    """Fill `countries` from explicit country/nationality words only when location & language are all unset."""
+    if intent.countries is not None or intent.original_language is not None or intent.spoken_languages is not None:
+        return intent
+    q_norm = (query or "").lower().translate(_ACCENTS)
+    found = [
+        country
+        for tok in re.findall(r"[a-z]+", q_norm)
+        if (country := _SIMPLE_COUNTRIES.get(tok)) is not None
+    ]
+    if found:
+        intent.countries = list(dict.fromkeys(found))
     return intent
 
 
@@ -440,6 +462,7 @@ def finalize_intent(intent: "MovieSearchIntent", query: str) -> "MovieSearchInte
     """Run all deterministic post-parse guards."""
     for fn in (
         guard_language_filter,
+        ensure_country_filter,
         ensure_decade_filter,
         ensure_semantic_query,
         ensure_quality_filter,
