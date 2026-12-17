@@ -206,12 +206,15 @@ class MovieService:
 
         try:
             changed = False
+            attempted_lookup = False
             details = None
 
             # 1. Check OMDb / VectorBox Score (FIX: Solo reintenta si es None o falta IMDb)
             if movie.vectorbox_score is None or movie.imdb_id is None or movie.imdb_rating is None or force:
                 logger.info(f"Enriching OMDb data for {movie.title}...")
                 details = await self.tmdb.get_movie_details(movie.tmdb_id)
+                if details is not None:
+                    attempted_lookup = True
                 # Normalize empty string / missing → None (TMDB sometimes returns "")
                 imdb_id = ((details or {}).get("imdb_id") or "").strip() or None
                 if imdb_id:
@@ -271,10 +274,10 @@ class MovieService:
                 movie.release_dates = release_dates_map if release_dates_map else {}
                 changed = True
 
-            if changed:
+            if changed or attempted_lookup:
                 # rss_service salta el enriquecido de lo tocado hace <7 días leyendo
-                # esta columna, y NADIE la escribía: 0 de 21.425 filas la tenían, así
-                # que esa guarda no podía dispararse nunca.
+                # esta columna; sellar también los intentos válidos evita re-pedir TMDB
+                # para películas sin imdb_id en cada sincronización.
                 from datetime import datetime as _dt, timezone as _tz
                 movie.last_enriched = _dt.now(_tz.utc).replace(tzinfo=None)
                 try:
@@ -284,6 +287,7 @@ class MovieService:
                     logger.error(f"DB commit failed enriching movie: {e}")
                     raise
 
+            if changed:
                 # Same rule as ensure_vector_exists: re-encode from the
                 # cinematic_description when the movie has one, so a metadata
                 # refresh (OMDb/keywords/release_dates) can never silently

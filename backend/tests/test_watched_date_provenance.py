@@ -8,8 +8,6 @@ para un usuario, el 38% de su biblioteca) e inventaba hábitos que no existían.
 
 Ahora las otras dos no se escriben. Si un día vuelven, estos tests caen.
 """
-import pandas as pd
-
 from services.data_processor import DataProcessor
 
 
@@ -19,8 +17,8 @@ def test_ratings_csv_never_writes_a_date():
     real en ninguna consulta posterior."""
     movies_map = {}
     DataProcessor._process_ratings(
-        pd.DataFrame([{"Name": "Parasite", "Year": 2019, "Rating": 4.5,
-                       "Date": "2020-01-31", "Letterboxd URI": "https://boxd.it/a"}]),
+        [{"Name": "Parasite", "Year": 2019, "Rating": 4.5,
+          "Date": "2020-01-31", "Letterboxd URI": "https://boxd.it/a"}],
         movies_map,
     )
     row = movies_map[next(iter(movies_map))]
@@ -31,8 +29,8 @@ def test_ratings_csv_never_writes_a_date():
 def test_watched_csv_never_writes_a_date():
     movies_map = {}
     DataProcessor._process_watched(
-        pd.DataFrame([{"Name": "Solaris", "Year": 1972, "Date": "2020-01-31",
-                       "Letterboxd URI": "https://boxd.it/c"}]),
+        [{"Name": "Solaris", "Year": 1972, "Date": "2020-01-31",
+          "Letterboxd URI": "https://boxd.it/c"}],
         movies_map,
     )
     assert movies_map[next(iter(movies_map))]["watched_date"] is None
@@ -41,17 +39,17 @@ def test_watched_csv_never_writes_a_date():
 def test_the_diary_is_the_only_source_of_a_date():
     movies_map = {}
     DataProcessor._process_ratings(
-        pd.DataFrame([{"Name": "Parasite", "Year": 2019, "Rating": 4.5,
-                       "Date": "2020-01-31", "Letterboxd URI": "https://boxd.it/a"}]),
+        [{"Name": "Parasite", "Year": 2019, "Rating": 4.5,
+          "Date": "2020-01-31", "Letterboxd URI": "https://boxd.it/a"}],
         movies_map,
     )
     key = next(iter(movies_map))
     assert movies_map[key]["watched_date"] is None
 
     DataProcessor._process_diary(
-        pd.DataFrame([{"Name": "Parasite", "Year": 2019, "Rating": 4.5,
-                       "Watched Date": "2019-11-08", "Date": "2020-01-31",
-                       "Letterboxd URI": "https://boxd.it/a"}]),
+        [{"Name": "Parasite", "Year": 2019, "Rating": 4.5,
+          "Watched Date": "2019-11-08", "Date": "2020-01-31",
+          "Letterboxd URI": "https://boxd.it/a"}],
         movies_map,
     )
     # 2019, la real — no 2020, que es cuándo la registraste.
@@ -63,8 +61,8 @@ def test_the_diary_does_not_fall_back_to_its_own_log_date():
     meter la fecha de registro por la puerta de atrás."""
     movies_map = {}
     DataProcessor._process_diary(
-        pd.DataFrame([{"Name": "Sin fecha", "Year": 2001, "Date": "2020-01-31",
-                       "Letterboxd URI": "https://boxd.it/d"}]),
+        [{"Name": "Sin fecha", "Year": 2001, "Date": "2020-01-31",
+          "Letterboxd URI": "https://boxd.it/d"}],
         movies_map,
     )
     assert movies_map[next(iter(movies_map))]["watched_date"] is None
@@ -75,7 +73,7 @@ def test_latest_diary_entry_wins_between_real_viewings():
     movies_map = {}
     rows = [{"Name": "Heat", "Year": 1995, "Watched Date": d, "Date": d,
              "Letterboxd URI": "https://boxd.it/b"} for d in ("2021-03-01", "2024-06-09")]
-    DataProcessor._process_diary(pd.DataFrame(rows), movies_map)
+    DataProcessor._process_diary(rows, movies_map)
     key = next(iter(movies_map))
     assert movies_map[key]["watched_date"].year == 2024
     assert movies_map[key]["watch_count"] == 2

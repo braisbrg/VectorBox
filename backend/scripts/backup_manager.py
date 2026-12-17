@@ -3,7 +3,7 @@ import re
 import shutil
 import datetime
 import subprocess
-import requests
+import httpx
 import glob
 import zipfile
 import logging
@@ -75,7 +75,7 @@ def backup_qdrant():
     # 1. Create Snapshot
     try:
         create_url = f"{QDRANT_URL}/collections/{COLLECTION_NAME}/snapshots"
-        resp = requests.post(create_url, timeout=120)
+        resp = httpx.post(create_url, timeout=120.0)
         resp.raise_for_status()
         data = resp.json()
         snapshot_name = data["result"]["name"]
@@ -85,10 +85,10 @@ def backup_qdrant():
         download_url = f"{QDRANT_URL}/collections/{COLLECTION_NAME}/snapshots/{snapshot_name}"
         save_path = TEMP_DIR / f"qdrant_snapshot_{TIMESTAMP}.snapshot"
         
-        with requests.get(download_url, stream=True, timeout=300) as r:
+        with httpx.stream("GET", download_url, timeout=300.0) as r:
             r.raise_for_status()
             with open(save_path, 'wb') as f:
-                for chunk in r.iter_content(chunk_size=8192):
+                for chunk in r.iter_bytes(chunk_size=8192):
                     f.write(chunk)
                     
         logger.info(f"Qdrant snapshot downloaded: {save_path.name}")
