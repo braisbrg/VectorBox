@@ -135,9 +135,53 @@ async def _item_to_item_search(
     qdrant: QdrantService,
     watchlist_ids: Optional[List[int]] = None,
     watched_tmdb_ids: Optional[List[int]] = None,
+    *,
+    db: Optional[AsyncSession] = None,
+    intent: Optional[MovieSearchIntent] = None,
+    reference_runtime: Optional[int] = None,
+    raw_query: Optional[str] = None,
 ) -> Optional[SearchResponse]:
-    payload = await _item_to_item_search_dict(movie_id, movie_title, qdrant, watchlist_ids, watched_tmdb_ids)
+    payload = await _item_to_item_search_dict(
+        movie_id,
+        movie_title,
+        qdrant,
+        watchlist_ids,
+        watched_tmdb_ids,
+        db=db,
+        intent=intent,
+        reference_runtime=reference_runtime,
+        raw_query=raw_query,
+    )
     return SearchResponse(**payload) if payload else None
+
+
+def _catalogue_kwargs_from_intent(
+    intent: MovieSearchIntent,
+    watchlist_ids: List[int],
+    watched_tmdb_ids: List[int],
+    *,
+    exclude_genres: Optional[List[str]] = None,
+    require_all_genres: bool = False,
+) -> dict:
+    return {
+        "watchlist_ids": watchlist_ids,
+        "watched_tmdb_ids": watched_tmdb_ids,
+        "mpaa_ratings": intent.mpaa_ratings,
+        "exclude_genres": exclude_genres,
+        "require_all_genres": require_all_genres,
+        "production_companies": intent.production_companies,
+        "max_runtime_minutes": intent.max_runtime_minutes,
+        "min_runtime_minutes": intent.min_runtime_minutes,
+        "year_min": intent.year_min,
+        "year_max": intent.year_max,
+        "min_oscar_wins": intent.min_oscar_wins,
+        "min_imdb_rating": intent.min_imdb_rating,
+        "min_metacritic": intent.min_metacritic,
+        "min_rating": intent.min_rating,
+        "countries": intent.countries,
+        "original_language": intent.original_language,
+        "spoken_languages": intent.spoken_languages,
+    }
 
 
 _NON_TITLE_MARKERS = (
@@ -475,7 +519,7 @@ async def _run_natural_search(
                         return director_res
                     if local_movie:
                         res = await _item_to_item_search(
-                            local_movie.tmdb_id, local_movie.title, qdrant, watchlist_ids, watched_tmdb_ids
+                            local_movie.tmdb_id, local_movie.title, qdrant, watchlist_ids, watched_tmdb_ids, db=db
                         )
                         if res:
                             return res
@@ -483,7 +527,7 @@ async def _run_natural_search(
                         tmdb_hits = (await tmdb._make_request("/search/movie", {"query": search_req.query}) or {}).get("results") or []
                         if tmdb_hits and tmdb_hits[0]["title"].lower() == search_req.query.lower():
                             res = await _item_to_item_search(
-                                tmdb_hits[0]["id"], tmdb_hits[0]["title"], qdrant, watchlist_ids, watched_tmdb_ids
+                                tmdb_hits[0]["id"], tmdb_hits[0]["title"], qdrant, watchlist_ids, watched_tmdb_ids, db=db
                             )
                             if res:
                                 return res
@@ -509,12 +553,23 @@ async def _run_natural_search(
             ref_movie = await _pick_reference_movie(db, intent.reference_movie, substring=True)
             ref_id = ref_movie.tmdb_id if ref_movie else None
             ref_title = ref_movie.title if ref_movie else None
+            ref_runtime = ref_movie.runtime if ref_movie else None
             if not ref_id:
                 tmdb_ref = await tmdb.search_movie(intent.reference_movie)
                 if tmdb_ref:
                     ref_id, ref_title = tmdb_ref["id"], tmdb_ref["title"]
             if ref_id:
-                res = await _item_to_item_search(ref_id, ref_title, qdrant, watchlist_ids, watched_tmdb_ids)
+                res = await _item_to_item_search(
+                    ref_id,
+                    ref_title,
+                    qdrant,
+                    watchlist_ids,
+                    watched_tmdb_ids,
+                    db=db,
+                    intent=intent,
+                    reference_runtime=ref_runtime,
+                    raw_query=search_req.query,
+                )
                 if res:
                     return res
 
@@ -527,11 +582,13 @@ async def _run_natural_search(
                 db,
                 OPEN_REQUEST_MIN_VBS,
                 intent.include_genres,
-                watchlist_ids=watchlist_ids,
-                watched_tmdb_ids=watched_tmdb_ids,
-                mpaa_ratings=intent.mpaa_ratings,
-                exclude_genres=["Horror"],
-                production_companies=intent.production_companies,
+                **_catalogue_kwargs_from_intent(
+                    intent,
+                    watchlist_ids,
+                    watched_tmdb_ids,
+                    exclude_genres=["Horror"],
+                    require_all_genres=len(intent.include_genres) > 1,
+                ),
             )
             return SearchResponse(
                 results=_catalogue_results(picks),
@@ -546,11 +603,12 @@ async def _run_natural_search(
                 intent.min_vectorbox_score or 70,
                 genres=None,
                 top_ranked=True,
-                watchlist_ids=watchlist_ids,
-                watched_tmdb_ids=watched_tmdb_ids,
-                mpaa_ratings=intent.mpaa_ratings,
-                exclude_genres=["Horror", "Documentary"] if intent.audience_request else ["Documentary"],
-                production_companies=intent.production_companies,
+                **_catalogue_kwargs_from_intent(
+                    intent,
+                    watchlist_ids,
+                    watched_tmdb_ids,
+                    exclude_genres=["Horror", "Documentary"] if intent.audience_request else ["Documentary"],
+                ),
             )
             if picks:
                 return SearchResponse(
@@ -636,11 +694,13 @@ async def _run_natural_search(
                 floor,
                 genres=intent.include_genres,
                 top_ranked=bool(intent.min_vectorbox_score or intent.production_companies),
-                watchlist_ids=watchlist_ids,
-                watched_tmdb_ids=watched_tmdb_ids,
-                mpaa_ratings=intent.mpaa_ratings,
-                exclude_genres=["Horror"] if intent.audience_request else None,
-                production_companies=intent.production_companies,
+                **_catalogue_kwargs_from_intent(
+                    intent,
+                    watchlist_ids,
+                    watched_tmdb_ids,
+                    exclude_genres=["Horror"] if intent.audience_request else None,
+                    require_all_genres=bool(intent.audience_request and len(intent.include_genres or []) > 1),
+                ),
             )
             return SearchResponse(
                 results=_catalogue_results(picks),

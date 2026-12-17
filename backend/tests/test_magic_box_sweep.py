@@ -12,8 +12,8 @@ from services.magic_search_ranking import (
     RELAX_TOP_COSINE_FLOOR,
     needs_era_or_country_relaxation,
 )
-from services.nlp_search import MovieSearchIntent, finalize_intent
-from services.search_pipeline import catalogue_selection
+from services.nlp_search import MovieSearchIntent, ensure_audience_request, ensure_country_filter, finalize_intent
+from services.search_pipeline import catalogue_selection, item_to_item_search
 
 
 def test_public_search_request_allows_safe_cleared_filters_and_rejects_unsafe():
@@ -90,9 +90,11 @@ async def test_genre_and_studio_simple_queries_beat_exact_title_collisions(monke
 
 @pytest.mark.asyncio
 async def test_director_beats_low_vote_doc_or_biopic_but_iconic_film_wins(monkeypatch):
+    neighbour_row = [Movie(tmdb_id=999, title="Neighbour", title_es="Vecino", year=1995, vote_count=200, vectorbox_score=80.0, poster_path="/p.jpg", genres=["Drama"])]
+
     async def run_query(q, title_row, dir_rows):
         monkeypatch.setattr(search_router, "_pick_reference_movie", AsyncMock(return_value=title_row))
-        db = _fake_db_with_rows([dir_rows])
+        db = _fake_db_with_rows([dir_rows, neighbour_row])
         qdrant = MagicMock()
         qdrant.get_vector = AsyncMock(return_value=[0.1] * 768)
         qdrant.search_similar = AsyncMock(return_value=[
@@ -255,3 +257,81 @@ def test_finalize_intent_repairs_decades_oscars_open_requests_and_empty_lists():
     )
     assert tortilla.open_request is False
     assert tortilla.mpaa_ratings is None
+
+
+@pytest.mark.asyncio
+async def test_catalogue_selection_enforces_oscars_runtime_and_require_all_genres():
+    captured = []
+
+    class _FakeDB:
+        async def execute(self, stmt):
+            captured.append(stmt)
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
+
+    await catalogue_selection(
+        _FakeDB(),
+        75,
+        genres=["Family", "Animation"],
+        top_ranked=True,
+        require_all_genres=True,
+        max_runtime_minutes=100,
+        min_oscar_wins=1,
+        countries=["Italy"],
+    )
+    sql = str(captured[0].compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+    assert "movies.oscar_wins >= 1" in sql
+    assert "movies.runtime <= 100" in sql
+    assert "'Family' = ANY (movies.genres)" in sql
+    assert "'Animation' = ANY (movies.genres)" in sql
+    assert "movies.omdb_countries && ARRAY['Italy']" in sql
+
+
+def test_audience_animation_and_country_fallback_guards():
+    fam = ensure_audience_request(
+        MovieSearchIntent(semantic_query="kids anim", include_genres=["Family"], reasoning="ok"),
+        "family friendly animation under 100 min",
+    )
+    assert fam.include_genres == ["Family", "Animation"]
+    assert fam.mpaa_ratings == ["G", "PG"]
+
+    giallo = ensure_country_filter(
+        MovieSearchIntent(semantic_query="giallo", reasoning="ok"),
+        "giallo italiano de los 70",
+    )
+    assert giallo.countries == ["Italy"]
+
+    quinqui = ensure_country_filter(
+        MovieSearchIntent(semantic_query="quinqui", original_language="es", reasoning="ok"),
+        "cine quinki español",
+    )
+    assert quinqui.countries is None
+
+
+@pytest.mark.asyncio
+async def test_item_to_item_search_filters_stubs_hydrates_vbs_and_applies_shorter():
+    qdrant = MagicMock()
+    qdrant.get_vector = AsyncMock(return_value=[0.1] * 768)
+    qdrant.search_similar = AsyncMock(return_value=[
+        {"movie_id": 100, "score": 0.92, "metadata": {"tmdb_id": 100, "title": "Paper Tiger Stub", "vote_count": 2, "runtime": 80}},
+        {"movie_id": 101, "score": 0.88, "metadata": {"tmdb_id": 101, "title": "Short Classic", "vote_count": 500, "runtime": 88, "genres": ["Drama"]}},
+    ])
+    db = _fake_db_with_rows([[
+        Movie(tmdb_id=101, title="Short Classic", title_es="Clásico corto", overview_es="Resumen", year=2002, vote_count=500, vectorbox_score=84.5, is_excluded=False, is_upcoming=False),
+    ]])
+    intent = MovieSearchIntent(semantic_query="In the Mood for Love", reference_movie="In the Mood for Love", include_genres=["Drama"], reasoning="ok")
+    out = await item_to_item_search(
+        843,
+        "In the Mood for Love",
+        qdrant,
+        db=db,
+        intent=intent,
+        reference_runtime=98,
+        raw_query="something like In the Mood for Love but shorter",
+    )
+    sent_filters = qdrant.search_similar.await_args.kwargs["filters"]
+    assert sent_filters["max_runtime"] == 93
+    assert sent_filters["include_genres"] == ["Drama"]
+    assert len(out["results"]) == 1
+    assert out["results"][0]["vectorbox_score"] == 84.5
+    assert out["results"][0]["title_es"] == "Clásico corto"
+    assert out["intent"]["max_runtime_minutes"] == 93
