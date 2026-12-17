@@ -22,7 +22,6 @@ slowapi==0.1.10
 asyncpg==0.32.0
 
 openai==2.54.0
-instructor==1.17.0
 
 tqdm==4.67.3
 pip-audit==2.10.0

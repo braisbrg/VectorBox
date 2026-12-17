@@ -113,6 +113,7 @@ def intent_complexity(intent: MovieSearchIntent) -> int:
             intent.min_oscar_wins, intent.min_imdb_rating,
             intent.min_metacritic, intent.countries,
             intent.spoken_languages, intent.awards_contains,
+            intent.production_companies, intent.crew_name,
         ) if v
     )
     if intent.popularity_vibe != "any":
@@ -135,6 +136,7 @@ def has_descriptive_filters(intent: MovieSearchIntent) -> bool:
         or intent.min_imdb_rating or intent.min_metacritic
         or intent.countries or intent.spoken_languages
         or intent.awards_contains
+        or intent.production_companies or intent.crew_name
         # min_vectorbox_score was missing (added 2026-07-29): a query whose only
         # criterion was quality did not count as "descriptive", so the confidence
         # gate refused it even though the catalogue could answer it perfectly.
@@ -154,7 +156,9 @@ def has_post_filters(intent: MovieSearchIntent) -> bool:
 
 
 def search_fetch_limit(intent: MovieSearchIntent) -> int:
-    return SEARCH_FETCH_POST_FILTERED if has_post_filters(intent) else SEARCH_FETCH_DEFAULT
+    if has_post_filters(intent) or intent.production_companies or intent.crew_name:
+        return SEARCH_FETCH_POST_FILTERED
+    return SEARCH_FETCH_DEFAULT
 
 
 def is_quality_only_request(intent: MovieSearchIntent) -> bool:
@@ -170,6 +174,7 @@ def is_quality_only_request(intent: MovieSearchIntent) -> bool:
         intent.min_runtime_minutes, intent.max_runtime_minutes,
         intent.original_language, intent.mpaa_ratings, intent.countries,
         intent.spoken_languages, intent.awards_contains,
+        intent.production_companies, intent.crew_name,
     ))
     return has_bar and not has_subject
 
@@ -305,6 +310,24 @@ def movie_passes_post_filter(movie: Movie, intent: MovieSearchIntent) -> bool:
         needles = [s.lower() for s in intent.awards_contains]
         if not all(n in haystack for n in needles):
             return False
+
+    if intent.production_companies is not None:
+        wanted = set(intent.production_companies)
+        if set(getattr(movie, "production_companies", None) or []).isdisjoint(wanted):
+            return False
+
+    if intent.crew_role and intent.crew_name:
+        col_attr = {
+            "director": "directors",
+            "writer": "writers",
+            "composer": "composers",
+            "cinematographer": "cinematographers",
+        }.get(intent.crew_role)
+        if col_attr:
+            target = intent.crew_name.strip().lower()
+            people = getattr(movie, col_attr, None) or []
+            if not any(target in p.lower() for p in people):
+                return False
 
     if intent.min_vectorbox_score is not None and (movie.vectorbox_score or 0) < intent.min_vectorbox_score:
         return False
