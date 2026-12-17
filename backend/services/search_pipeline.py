@@ -3,7 +3,7 @@ import asyncio
 import logging
 import random
 from typing import Callable, List, Optional
-from sqlalchemy import func, nulls_last, select, text
+from sqlalchemy import and_, any_, func, nulls_last, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.database import Movie
@@ -47,6 +47,7 @@ _INTENT_FILTER_MAP = (
     ("min_metacritic", "min_metacritic"),
     ("countries", "countries"),
     ("spoken_languages", "spoken_languages"),
+    ("production_companies", "production_companies"),
     ("min_vectorbox_score", "min_vectorbox_score"),
 )
 
@@ -86,23 +87,29 @@ async def item_to_item_search(
     movie_title: str,
     qdrant: QdrantService,
     watchlist_ids: Optional[List[int]] = None,
+    watched_tmdb_ids: Optional[List[int]] = None,
 ) -> Optional[dict]:
     """Vector-similarity search anchored on a single reference film."""
     vector = await qdrant.get_vector(movie_id)
     if not vector:
         return None
-    filters = {"exclude_tmdb_ids": [movie_id]}
+    filters: dict = {
+        "exclude_tmdb_ids": list({movie_id, *(watched_tmdb_ids or [])}),
+        "exclude_adult": True,
+    }
     if watchlist_ids:
         filters["include_tmdb_ids"] = watchlist_ids
     raw_results = await qdrant.search_similar(
         query_vector=vector,
-        limit=20,
+        limit=25,
         score_threshold=0.4,
         filters=filters,
     )
     results = []
     for r in raw_results:
         meta = r.get("metadata", {})
+        if meta.get("is_adult") or meta.get("is_upcoming"):
+            continue
         results.append({
             "movie_id": meta.get("tmdb_id") or r["movie_id"],
             "title": meta.get("title", "Unknown"),
@@ -114,6 +121,8 @@ async def item_to_item_search(
             "genres": meta.get("genres", []),
             "vote_average": meta.get("vote_average"),
         })
+        if len(results) >= 20:
+            break
     return {
         "results": results,
         "intent": {
@@ -129,27 +138,68 @@ async def catalogue_selection(
     floor: float,
     genres: Optional[List[str]] = None,
     top_ranked: bool = False,
+    *,
+    watchlist_ids: Optional[List[int]] = None,
+    watched_tmdb_ids: Optional[List[int]] = None,
+    mpaa_ratings: Optional[List[str]] = None,
+    exclude_genres: Optional[List[str]] = None,
+    production_companies: Optional[List[str]] = None,
 ):
     """Select quality-gated films directly from Postgres when vector search is bypassed."""
+    from services.recommendation_engine import movie_quality_gate
+
+    conds = [*movie_quality_gate(), Movie.vectorbox_score >= floor, Movie.poster_path.is_not(None)]
+    if genres:
+        conds.append(Movie.genres.overlap(genres))
+    if exclude_genres:
+        for ex_g in exclude_genres:
+            conds.append(~(any_(Movie.genres) == ex_g))
+    if production_companies:
+        conds.append(Movie.production_companies.overlap(production_companies))
+    if watchlist_ids:
+        conds.append(Movie.tmdb_id.in_(watchlist_ids))
+    if watched_tmdb_ids:
+        conds.append(Movie.tmdb_id.notin_(watched_tmdb_ids))
+    if mpaa_ratings:
+        conds.append(
+            or_(
+                Movie.mpaa_rating.in_(mpaa_ratings),
+                and_(Movie.mpaa_rating.is_(None), any_(Movie.genres) == "Family"),
+            )
+        )
+
     if top_ranked:
-        q = select(Movie).where(Movie.vectorbox_score >= floor, Movie.poster_path.is_not(None))
-        if genres:
-            q = q.where(Movie.genres.overlap(genres))
+        q = select(Movie).where(*conds)
         picks = (await db.execute(q.order_by(Movie.vectorbox_score.desc().nulls_last()).limit(CATALOGUE_SELECTION_POOL))).scalars().all()
         picks = random.sample(picks, min(len(picks), CATALOGUE_SELECTION_POOL))
     else:
         from services.recommendation_engine import _sample_cached_movie_ids
-        base_id_q = select(Movie.id).where(Movie.vectorbox_score >= floor, Movie.poster_path.is_not(None))
-        if genres:
-            base_id_q = base_id_q.where(Movie.genres.overlap(genres))
-        tag = f"catalogue:{floor}:{','.join(sorted(genres or []))}"
-        sampled_ids = await _sample_cached_movie_ids(db, base_id_q, tag, CATALOGUE_SELECTION_POOL)
-        if not sampled_ids:
-            return []
-        rows = (await db.execute(select(Movie).where(Movie.id.in_(sampled_ids)))).scalars().all()
-        by_id = {m.id: m for m in rows}
-        picks = [by_id[mid] for mid in sampled_ids if mid in by_id]
-    if genres:
+        base_id_q = select(Movie.id).where(*conds)
+        tag_parts = [
+            f"f={floor}",
+            f"g={','.join(sorted(genres or []))}",
+            f"eg={','.join(sorted(exclude_genres or []))}",
+            f"st={','.join(sorted(production_companies or []))}",
+            f"mp={','.join(sorted(mpaa_ratings or []))}",
+        ]
+        if watchlist_ids or watched_tmdb_ids:
+            # User-scoped selections must not cross-contaminate global sample cache.
+            rows = (
+                await db.execute(
+                    select(Movie).where(*conds).order_by(Movie.vectorbox_score.desc().nulls_last()).limit(CATALOGUE_SELECTION_POOL)
+                )
+            ).scalars().all()
+            picks = list(rows)
+            random.shuffle(picks)
+        else:
+            tag = "catalogue:" + "|".join(tag_parts)
+            sampled_ids = await _sample_cached_movie_ids(db, base_id_q, tag, CATALOGUE_SELECTION_POOL)
+            if not sampled_ids:
+                return []
+            rows = (await db.execute(select(Movie).where(Movie.id.in_(sampled_ids)))).scalars().all()
+            by_id = {m.id: m for m in rows}
+            picks = [by_id[mid] for mid in sampled_ids if mid in by_id]
+    if genres or production_companies:
         return picks[:CATALOGUE_SELECTION_SIZE]
 
     seen_genres: set[str] = set()
@@ -247,7 +297,12 @@ async def relax_and_trim_results(
     gated = [r for r in raw_results if _passes_basic_quality(r, safe_mode=intent.safe_mode)]
     dense_hits = [r for r in gated if not r.get("lexical_match")]
     lexical_hits = [r for r in gated if r.get("lexical_match")]
-    trimmed = trim_to_relevant(dense_hits) + trim_to_relevant(lexical_hits)
+    # Explicit studio or crew queries narrow to an entity pool where semantic similarity
+    # to generic anchors like "Horror" or "films" shouldn't drop canonical matches at an 85% cliff.
+    apply_cliff = not (intent.production_companies or intent.crew_name)
+    trimmed = (trim_to_relevant(dense_hits) if apply_cliff else dense_hits) + (
+        trim_to_relevant(lexical_hits) if apply_cliff else lexical_hits
+    )
 
     relaxed_dimension: Optional[str] = None
     cosines = [r.get("score") or 0.0 for r in trimmed]
