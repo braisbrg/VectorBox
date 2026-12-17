@@ -293,6 +293,7 @@ async def test_preferences_min_vbs_validation_set_and_reset(monkeypatch):
     import services.cache_service as cache_service
     inv_mock = AsyncMock()
     monkeypatch.setattr(cache_service, "invalidate_user_cache", inv_mock)
+    monkeypatch.setattr(users_router.limiter, "enabled", False)
 
     tok = TokenResponse(token="x", user_id=42, username="tester")
     req = Request({

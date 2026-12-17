@@ -301,11 +301,38 @@ async def mark_released_upcoming(db: AsyncSession) -> int:
     return result.rowcount
 
 
-async def run(strategy: str, limit: int, dry_run: bool, force: bool = False) -> None:
+async def sync_refreshed_qdrant_payloads(qdrant, movies: list[Movie]) -> int:
+    """Sync Qdrant payloads for refreshed movies in chunks of 100 without overwriting vectors."""
+    from qdrant_client import models as qm
+    from models.external_schemas import qdrant_payload
+
+    ops = [
+        qm.SetPayloadOperation(
+            set_payload=qm.SetPayload(payload=qdrant_payload(m), points=[int(m.tmdb_id)])
+        )
+        for m in movies
+        if getattr(m, "tmdb_id", None) is not None
+    ]
+    if not ops:
+        return 0
+    for i in range(0, len(ops), 100):
+        await qdrant.client.batch_update_points(
+            collection_name=qdrant.COLLECTION_NAME,
+            update_operations=ops[i : i + 100],
+            wait=True,
+        )
+    return len(ops)
+
+
+async def run(strategy: str, limit: int, dry_run: bool, force: bool = False, sync_qdrant: bool = True) -> None:
     strategies = ["recent", "mid", "classic"] if strategy == "all" else [strategy]
 
     tmdb = TMDBClient()
     omdb = OMDbClient()
+    qdrant = None
+    if sync_qdrant and not dry_run:
+        from services.qdrant_service import QdrantService
+        qdrant = QdrantService()
 
     try:
         if not dry_run:
@@ -325,16 +352,23 @@ async def run(strategy: str, limit: int, dry_run: bool, force: bool = False) -> 
                     continue
 
                 updated = 0
+                refreshed_movies: list[Movie] = []
                 for movie in movies:
                     ok = await refresh_movie(movie, tmdb, omdb)
                     if ok:
                         updated += 1
+                        refreshed_movies.append(movie)
 
                 await db.commit()
+                if sync_qdrant and qdrant is not None and refreshed_movies:
+                    synced = await sync_refreshed_qdrant_payloads(qdrant, refreshed_movies)
+                    logger.info(f"[{s}] Synced {synced} payloads to Qdrant")
                 logger.info(f"[{s}] Refreshed {updated}/{len(movies)} movies")
     finally:
         await tmdb.aclose()
         await omdb.close()
+        if qdrant is not None:
+            await qdrant.aclose()
 
 
 def main():
@@ -353,9 +387,10 @@ def main():
         help="Ignore last_metadata_refresh threshold and re-fetch every film in the cohort. "
              "Use to recover from incomplete refreshes (e.g. when a previous bug skipped a field).",
     )
+    parser.add_argument("--no-qdrant", action="store_true", help="Skip syncing refreshed payloads to Qdrant")
     args = parser.parse_args()
 
-    asyncio.run(run(args.strategy, args.limit, args.dry_run, force=args.force))
+    asyncio.run(run(args.strategy, args.limit, args.dry_run, force=args.force, sync_qdrant=not args.no_qdrant))
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@ import re
 import shutil
 import argparse
 import subprocess
-import requests
+import httpx
 import glob
 import zipfile
 import logging
@@ -137,7 +137,7 @@ def restore_qdrant(snapshot_file, dry_run=False):
     # 1. Delete existing collection
     delete_url = f"{QDRANT_URL}/collections/{COLLECTION_NAME}"
     try:
-        resp = requests.delete(delete_url, timeout=60)
+        resp = httpx.delete(delete_url, timeout=60.0)
         # Even if 404, we proceed. It might not exist.
         if resp.status_code not in (200, 404):
             logger.warning(f"Failed to delete existing collection. Status: {resp.status_code}")
@@ -152,7 +152,7 @@ def restore_qdrant(snapshot_file, dry_run=False):
     try:
         with open(snapshot_file, 'rb') as f:
             files = {'snapshot': (snapshot_file.name, f)}
-            resp = requests.post(upload_url, files=files, timeout=300)
+            resp = httpx.post(upload_url, files=files, timeout=300.0)
             resp.raise_for_status()
         logger.info("Qdrant restoration completed.")
         return True

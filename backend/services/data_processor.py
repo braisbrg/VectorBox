@@ -1,14 +1,33 @@
-import zipfile
+import csv
+from datetime import date, datetime
 import io
-import pandas as pd
 import logging
-from typing import Dict, List, Tuple, Optional
-from datetime import datetime
+import math
+from typing import Dict, List, Optional, Tuple
+import zipfile
 from fastapi import UploadFile, HTTPException
 
 from services.csv_parser import CSVParser
 
 logger = logging.getLogger(__name__)
+
+
+def _is_missing(value) -> bool:
+    """Return True for None, float NaN, or blank/'nan' strings (matches pandas null semantics for CSV cells)."""
+    if value is None:
+        return True
+    if isinstance(value, float):
+        return math.isnan(value)
+    if isinstance(value, str):
+        s = value.strip()
+        return not s or s.lower() == "nan"
+    return False
+
+
+def _read_csv_rows(buf: io.BytesIO) -> List[Dict[str, str]]:
+    """Decode a UTF-8 (optional BOM) CSV buffer into a list of row dicts via stdlib csv."""
+    text_stream = io.TextIOWrapper(buf, encoding="utf-8-sig", newline="")
+    return list(csv.DictReader(text_stream))
 
 class DataProcessor:
     REQUIRED_FILES = ['ratings.csv', 'watchlist.csv', 'watched.csv']
@@ -63,8 +82,7 @@ class DataProcessor:
                 if 'ratings.csv' in file_list:
                     buf, used = DataProcessor._read_zip_entry(z, 'ratings.csv', remaining)
                     remaining -= used
-                    ratings_df = pd.read_csv(buf)
-                    DataProcessor._process_ratings(ratings_df, movies_map)
+                    DataProcessor._process_ratings(_read_csv_rows(buf), movies_map)
                 else:
                     errors.append("ratings.csv not found in ZIP")
 
@@ -72,37 +90,32 @@ class DataProcessor:
                 if 'watchlist.csv' in file_list:
                     buf, used = DataProcessor._read_zip_entry(z, 'watchlist.csv', remaining)
                     remaining -= used
-                    watchlist_df = pd.read_csv(buf)
-                    DataProcessor._process_watchlist(watchlist_df, movies_map)
+                    DataProcessor._process_watchlist(_read_csv_rows(buf), movies_map)
 
                 # 3. Process Watched (History)
                 if 'watched.csv' in file_list:
                     buf, used = DataProcessor._read_zip_entry(z, 'watched.csv', remaining)
                     remaining -= used
-                    watched_df = pd.read_csv(buf)
-                    DataProcessor._process_watched(watched_df, movies_map)
+                    DataProcessor._process_watched(_read_csv_rows(buf), movies_map)
 
                 # 4. Process Diary (Accurate Watch Dates + rewatch count)
                 if 'diary.csv' in file_list:
                     buf, used = DataProcessor._read_zip_entry(z, 'diary.csv', remaining)
                     remaining -= used
-                    diary_df = pd.read_csv(buf)
-                    DataProcessor._process_diary(diary_df, movies_map)
+                    DataProcessor._process_diary(_read_csv_rows(buf), movies_map)
 
                 # 5. Process Reviews (optional)
                 if 'reviews.csv' in file_list:
                     buf, used = DataProcessor._read_zip_entry(z, 'reviews.csv', remaining)
                     remaining -= used
-                    reviews_df = pd.read_csv(buf)
-                    DataProcessor._process_reviews(reviews_df, movies_map)
+                    DataProcessor._process_reviews(_read_csv_rows(buf), movies_map)
 
                 # 6. Process Likes — ALWAYS LAST so is_liked is never overwritten
                 likes_file = next((f for f in file_list if 'likes/films.csv' in f or f == 'likes.csv'), None)
                 if likes_file:
                     buf, used = DataProcessor._read_zip_entry(z, likes_file, remaining)
                     remaining -= used
-                    likes_df = pd.read_csv(buf)
-                    DataProcessor._process_likes(likes_df, movies_map)
+                    DataProcessor._process_likes(_read_csv_rows(buf), movies_map)
 
         except HTTPException:
             raise
@@ -125,48 +138,62 @@ class DataProcessor:
 
     @staticmethod
     def _title(row) -> str:
-        return str(row.get('Name', '')).strip()[:DataProcessor.MAX_TITLE]
+        raw = row.get('Name', '')
+        return "" if _is_missing(raw) else str(raw).strip()[:DataProcessor.MAX_TITLE]
 
     @staticmethod
     def _year(row):
-        try:
-            year = int(float(row['Year'])) if pd.notna(row.get('Year')) else None
-        except (ValueError, TypeError, KeyError):
+        raw = row.get('Year')
+        if _is_missing(raw):
             return None
-        return year if year is not None and 1800 <= year <= 2100 else None
+        try:
+            fval = float(raw)
+            if not math.isfinite(fval):
+                return None
+            year = int(fval)
+        except (ValueError, TypeError):
+            return None
+        return year if 1800 <= year <= 2100 else None
 
     @staticmethod
     def _rating(row, col: str = 'Rating'):
-        """0-5 or None. The range test also rejects inf/-inf/nan (every
-        comparison against nan is False), so no separate isfinite check."""
-        try:
-            value = float(row[col]) if pd.notna(row.get(col)) else None
-        except (ValueError, TypeError, KeyError):
+        """0-5 or None (rejects NaN, +/-inf, and out-of-range values)."""
+        raw = row.get(col)
+        if _is_missing(raw):
             return None
-        return value if value is not None and 0 <= value <= 5 else None
+        try:
+            value = float(raw)
+        except (ValueError, TypeError):
+            return None
+        return value if math.isfinite(value) and 0 <= value <= 5 else None
 
     @staticmethod
     def _review(value):
-        return str(value)[:DataProcessor.MAX_REVIEW] if pd.notna(value) else None
+        return str(value)[:DataProcessor.MAX_REVIEW] if not _is_missing(value) else None
 
     @staticmethod
     def _get_key(row) -> str:
-        title = str(row.get('Name', '') or '').strip()
-        if not title or title == 'nan':
+        raw_name = row.get('Name', '')
+        if _is_missing(raw_name):
             return ""
+        title = str(raw_name).strip()
         raw_year = row.get('Year', '')
-        try:
-            year = str(int(float(raw_year))) if pd.notna(raw_year) and str(raw_year) not in ('', 'nan') else ''
-        except (ValueError, TypeError):
+        if _is_missing(raw_year):
             year = ''
+        else:
+            try:
+                fval = float(raw_year)
+                year = str(int(fval)) if math.isfinite(fval) else ''
+            except (ValueError, TypeError):
+                year = ''
         return f"{title}_{year}"
 
     @staticmethod
     def _raw_uri(raw_uri) -> Optional[str]:
-        if not raw_uri or (isinstance(raw_uri, float) and pd.isna(raw_uri)):
+        if _is_missing(raw_uri):
             return None
         s = str(raw_uri).strip()
-        return s if s and s.lower() != 'nan' else None
+        return s or None
 
     @staticmethod
     def _merge_uri_fields(target: Dict, row) -> None:
@@ -182,17 +209,17 @@ class DataProcessor:
     @staticmethod
     def _parse_date(date_str: Optional[str]):
         """Parse YYYY-MM-DD string to python date object"""
-        if pd.isna(date_str) or not date_str:
+        if _is_missing(date_str):
             return None
         try:
-            return datetime.strptime(str(date_str), '%Y-%m-%d').date()
+            return datetime.strptime(str(date_str).strip(), '%Y-%m-%d').date()
         except ValueError:
             return None
 
     @staticmethod
     def _normalize_uri(raw_uri) -> Optional[str]:
         """Normalize a raw Letterboxd URI to canonical form. Returns None for short/unresolvable URLs."""
-        if not raw_uri or (isinstance(raw_uri, float) and pd.isna(raw_uri)):
+        if _is_missing(raw_uri):
             return None
         return CSVParser.normalize_letterboxd_uri(str(raw_uri))
 
@@ -215,21 +242,23 @@ class DataProcessor:
         return entry
 
     @staticmethod
-    def _process_ratings(df: pd.DataFrame, movies_map: Dict):
-        for _, row in df.iterrows():
+    def _process_ratings(rows: List[Dict], movies_map: Dict):
+        for row in rows:
             key = DataProcessor._get_key(row)
-            if not key: continue
+            if not key:
+                continue
             # ratings.csv 'Date' is rating date, not watch date; leave watched_date NULL.
             movies_map[key] = DataProcessor._base_entry(row, rating=DataProcessor._rating(row))
 
     @staticmethod
-    def _process_watchlist(df: pd.DataFrame, movies_map: Dict):
+    def _process_watchlist(rows: List[Dict], movies_map: Dict):
         # Store CSV Date as watchlist_rank (1 = most recently added) to match RSS scrape ordering.
-        ranks = DataProcessor._watchlist_ranks(df)
+        ranks = DataProcessor._watchlist_ranks(rows)
 
-        for idx, row in df.iterrows():
+        for idx, row in enumerate(rows):
             key = DataProcessor._get_key(row)
-            if not key: continue
+            if not key:
+                continue
 
             if key not in movies_map:
                 movies_map[key] = DataProcessor._base_entry(
@@ -241,21 +270,27 @@ class DataProcessor:
                 DataProcessor._merge_uri_fields(movies_map[key], row)
 
     @staticmethod
-    def _watchlist_ranks(df: pd.DataFrame) -> Dict:
+    def _watchlist_ranks(rows: List[Dict]) -> Dict[int, int]:
         """Watchlist rank per CSV row (1 = most recently added), breaking same-day ties by file tail."""
-        pos = list(range(len(df)))
-        dates = pd.to_datetime(df['Date'], errors='coerce') if 'Date' in df.columns else pd.Series([pd.NaT] * len(df), index=df.index)
-        order = pd.DataFrame({"d": dates, "i": pos}, index=df.index).sort_values(
-            ["d", "i"], ascending=[False, False], na_position="last"
-        ).index
+        indexed = list(range(len(rows)))
+        order = sorted(
+            indexed,
+            key=lambda i: (
+                (1, d, i)
+                if (d := DataProcessor._parse_date(rows[i].get("Date"))) is not None
+                else (0, date.min, i)
+            ),
+            reverse=True,
+        )
         return {idx: rank for rank, idx in enumerate(order, 1)}
 
     @staticmethod
-    def _process_likes(df: pd.DataFrame, movies_map: Dict):
+    def _process_likes(rows: List[Dict], movies_map: Dict):
         """Additive merge only — runs LAST so is_liked is never overwritten."""
-        for _, row in df.iterrows():
+        for row in rows:
             key = DataProcessor._get_key(row)
-            if not key: continue
+            if not key:
+                continue
 
             if key in movies_map:
                 movies_map[key]["is_liked"] = True
@@ -264,10 +299,11 @@ class DataProcessor:
                 movies_map[key] = DataProcessor._base_entry(row, is_liked=True)
 
     @staticmethod
-    def _process_watched(df: pd.DataFrame, movies_map: Dict):
-        for _, row in df.iterrows():
+    def _process_watched(rows: List[Dict], movies_map: Dict):
+        for row in rows:
             key = DataProcessor._get_key(row)
-            if not key: continue
+            if not key:
+                continue
 
             if key in movies_map:
                 movies_map[key]["is_watched"] = True
@@ -277,11 +313,12 @@ class DataProcessor:
                 movies_map[key] = DataProcessor._base_entry(row)
 
     @staticmethod
-    def _process_diary(df: pd.DataFrame, movies_map: Dict):
+    def _process_diary(rows: List[Dict], movies_map: Dict):
         """Each row in diary.csv is one diary entry (subsequent entries bump watch_count)."""
-        for _, row in df.iterrows():
+        for row in rows:
             key = DataProcessor._get_key(row)
-            if not key: continue
+            if not key:
+                continue
 
             # Use only 'Watched Date' (never diary log 'Date').
             watched_date = DataProcessor._parse_date(row.get('Watched Date'))
@@ -305,13 +342,15 @@ class DataProcessor:
                 )
 
     @staticmethod
-    def _process_reviews(df: pd.DataFrame, movies_map: Dict):
-        for _, row in df.iterrows():
+    def _process_reviews(rows: List[Dict], movies_map: Dict):
+        for row in rows:
             key = DataProcessor._get_key(row)
-            if not key: continue
+            if not key:
+                continue
 
             review_text = row.get('Review')
-            if pd.isna(review_text): continue
+            if _is_missing(review_text):
+                continue
 
             if key in movies_map:
                 movies_map[key]["review"] = DataProcessor._review(review_text)

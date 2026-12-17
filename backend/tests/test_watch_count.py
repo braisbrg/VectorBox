@@ -9,7 +9,6 @@ guard the contract going forward.
 Pure-Python tests against `DataProcessor._process_diary` for the ZIP path,
 and an inline simulation of the RSS upsert decision for the RSS path.
 """
-import pandas as pd
 import pytest
 
 from services.data_processor import DataProcessor
@@ -27,39 +26,39 @@ def _diary_row(name, year, watched_date, rating=None, uri=None):
 
 
 def test_diary_single_entry_yields_watch_count_one():
-    df = pd.DataFrame([_diary_row("Howl's Moving Castle", 2004, "2026-04-02", rating=5.0)])
+    rows = [_diary_row("Howl's Moving Castle", 2004, "2026-04-02", rating=5.0)]
     movies = {}
-    DataProcessor._process_diary(df, movies)
+    DataProcessor._process_diary(rows, movies)
     key = next(iter(movies))
     assert movies[key]["watch_count"] == 1
 
 
 def test_diary_three_entries_same_film_yield_watch_count_three():
     """Three diary entries for the same film (rewatched twice) → watch_count=3."""
-    df = pd.DataFrame([
+    rows = [
         _diary_row("Spirited Away", 2001, "2024-01-01"),
         _diary_row("Spirited Away", 2001, "2025-06-15"),
         _diary_row("Spirited Away", 2001, "2026-02-20"),
-    ])
+    ]
     movies = {}
-    DataProcessor._process_diary(df, movies)
+    DataProcessor._process_diary(rows, movies)
     key = next(iter(movies))
     assert movies[key]["watch_count"] == 3
 
 
 def test_diary_processing_is_idempotent_in_memory():
-    """Re-processing the same diary df should yield the same watch_count
+    """Re-processing the same diary rows should yield the same watch_count
     (proves the in-memory pass is deterministic; the upsert layer overwrites
     watch_count with `excluded.watch_count` so re-uploading the same ZIP
     does NOT double-count)."""
-    df = pd.DataFrame([
+    rows = [
         _diary_row("Pan's Labyrinth", 2006, "2024-03-01"),
         _diary_row("Pan's Labyrinth", 2006, "2025-08-12"),
-    ])
+    ]
     first_pass = {}
-    DataProcessor._process_diary(df, first_pass)
+    DataProcessor._process_diary(rows, first_pass)
     second_pass = {}
-    DataProcessor._process_diary(df, second_pass)
+    DataProcessor._process_diary(rows, second_pass)
     key = next(iter(first_pass))
     assert first_pass[key]["watch_count"] == second_pass[key]["watch_count"] == 2
 
@@ -79,8 +78,8 @@ def test_diary_after_ratings_seed_does_not_double_count_first_entry():
             "letterboxd_uri": None,
         }
     }
-    df = pd.DataFrame([_diary_row("Howl's Moving Castle", 2004, "2026-04-02", rating=5.0)])
-    DataProcessor._process_diary(df, movies)
+    rows = [_diary_row("Howl's Moving Castle", 2004, "2026-04-02", rating=5.0)]
+    DataProcessor._process_diary(rows, movies)
     # First diary entry is the same viewing as the ratings.csv seed → still 1.
     assert len(movies) == 1, "Diary processing must not create a duplicate key"
     key = next(iter(movies))
@@ -100,11 +99,11 @@ def test_diary_rewatch_after_ratings_seed_increments_correctly():
             "letterboxd_uri": None,
         }
     }
-    df = pd.DataFrame([
+    rows = [
         _diary_row("Spirited Away", 2001, "2024-01-01"),
         _diary_row("Spirited Away", 2001, "2025-06-15"),
-    ])
-    DataProcessor._process_diary(df, movies)
+    ]
+    DataProcessor._process_diary(rows, movies)
     assert len(movies) == 1, "Diary processing must not create a duplicate key"
     key = next(iter(movies))
     # 1 (ratings seed) + 1 (rewatch only — first diary entry is the same viewing) = 2
