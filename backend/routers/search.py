@@ -5,7 +5,7 @@ import unicodedata
 from typing import Dict, List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, constr
-from sqlalchemy import case, func, nulls_last, or_, select
+from sqlalchemy import any_, case, func, nulls_last, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import get_db
@@ -69,11 +69,36 @@ router = APIRouter()
 TRY_MAX_QUERY_LENGTH = 140
 
 
+CLEARABLE_INTENT_FILTERS = Literal[
+    "reference_movie",
+    "include_genres",
+    "year_min",
+    "year_max",
+    "min_runtime_minutes",
+    "max_runtime_minutes",
+    "min_rating",
+    "min_vectorbox_score",
+    "popularity_vibe",
+    "original_language",
+    "countries",
+    "spoken_languages",
+    "awards_contains",
+    "production_companies",
+    "crew_role",
+    "crew_name",
+    "mpaa_ratings",
+    "min_oscar_wins",
+    "min_imdb_rating",
+    "min_metacritic",
+]
+
+
 class SearchRequest(BaseModel):
     query: constr(min_length=1, max_length=500)
     use_deep_analysis: Optional[bool] = False
     country_code: Optional[str] = Field("ES", pattern=r"^[A-Za-z]{2}$")
     forced_intent: Optional[MovieSearchIntent] = None
+    cleared_filters: Optional[List[CLEARABLE_INTENT_FILTERS]] = None
     watchlist: Optional[bool] = False
 
 
@@ -84,6 +109,7 @@ class PublicSearchRequest(BaseModel):
     query: constr(min_length=1, max_length=500)
     use_deep_analysis: Optional[bool] = False
     country_code: Optional[str] = Field("ES", pattern=r"^[A-Za-z]{2}$")
+    cleared_filters: Optional[List[CLEARABLE_INTENT_FILTERS]] = None
     watchlist: Optional[bool] = False
 
 
@@ -143,6 +169,20 @@ _DIRECTOR_PREFIX_RE = re.compile(
 )
 
 
+def _dominant_director_name(rows: list, low: str) -> Optional[str]:
+    """Return canonical director name when `rows` unambiguously point to one filmmaker."""
+    if not rows:
+        return None
+    matched = {n for m in rows for n in (m.directors or []) if low in n.lower()}
+    if len(matched) == 1:
+        return next(iter(matched))
+    if _names_one_director([m.directors for m in rows[:8]], low):
+        top8 = {n for m in rows[:8] for n in (m.directors or []) if low in n.lower()}
+        if len(top8) == 1:
+            return next(iter(top8))
+    return None
+
+
 async def _try_director_fast_path(
     db: AsyncSession,
     query: str,
@@ -171,25 +211,25 @@ async def _try_director_fast_path(
     if watchlist_ids:
         stmt = stmt.where(Movie.tmdb_id.in_(watchlist_ids))
     rows = (await db.execute(stmt)).scalars().all()
-    if not rows:
+    director_name = _dominant_director_name(rows, low)
+    if not director_name:
         return None
-
-    matched = {n for m in rows for n in (m.directors or []) if low in n.lower()}
-    if len(matched) != 1:
-        return None
-    director_name = next(iter(matched))
     exact_full = director_name.lower() == low
-    single_token_ok = len(stripped.split()) == 1 and _names_one_director([m.directors for m in rows], low)
+    single_token_ok = len(stripped.split()) == 1 and any(
+        part.lower().startswith(low) for part in director_name.split()
+    )
     if not (exact_full or single_token_ok):
         return None
 
     excluded = set(watched_tmdb_ids or [])
-    picks = [m for m in rows if m.tmdb_id not in excluded][:12]
+    picks = [m for m in rows if director_name in (m.directors or []) and m.tmdb_id not in excluded][:12]
     if len(picks) < 2:
         return None
     return SearchResponse(
         results=_catalogue_results(picks),
         intent={
+            "crew_role": "director",
+            "crew_name": director_name,
             "semantic_query": f"Directed by {director_name}",
             "reasoning": f"Director fast-path: {director_name}",
         },
@@ -296,12 +336,34 @@ async def _resolve_crew_tmdb_ids(
     return [int(tid) for tid in rows if tid is not None]
 
 
+async def _resolve_single_director_best_film(db: AsyncSession, needle: str) -> Optional[Movie]:
+    """Return top-VBS film if `needle` unambiguously identifies one quality-gated director."""
+    cleaned = (needle or "").strip()
+    if len(cleaned) < 4 or len(cleaned.split()) > 4 or any(ch.isdigit() for ch in cleaned):
+        return None
+    stmt = (
+        select(Movie)
+        .where(*movie_quality_gate(), func.array_to_string(Movie.directors, "|").icontains(cleaned, autoescape=True))
+        .order_by(nulls_last(Movie.vectorbox_score.desc()))
+        .limit(24)
+    )
+    rows = (await db.execute(stmt)).scalars().all()
+    person = _dominant_director_name(rows, cleaned.lower())
+    if not person:
+        return None
+    return next((r for r in rows if person in (r.directors or [])), rows[0])
+
+
 async def _pick_reference_movie(db: AsyncSession, needle: str, *, substring: bool):
     """Best-scored matching movie for `needle` (plain pass, then accent/punctuation-folded)."""
     hit = await _lookup(db, needle, substring=substring, folded=False)
-    if hit is not None:
-        return hit
-    return await _lookup(db, needle, substring=substring, folded=True)
+    if hit is None:
+        hit = await _lookup(db, needle, substring=substring, folded=True)
+    if substring and (hit is None or (hit.vote_count or 0) < 50):
+        director_top = await _resolve_single_director_best_film(db, needle)
+        if director_top is not None:
+            return director_top
+    return hit
 
 
 def _normalize_needle(s: str) -> str:
@@ -335,7 +397,7 @@ async def _lookup(db: AsyncSession, needle: str, *, substring: bool, folded: boo
 
     result = await db.execute(
         select(Movie)
-        .where(or_(*conditions))
+        .where(Movie.is_excluded.is_(False), Movie.is_upcoming.is_(False), or_(*conditions))
         .order_by(case((exact_clause, 0), else_=1), nulls_last(Movie.vectorbox_score.desc()))
         .limit(1)
     )
@@ -377,43 +439,71 @@ async def _run_natural_search(
             )
             watched_tmdb_ids = [r[0] for r in watched_rows.all() if r[0] is not None]
 
-        # 0. Exact title -> Item-to-item shortcut (free, no LLM).
-        if _could_be_exact_title(search_req.query):
-            local_movie = await _pick_reference_movie(db, search_req.query, substring=False)
-            if local_movie:
-                res = await _item_to_item_search(
-                    local_movie.tmdb_id, local_movie.title, qdrant, watchlist_ids, watched_tmdb_ids
-                )
-                if res:
-                    return res
-            else:
-                tmdb_hits = (await tmdb._make_request("/search/movie", {"query": search_req.query}) or {}).get("results") or []
-                if tmdb_hits and tmdb_hits[0]["title"].lower() == search_req.query.lower():
-                    res = await _item_to_item_search(
-                        tmdb_hits[0]["id"], tmdb_hits[0]["title"], qdrant, watchlist_ids, watched_tmdb_ids
-                    )
-                    if res:
-                        return res
+        cleared = set(search_req.cleared_filters or [])
 
-        # 1. Parse intent (forced_intent -> deterministic fast-paths -> cached/semantic/LLM)
+        # 0-1. Parse intent (forced_intent -> crew/simple fast-paths -> exact-title vs director -> cached/LLM)
         if search_req.forced_intent:
             intent = search_req.forced_intent
         else:
-            director_res = await _try_director_fast_path(db, search_req.query, watchlist_ids, watched_tmdb_ids)
-            if director_res is not None:
-                return director_res
-            crew_res = await _try_crew_fast_path(db, search_req.query, watchlist_ids, watched_tmdb_ids)
-            if crew_res is not None:
-                return crew_res
+            if "crew_name" not in cleared and "crew_role" not in cleared:
+                crew_res = await _try_crew_fast_path(db, search_req.query, watchlist_ids, watched_tmdb_ids)
+                if crew_res is not None:
+                    return crew_res
+                if _DIRECTOR_PREFIX_RE.match(search_req.query.strip()):
+                    dir_pref = await _try_director_fast_path(db, search_req.query, watchlist_ids, watched_tmdb_ids)
+                    if dir_pref is not None:
+                        return dir_pref
+
             simple_intent = try_parse_simple_intent(search_req.query)
-            if simple_intent is not None:
+            # Keep bare "Fantasia" eligible for Disney's 1940 film lookup; unambiguous genre/studio/era phrases take fast-path first.
+            prefer_exact_fantasia = (search_req.query or "").strip().lower() == "fantasia"
+            if simple_intent is not None and not prefer_exact_fantasia:
                 intent = simple_intent
             else:
-                try:
-                    intent = await parse_user_intent_cached(redis, search_req.query, embedding_service=embedding_service)
-                except Exception as e:
-                    logger.warning(f"Groq intent parsing failed, falling back: {e}")
-                    intent = extract_local_fallback_intent(search_req.query, "LLM unavailable")
+                if "reference_movie" not in cleared and _could_be_exact_title(search_req.query):
+                    local_movie = await _pick_reference_movie(db, search_req.query, substring=False)
+                    director_res = None if "crew_name" in cleared else await _try_director_fast_path(
+                        db, search_req.query, watchlist_ids, watched_tmdb_ids
+                    )
+                    if director_res is not None and (
+                        _DIRECTOR_PREFIX_RE.match(search_req.query.strip())
+                        or local_movie is None
+                        or "Documentary" in (local_movie.genres or [])
+                        or (local_movie.vote_count or 0) < 2500
+                        or (local_movie.vectorbox_score or 0) < 70
+                    ):
+                        return director_res
+                    if local_movie:
+                        res = await _item_to_item_search(
+                            local_movie.tmdb_id, local_movie.title, qdrant, watchlist_ids, watched_tmdb_ids
+                        )
+                        if res:
+                            return res
+                    elif not _DIRECTOR_PREFIX_RE.match(search_req.query.strip()):
+                        tmdb_hits = (await tmdb._make_request("/search/movie", {"query": search_req.query}) or {}).get("results") or []
+                        if tmdb_hits and tmdb_hits[0]["title"].lower() == search_req.query.lower():
+                            res = await _item_to_item_search(
+                                tmdb_hits[0]["id"], tmdb_hits[0]["title"], qdrant, watchlist_ids, watched_tmdb_ids
+                            )
+                            if res:
+                                return res
+
+                if simple_intent is not None:
+                    intent = simple_intent
+                else:
+                    try:
+                        intent = await parse_user_intent_cached(redis, search_req.query, embedding_service=embedding_service)
+                    except Exception as e:
+                        logger.warning(f"Groq intent parsing failed, falling back: {e}")
+                        intent = extract_local_fallback_intent(search_req.query, "LLM unavailable")
+
+        if cleared:
+            intent = intent.model_copy(deep=True)
+            for field_name in cleared:
+                if field_name == "popularity_vibe":
+                    intent.popularity_vibe = "any"
+                elif hasattr(intent, field_name):
+                    setattr(intent, field_name, None)
 
         if intent.reference_movie:
             ref_movie = await _pick_reference_movie(db, intent.reference_movie, substring=True)
@@ -459,7 +549,7 @@ async def _run_natural_search(
                 watchlist_ids=watchlist_ids,
                 watched_tmdb_ids=watched_tmdb_ids,
                 mpaa_ratings=intent.mpaa_ratings,
-                exclude_genres=["Horror"] if intent.audience_request else None,
+                exclude_genres=["Horror", "Documentary"] if intent.audience_request else ["Documentary"],
                 production_companies=intent.production_companies,
             )
             if picks:
@@ -712,7 +802,7 @@ async def autocomplete_search(
         )
         total = await db.scalar(
             select(func.count()).select_from(
-                select(Movie.id).where(Movie.directors.any(person_name), Movie.is_excluded.is_(False)).subquery()
+                select(Movie.id).where(any_(Movie.directors) == person_name, Movie.is_excluded.is_(False)).subquery()
             )
         )
         profile_path = None

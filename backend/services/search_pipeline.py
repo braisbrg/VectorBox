@@ -9,11 +9,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from models.database import Movie
 from services.magic_search_ranking import (
     OPEN_REQUEST_MIN_VBS,
+    RELAX_TOP_COSINE_FLOOR,
     RELAXED_MIN_ROW,
     SEARCH_RESULT_LIMIT,
     compute_relevance,
     is_low_confidence,
     movie_passes_post_filter,
+    needs_era_or_country_relaxation,
     relaxable_dimension,
     relaxed_filters,
     search_fetch_limit,
@@ -170,8 +172,9 @@ async def catalogue_selection(
 
     if top_ranked:
         q = select(Movie).where(*conds)
-        picks = (await db.execute(q.order_by(Movie.vectorbox_score.desc().nulls_last()).limit(CATALOGUE_SELECTION_POOL))).scalars().all()
-        picks = random.sample(picks, min(len(picks), CATALOGUE_SELECTION_POOL))
+        picks = list((await db.execute(q.order_by(Movie.vectorbox_score.desc().nulls_last()).limit(CATALOGUE_SELECTION_POOL))).scalars().all())
+        if not production_companies:
+            picks = random.sample(picks, min(len(picks), CATALOGUE_SELECTION_POOL))
     else:
         from services.recommendation_engine import _sample_cached_movie_ids
         base_id_q = select(Movie.id).where(*conds)
@@ -305,9 +308,7 @@ async def relax_and_trim_results(
     )
 
     relaxed_dimension: Optional[str] = None
-    cosines = [r.get("score") or 0.0 for r in trimmed]
-    needs_relax = len(trimmed) < RELAXED_MIN_ROW or is_low_confidence(cosines)
-    if needs_relax:
+    if needs_era_or_country_relaxation(trimmed):
         dimension = relaxable_dimension(intent)
         if dimension:
             seen_ids = {int(r.get("metadata", {}).get("tmdb_id") or r["movie_id"]) for r in trimmed}
@@ -343,10 +344,18 @@ async def relax_and_trim_results(
                         extra.append(r)
                         seen_extra.add(tid)
             if extra:
-                for r in extra:
-                    r["outside_filters"] = dimension
-                relaxed_dimension = dimension
-                trimmed = trimmed + extra
+                best_inbox = max((r.get("score") or 0.0 for r in trimmed), default=0.0)
+                best_extra = max((r.get("score") or 0.0 for r in extra), default=0.0)
+                # Only trigger filler-triggered relaxation when relaxing genuinely raises relevance;
+                # cap weak in-box filler at 10 slots so rescued matches stay visible inside top-20.
+                top_filler_only = len(trimmed) >= RELAXED_MIN_ROW and best_inbox < RELAX_TOP_COSINE_FLOOR
+                if not top_filler_only or best_extra >= best_inbox + 0.04:
+                    if top_filler_only and len(trimmed) > SEARCH_RESULT_LIMIT // 2:
+                        trimmed = sorted(trimmed, key=lambda r: r.get("score") or 0.0, reverse=True)[: SEARCH_RESULT_LIMIT // 2]
+                    for r in extra:
+                        r["outside_filters"] = dimension
+                    relaxed_dimension = dimension
+                    trimmed = trimmed + extra
 
     return trimmed, relaxed_dimension
 

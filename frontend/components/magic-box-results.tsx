@@ -36,12 +36,22 @@ export interface SearchIntent {
     min_runtime_minutes?: number | null;
     max_runtime_minutes?: number | null;
     min_rating?: number | null;
+    min_vectorbox_score?: number | null;
     popularity_vibe?: string | null;
     original_language?: string | null;
     reference_movie?: string | null;
     quality_gate_bypass?: boolean;
+    countries?: string[] | null;
+    spoken_languages?: string[] | null;
+    awards_contains?: string[] | null;
+    production_companies?: string[] | null;
+    crew_role?: string | null;
+    crew_name?: string | null;
+    mpaa_ratings?: string[] | null;
+    min_oscar_wins?: number | null;
+    min_imdb_rating?: number | null;
+    min_metacritic?: number | null;
     reasoning: string;
-    [k: string]: unknown;
 }
 
 export interface Chip {
@@ -53,8 +63,18 @@ export interface Chip {
 export function intentToChips(intent: SearchIntent): Chip[] {
     const chips: Chip[] = [];
     if (intent.reference_movie) chips.push({ key: "REF", value: intent.reference_movie, clears: ["reference_movie"] });
+    if (intent.production_companies?.length)
+        chips.push({ key: "STUDIO", value: intent.production_companies.join(" · "), clears: ["production_companies"] });
+    if (intent.crew_name)
+        chips.push({
+            key: "CREW",
+            value: intent.crew_role ? `${intent.crew_role}: ${intent.crew_name}` : intent.crew_name,
+            clears: ["crew_role", "crew_name"],
+        });
     if (intent.include_genres?.length)
         chips.push({ key: "GENRE", value: intent.include_genres.join(" · ").toLowerCase(), clears: ["include_genres"] });
+    if (intent.countries?.length)
+        chips.push({ key: "COUNTRY", value: intent.countries.join(" · "), clears: ["countries"] });
     if (intent.year_min || intent.year_max)
         chips.push({ key: "ERA", value: `${intent.year_min ?? "…"}–${intent.year_max ?? "…"}`, clears: ["year_min", "year_max"] });
     if (intent.max_runtime_minutes || intent.min_runtime_minutes)
@@ -63,10 +83,21 @@ export function intentToChips(intent: SearchIntent): Chip[] {
             value: intent.max_runtime_minutes ? `<${intent.max_runtime_minutes} min` : `>${intent.min_runtime_minutes} min`,
             clears: ["max_runtime_minutes", "min_runtime_minutes"],
         });
-    if (intent.min_rating) chips.push({ key: "QUALITY", value: `≥${intent.min_rating}`, clears: ["min_rating"] });
+    if (intent.min_vectorbox_score)
+        chips.push({ key: "Q", value: `≥${Math.round(intent.min_vectorbox_score)}`, clears: ["min_vectorbox_score"] });
+    if (intent.min_rating) chips.push({ key: "RATING", value: `≥${intent.min_rating}`, clears: ["min_rating"] });
+    if (intent.min_imdb_rating) chips.push({ key: "IMDB", value: `≥${intent.min_imdb_rating}`, clears: ["min_imdb_rating"] });
+    if (intent.min_metacritic) chips.push({ key: "META", value: `≥${intent.min_metacritic}`, clears: ["min_metacritic"] });
+    if (intent.min_oscar_wins) chips.push({ key: "OSCARS", value: `≥${intent.min_oscar_wins}`, clears: ["min_oscar_wins"] });
+    if (intent.mpaa_ratings?.length)
+        chips.push({ key: "MPAA", value: intent.mpaa_ratings.join(" · "), clears: ["mpaa_ratings"] });
+    if (intent.awards_contains?.length)
+        chips.push({ key: "AWARDS", value: intent.awards_contains.join(" · "), clears: ["awards_contains"] });
     if (intent.popularity_vibe && intent.popularity_vibe !== "any")
         chips.push({ key: "VIBE", value: intent.popularity_vibe.replace("_", " "), clears: ["popularity_vibe"] });
     if (intent.original_language) chips.push({ key: "LANG", value: intent.original_language, clears: ["original_language"] });
+    if (intent.spoken_languages?.length)
+        chips.push({ key: "AUDIO", value: intent.spoken_languages.join(" · "), clears: ["spoken_languages"] });
     if (intent.semantic_query) chips.push({ key: "SEMANTIC", value: intent.semantic_query, clears: [] });
     return chips;
 }
