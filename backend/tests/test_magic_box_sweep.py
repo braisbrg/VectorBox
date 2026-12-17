@@ -1,0 +1,257 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import numpy as np
+import pytest
+from pydantic import ValidationError
+from sqlalchemy.dialects import postgresql
+
+import routers.search as search_router
+from models.database import Movie
+from services.magic_search_ranking import (
+    RELAX_TOP_COSINE_FLOOR,
+    needs_era_or_country_relaxation,
+)
+from services.nlp_search import MovieSearchIntent, finalize_intent
+from services.search_pipeline import catalogue_selection
+
+
+def test_public_search_request_allows_safe_cleared_filters_and_rejects_unsafe():
+    req = search_router.PublicSearchRequest(
+        query="terror de A24 de los 90",
+        cleared_filters=["year_min", "year_max", "production_companies"],
+    )
+    assert req.cleared_filters == ["year_min", "year_max", "production_companies"]
+
+    with pytest.raises(ValidationError):
+        search_router.PublicSearchRequest(query="x", forced_intent={"semantic_query": "x"})
+
+    for forbidden_field in ("safe_mode", "quality_gate_bypass", "open_request", "audience_request"):
+        with pytest.raises(ValidationError):
+            search_router.PublicSearchRequest(query="x", cleared_filters=[forbidden_field])
+
+
+def test_needs_era_or_country_relaxation_separates_filler_from_healthy():
+    filler_21 = [{"score": 0.4706 - i * 0.004} for i in range(21)]
+    assert needs_era_or_country_relaxation(filler_21) is True
+
+    healthy_12 = [{"score": 0.5182 - i * 0.008} for i in range(12)]
+    assert needs_era_or_country_relaxation(healthy_12) is False
+    assert RELAX_TOP_COSINE_FLOOR == pytest.approx(0.49)
+
+
+def _fake_db_with_rows(rows_per_call):
+    calls = {"n": 0}
+
+    async def execute(_stmt):
+        idx = min(calls["n"], len(rows_per_call) - 1)
+        calls["n"] += 1
+        batch = rows_per_call[idx]
+        return SimpleNamespace(
+            all=lambda: batch,
+            scalars=lambda: SimpleNamespace(
+                all=lambda: batch,
+                first=lambda: batch[0] if batch else None,
+            ),
+        )
+
+    return SimpleNamespace(execute=execute, scalar=AsyncMock(return_value=0))
+
+
+@pytest.mark.asyncio
+async def test_genre_and_studio_simple_queries_beat_exact_title_collisions(monkeypatch):
+    picked = {"called": False}
+
+    async def fail_if_called(*_a, **_kw):
+        picked["called"] = True
+        return Movie(tmdb_id=452000, title="Western", year=2017, vote_count=122, vectorbox_score=75.2, genres=["Drama"])
+
+    monkeypatch.setattr(search_router, "_pick_reference_movie", fail_if_called)
+    monkeypatch.setattr(search_router, "load_vocabulary", AsyncMock(return_value=set()))
+
+    qdrant = MagicMock()
+    qdrant.search_similar = AsyncMock(return_value=[
+        {"movie_id": 429, "score": 0.62, "metadata": {"tmdb_id": 429, "title": "The Good, the Bad and the Ugly", "year": 1966, "vote_count": 8000, "vote_average": 8.5, "genres": ["Western"], "poster_path": "/x.jpg", "overview": "Gunslinger"}},
+    ])
+    emb = MagicMock()
+    emb.generate_embedding = MagicMock(return_value=np.ones(768, dtype=np.float32))
+    tmdb = MagicMock()
+    tmdb._make_request = AsyncMock(return_value={"results": []})
+    db = _fake_db_with_rows([[Movie(tmdb_id=429, title="The Good, the Bad and the Ugly", year=1966, poster_path="/x.jpg", genres=["Western"], directors=["Sergio Leone"], vectorbox_score=91.0)]])
+
+    res = await search_router._run_natural_search(
+        search_router.SearchRequest(query="western"),
+        None, db, tmdb, qdrant, emb, redis=None,
+    )
+    assert picked["called"] is False
+    assert res.intent["include_genres"] == ["Western"]
+    assert res.results[0]["title"] == "The Good, the Bad and the Ugly"
+
+
+@pytest.mark.asyncio
+async def test_director_beats_low_vote_doc_or_biopic_but_iconic_film_wins(monkeypatch):
+    async def run_query(q, title_row, dir_rows):
+        monkeypatch.setattr(search_router, "_pick_reference_movie", AsyncMock(return_value=title_row))
+        db = _fake_db_with_rows([dir_rows])
+        qdrant = MagicMock()
+        qdrant.get_vector = AsyncMock(return_value=[0.1] * 768)
+        qdrant.search_similar = AsyncMock(return_value=[
+            {"movie_id": 999, "score": 0.72, "metadata": {"tmdb_id": 999, "title": "Neighbour", "year": 1995, "poster_path": "/p.jpg", "overview": "o", "genres": ["Drama"]}},
+        ])
+        tmdb = MagicMock()
+        emb = MagicMock()
+        return await search_router._run_natural_search(
+            search_router.SearchRequest(query=q),
+            None, db, tmdb, qdrant, emb, redis=None,
+        )
+
+    kurosawa_doc = Movie(tmdb_id=57024, title="Kurosawa", year=2000, vote_count=4, vectorbox_score=63.7, genres=["Documentary"])
+    kurosawa_films = [
+        Movie(tmdb_id=346, title="Seven Samurai", year=1954, directors=["Akira Kurosawa"], vectorbox_score=93.0, poster_path="/ss.jpg"),
+        Movie(tmdb_id=11645, title="Ran", year=1985, directors=["Akira Kurosawa"], vectorbox_score=91.0, poster_path="/ran.jpg"),
+    ]
+    res_k = await run_query("kurosawa", kurosawa_doc, kurosawa_films)
+    assert res_k.intent["crew_role"] == "director"
+    assert res_k.intent["crew_name"] == "Akira Kurosawa"
+    assert res_k.results[0]["title"] == "Seven Samurai"
+
+    hitchcock_biopic = Movie(tmdb_id=112336, title="Hitchcock", year=2012, vote_count=1690, vectorbox_score=57.0, genres=["Drama"])
+    hitchcock_films = [
+        Movie(tmdb_id=539, title="Psycho", year=1960, directors=["Alfred Hitchcock"], vectorbox_score=92.0, poster_path="/ps.jpg"),
+        Movie(tmdb_id=426, title="Vertigo", year=1958, directors=["Alfred Hitchcock"], vectorbox_score=91.5, poster_path="/ve.jpg"),
+    ]
+    res_h = await run_query("hitchcock", hitchcock_biopic, hitchcock_films)
+    assert res_h.intent["crew_name"] == "Alfred Hitchcock"
+    assert res_h.results[0]["title"] == "Psycho"
+
+    ed_wood_classic = Movie(tmdb_id=522, title="Ed Wood", year=1994, vote_count=2629, vectorbox_score=86.0, genres=["Comedy", "Drama", "History"])
+    ed_wood_dir_films = [
+        Movie(tmdb_id=101, title="Plan 9 from Outer Space", year=1957, directors=["Ed Wood"], vectorbox_score=40.0, poster_path="/p9.jpg"),
+        Movie(tmdb_id=102, title="Glen or Glenda", year=1953, directors=["Ed Wood"], vectorbox_score=42.0, poster_path="/gg.jpg"),
+    ]
+    res_ew = await run_query("Ed Wood", ed_wood_classic, ed_wood_dir_films)
+    assert res_ew.intent["semantic_query"] == "Movies like Ed Wood"
+
+
+@pytest.mark.asyncio
+async def test_cleared_filters_removes_filter_without_touching_cache_or_hitting_422(monkeypatch):
+    monkeypatch.setattr(search_router, "load_vocabulary", AsyncMock(return_value=set()))
+    qdrant = MagicMock()
+    qdrant.search_similar = AsyncMock(return_value=[
+        {"movie_id": 11, "score": 0.65, "metadata": {"tmdb_id": 11, "title": "Hereditary", "year": 2018, "vote_count": 9000, "vote_average": 8.0, "genres": ["Horror"], "poster_path": "/h.jpg", "overview": "Family grief horror"}},
+    ])
+    emb = MagicMock()
+    emb.generate_embedding = MagicMock(return_value=np.ones(768, dtype=np.float32))
+    db = _fake_db_with_rows([[Movie(tmdb_id=11, title="Hereditary", year=2018, poster_path="/h.jpg", genres=["Horror"], production_companies=["A24"], vectorbox_score=85.2)]])
+
+    res = await search_router._run_natural_search(
+        search_router.SearchRequest(query="terror de A24", cleared_filters=["include_genres"]),
+        None, db, MagicMock(), qdrant, emb, redis=None,
+    )
+    assert res.intent["include_genres"] is None
+    assert res.intent["production_companies"] == ["A24"]
+    assert res.results[0]["title"] == "Hereditary"
+
+
+@pytest.mark.asyncio
+async def test_pick_reference_movie_falls_back_to_director_on_low_vote_doc(monkeypatch):
+    kurosawa_doc = Movie(tmdb_id=57024, title="Kurosawa", year=2000, vote_count=4, vectorbox_score=63.7, genres=["Documentary"])
+    seven_samurai = Movie(tmdb_id=346, title="Seven Samurai", year=1954, directors=["Akira Kurosawa"], vectorbox_score=93.0)
+    monkeypatch.setattr(search_router, "_lookup", AsyncMock(return_value=kurosawa_doc))
+    db = _fake_db_with_rows([[seven_samurai, Movie(tmdb_id=11645, title="Ran", year=1985, directors=["Akira Kurosawa"], vectorbox_score=91.0)]])
+
+    picked = await search_router._pick_reference_movie(db, "kurosawa", substring=True)
+    assert picked.tmdb_id == 346
+
+
+@pytest.mark.asyncio
+async def test_studio_catalogue_selection_excludes_documentaries():
+    captured = []
+
+    class _FakeDB:
+        async def execute(self, stmt):
+            captured.append(stmt)
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
+
+    await catalogue_selection(
+        _FakeDB(),
+        70,
+        genres=None,
+        top_ranked=True,
+        exclude_genres=["Documentary"],
+        production_companies=["Studio Ghibli"],
+    )
+    sql = str(captured[0].compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+    assert "Documentary" in sql
+    assert "Studio Ghibli" in sql
+
+
+def test_dominant_director_name_resolves_top8_when_surname_splits_tail():
+    rows_kurosawa = [
+        *[Movie(tmdb_id=i, title=f"Akira {i}", directors=["Akira Kurosawa"]) for i in range(1, 9)],
+        Movie(tmdb_id=99, title="Cure", directors=["Kiyoshi Kurosawa"]),
+    ]
+    assert search_router._dominant_director_name(rows_kurosawa, "kurosawa") == "Akira Kurosawa"
+
+    rows_lee = [
+        Movie(tmdb_id=1, title="Inside Man", directors=["Spike Lee"]),
+        Movie(tmdb_id=2, title="Toy Story 3", directors=["Lee Unkrich"]),
+    ]
+    assert search_router._dominant_director_name(rows_lee, "lee") is None
+
+
+@pytest.mark.asyncio
+async def test_prefixed_director_query_bypasses_llm_directly():
+    villeneuve_films = [
+        Movie(tmdb_id=329865, title="Arrival", year=2016, directors=["Denis Villeneuve"], vectorbox_score=90.8, poster_path="/a.jpg"),
+        Movie(tmdb_id=335984, title="Blade Runner 2049", year=2017, directors=["Denis Villeneuve"], vectorbox_score=91.0, poster_path="/b.jpg"),
+    ]
+    db = _fake_db_with_rows([villeneuve_films])
+    res = await search_router._run_natural_search(
+        search_router.SearchRequest(query="películas de Denis Villeneuve"),
+        None, db, MagicMock(), MagicMock(), MagicMock(), redis=None,
+    )
+    assert res.intent["crew_role"] == "director"
+    assert res.intent["crew_name"] == "Denis Villeneuve"
+    assert [r["title"] for r in res.results] == ["Arrival", "Blade Runner 2049"]
+
+
+def test_finalize_intent_repairs_decades_oscars_open_requests_and_empty_lists():
+    heist70 = finalize_intent(
+        MovieSearchIntent(semantic_query="stylish heists", year_max=1985, reasoning="ok"),
+        "atracos con mucho estilo, cine de los 70",
+    )
+    assert (heist70.year_min, heist70.year_max) == (1970, 1979)
+
+    cyber50 = finalize_intent(
+        MovieSearchIntent(semantic_query="cyberpunk", reasoning="ok"),
+        "cyberpunk de los 50",
+    )
+    assert (cyber50.year_min, cyber50.year_max) == (1950, 1959)
+
+    oscar = finalize_intent(
+        MovieSearchIntent(
+            semantic_query="Oscar Best Picture",
+            awards_contains=["Academy Award for Best Picture", "BAFTA"],
+            popularity_vibe="hidden_gem",
+            reasoning="ok",
+        ),
+        "pelis con Oscar a la mejor película",
+    )
+    assert oscar.min_oscar_wins == 1
+    assert oscar.awards_contains == ["BAFTA"]
+    assert oscar.popularity_vibe == "any"
+
+    surprise = finalize_intent(
+        MovieSearchIntent(semantic_query="surprising", popularity_vibe="hidden_gem", open_request=False, reasoning="ok"),
+        "no sé qué ver, sorpréndeme",
+    )
+    assert surprise.open_request is True
+    assert surprise.popularity_vibe == "any"
+
+    tortilla = finalize_intent(
+        MovieSearchIntent(semantic_query="receta de tortilla de patatas", open_request=True, mpaa_ratings=[], reasoning="ok"),
+        "receta de tortilla de patatas",
+    )
+    assert tortilla.open_request is False
+    assert tortilla.mpaa_ratings is None

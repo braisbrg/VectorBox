@@ -133,8 +133,9 @@ def ensure_semantic_query(intent: "MovieSearchIntent", query: str) -> "MovieSear
 _QUALITY_CUES = tuple(w.translate(_ACCENTS) for w in (
     "bien valorad", "mejor valorad", "aclamad", "obra maestra", "obras maestras",
     "imprescindible", "lo mejor", "las mejores", "los mejores", "peliculazo",
-    "acclaimed", "well rated", "well-rated", "highly rated", "critically",
-    "masterpiece", "the best", "top rated", "top-rated", "must see", "must-see",
+    "muy buen", "acclaimed", "well rated", "well-rated", "highly rated",
+    "critically", "masterpiece", "the best", "top rated", "top-rated",
+    "must see", "must-see", "really good",
 ))
 QUALITY_REQUEST_MIN_VBS = 75
 
@@ -360,11 +361,93 @@ async def parse_user_intent_cached(redis, query: str, embedding_service=None) ->
     return intent
 
 
+_DECADE_EXPLICIT_RE = re.compile(
+    r"\b(?:(?:de\s+los\s+|los\s+|a[nñ]os\s+)(19|20)?([0-9]0)|((?:19|20)?[0-9]0)\s*['’]?s)\b",
+    re.IGNORECASE,
+)
+
+
+def ensure_decade_filter(intent: "MovieSearchIntent", query: str) -> "MovieSearchIntent":
+    """Snap explicit decades ('de los 70', 'de los 50', '90s') when the parser dropped or smoothed them."""
+    m = _DECADE_EXPLICIT_RE.search((query or "").translate(_ACCENTS))
+    if not m:
+        return intent
+    if m.group(3):
+        raw_dec = m.group(3)
+        century = int(raw_dec[:2]) if len(raw_dec) == 4 else (20 if int(raw_dec) <= 20 else 19)
+        dec = int(raw_dec[-2:])
+    else:
+        century = int(m.group(1)) if m.group(1) else (20 if int(m.group(2)) <= 20 else 19)
+        dec = int(m.group(2))
+    start_yr = century * 100 + dec
+    if (intent.year_min is None and intent.year_max is None) or (
+        intent.year_min is None and intent.year_max == 1985 and start_yr < 1985
+    ):
+        intent.year_min = start_yr
+        intent.year_max = start_yr + 9
+    return intent
+
+
+def guard_oscar_awards(intent: "MovieSearchIntent") -> "MovieSearchIntent":
+    """Convert vague Oscar strings in `awards_contains` into indexed `min_oscar_wins`."""
+    if not intent.awards_contains:
+        return intent
+    kept = []
+    saw_oscar = False
+    for item in intent.awards_contains:
+        low = item.strip().lower()
+        if "oscar" in low or "academy award" in low or "best picture" in low:
+            saw_oscar = True
+        else:
+            kept.append(item)
+    if saw_oscar:
+        intent.min_oscar_wins = intent.min_oscar_wins or 1
+        intent.awards_contains = kept or None
+    return intent
+
+
+_HIDDEN_GEM_CUES = tuple(w.translate(_ACCENTS) for w in (
+    "ocult", "hidden gem", "joya", "underrated", "subestimad", "infravalorad",
+    "desconocid", "obscure", "lesser known", "lesser-known", "little known",
+    "indie", "independent", "cult", "de culto", "niche", "underground",
+    "underseen", "menos conocid", "poco conocid",
+))
+
+_OPEN_REQUEST_CUES = tuple(w.translate(_ACCENTS) for w in (
+    "no se que ver", "que puedo ver", "sorprendeme", "surprise me",
+    "what should i watch", "what to watch", "recommend me something",
+    "dime una peli", "algo para ver hoy", "anything good", "algo bueno",
+))
+
+
+def guard_popularity_and_open(intent: "MovieSearchIntent", query: str) -> "MovieSearchIntent":
+    """Prevent unprompted `hidden_gem` or misclassified `open_request` on off-domain queries."""
+    q = (query or "").lower().translate(_ACCENTS)
+    if intent.popularity_vibe == "hidden_gem" and not (intent.reasoning or "").startswith("Deterministic"):
+        if not any(cue in q for cue in _HIDDEN_GEM_CUES):
+            intent.popularity_vibe = "any"
+    explicit_open = any(cue in q for cue in _OPEN_REQUEST_CUES)
+    if explicit_open and not any((intent.include_genres, intent.production_companies, intent.crew_name, intent.year_min, intent.year_max, intent.countries)):
+        intent.open_request = True
+        intent.popularity_vibe = "any"
+    elif intent.open_request and not explicit_open and q.strip() not in ("", "any", "random"):
+        # E.g. "receta de tortilla de patatas" must fail confidence rather than returning Coco/Taxi Driver.
+        intent.open_request = False
+    return intent
+
+
 def finalize_intent(intent: "MovieSearchIntent", query: str) -> "MovieSearchIntent":
     """Run all deterministic post-parse guards."""
-    for fn in (guard_language_filter, ensure_semantic_query, ensure_quality_filter, ensure_audience_request):
+    for fn in (
+        guard_language_filter,
+        ensure_decade_filter,
+        ensure_semantic_query,
+        ensure_quality_filter,
+        ensure_audience_request,
+        guard_popularity_and_open,
+    ):
         intent = fn(intent, query)
-    return strip_era_from_semantic_query(intent)
+    return strip_era_from_semantic_query(guard_oscar_awards(intent))
 
 
 PARSE_FAILURE_PREFIXES = ("No LLM available", "All models failed", "LLM unavailable")
@@ -449,6 +532,11 @@ class MovieSearchIntent(BaseModel):
     crew_role: Optional[Literal["director", "writer", "composer", "cinematographer"]] = Field(None, description="Person filter role.")
     crew_name: Optional[str] = Field(None, description="Person name for crew_role.")
     reasoning: str = Field(..., description="Brief note.")
+
+    @field_validator("mpaa_ratings", "countries", "spoken_languages", "awards_contains")
+    @classmethod
+    def _empty_list_to_none(cls, v):
+        return v or None
 
     @field_validator("production_companies")
     @classmethod
@@ -672,8 +760,8 @@ _SIMPLE_COUNTRIES = {
 _SIMPLE_FILLER = frozenset({
     "de", "del", "la", "las", "lo", "los", "el", "en", "un", "una", "unos", "unas",
     "peli", "pelis", "pelicula", "peliculas", "cine", "film", "films", "movie", "movies",
-    "anos", "decade", "from", "the", "of", "and", "y", "studio", "estudio", "estudios",
-    "para", "ver", "con", "by",
+    "anos", "decade", "from", "the", "of", "and", "y", "studio", "studios", "estudio", "estudios",
+    "productora", "productoras", "para", "ver", "con", "by",
 })
 
 

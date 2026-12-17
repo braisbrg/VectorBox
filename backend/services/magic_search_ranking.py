@@ -67,8 +67,19 @@ def trim_to_relevant(raw_results: list[dict]) -> list[dict]:
     return [r for r in raw_results if (r.get("score") or 0.0) >= floor]
 
 
-# Relax modifier dimensions (era first, then countries) when strict results fall below 8 films.
+# Relax modifier dimensions (era first, then countries) when strict results fall below 8 films,
+# or when top in-box semantic match is weak filler (E102 measured: cyberpunk 1950s = 0.4706 vs
+# healthy narrow rows >= 0.5182). Kept separate from LOW_CONFIDENCE_MEAN (0.43).
 RELAXED_MIN_ROW = 8
+RELAX_TOP_COSINE_FLOOR = 0.49
+
+
+def needs_era_or_country_relaxation(trimmed: list[dict]) -> bool:
+    """True when strict hits are sparse, low-confidence, or only weak topical filler."""
+    cosines = [r.get("score") or 0.0 for r in trimmed]
+    if len(trimmed) < RELAXED_MIN_ROW or is_low_confidence(cosines):
+        return True
+    return max(cosines, default=0.0) < RELAX_TOP_COSINE_FLOOR
 
 
 def relaxable_dimension(intent: MovieSearchIntent) -> Optional[str]:

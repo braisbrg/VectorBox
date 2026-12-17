@@ -49,6 +49,7 @@ export function MagicBox({ embedded = false, onClose, initialMode }: {
     const [recents, setRecents] = useState<string[]>([]);
     const [quickLook, setQuickLook] = useState<QuickLookFilm | null>(null);
     const [onlyWatchlist, setOnlyWatchlist] = useState(false);
+    const [clearedFilters, setClearedFilters] = useState<string[]>([]);
     const [mode, setModeState] = useState<"vibe" | "title">("vibe");
     const setMode = useCallback((m: "vibe" | "title") => {
         setModeState(m);
@@ -99,12 +100,12 @@ export function MagicBox({ embedded = false, onClose, initialMode }: {
     const openTitleResult = useCallback((r: TitleResult) => go(`/movie/${r.tmdb_id}`), [go]);
 
     const searchMutation = useMutation({
-        mutationFn: async ({ text, forced }: { text: string; forced?: SearchIntent }) => {
+        mutationFn: async ({ text, cleared }: { text: string; cleared?: string[] }) => {
             const t0 = performance.now();
             const res = isSignedIn
                 ? await api.post("/api/search/natural", {
                       query: text,
-                      ...(forced ? { forced_intent: forced } : {}),
+                      ...(cleared && cleared.length ? { cleared_filters: cleared } : {}),
                       country_code: "ES",
                       watchlist: onlyWatchlist,
                   })
@@ -127,7 +128,8 @@ export function MagicBox({ embedded = false, onClose, initialMode }: {
         (text: string) => {
             if (!text.trim()) return;
             setQuery(text);
-            searchMutation.mutate({ text });
+            setClearedFilters([]);
+            searchMutation.mutate({ text, cleared: [] });
             const next = [text, ...recents.filter((r) => r !== text)].slice(0, 5);
             setRecents(next);
             localStorage.setItem(RECENTS_KEY, JSON.stringify(next));
@@ -137,10 +139,9 @@ export function MagicBox({ embedded = false, onClose, initialMode }: {
 
     const removeChip = (chip: Chip) => {
         if (!intent || chip.clears.length === 0) return;
-        const forced = { ...intent };
-        for (const f of chip.clears) forced[f] = null;
-        setIntent(forced);
-        searchMutation.mutate({ text: query, forced });
+        const nextCleared = Array.from(new Set([...clearedFilters, ...chip.clears]));
+        setClearedFilters(nextCleared);
+        searchMutation.mutate({ text: query, cleared: nextCleared });
     };
 
     const openResult = useCallback((r: SearchResult) => {
