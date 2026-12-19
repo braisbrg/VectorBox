@@ -50,10 +50,11 @@ def test_an_axis_needs_both_poles():
     groups = {g: np.ones(8) for g in ANCHOR_GROUPS}
     assert set(axis_directions(groups)) == set(AXES)
 
-    del groups["extrano"]          # único polo negativo de humanidad
+    for g in AXES["humanidad"]["neg"]:
+        del groups[g]              # vacía el polo negativo completo de humanidad
     built = axis_directions(groups)
     assert "humanidad" not in built
-    assert "gravedad" in built     # ésa no dependía de extrano
+    assert "gravedad" in built     # ésa no dependía del polo negativo de humanidad
 
 
 def test_direction_is_unit_and_flips_with_the_poles():

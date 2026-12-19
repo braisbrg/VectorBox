@@ -9,21 +9,15 @@
 
 import Link from "next/link";
 import Image from "next/image";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2, RefreshCw, Undo2 } from "lucide-react";
 import { useLanguage } from "@/components/language-provider";
 import { LanguageToggle } from "@/components/language-toggle";
 import { APP_VERSION } from "@/lib/version";
-import { syncRSS, VectorboxUser, getRejectedMovies, unrejectMovie, getTMDBImageUrl, USER_SESSION_KEY, api } from "@/lib/api";
+import { syncRSS, VectorboxUser, getRejectedMovies, unrejectMovie, getTMDBImageUrl, USER_SESSION_KEY, deleteAccount, api } from "@/lib/api";
 import { UploadZone } from "@/components/upload-zone";
 import { WebWatchesPanel } from "@/components/web-watches-panel";
-import {
-    TagSelector,
-    TagState,
-    tagStateToPreferences,
-    preferencesToTagState,
-} from "@/components/onboarding/tag-selector";
 import { useVectorboxLogout } from "@/hooks/useVectorboxLogout";
 import { useShell } from "@/components/shell/shell-context";
 import { BracketToggle } from "@/components/ui/bracket-toggle";
@@ -301,7 +295,6 @@ export function SettingsView() {
 
                     {tab === "taste" && (
                         <>
-                            <ContentPreferencesSection />
                             <ShortFilmsSection />
                             <Section
                                 title={t("setb.not_interested")}
@@ -408,20 +401,23 @@ export function SettingsView() {
                     )}
 
                     {tab === "privacy" && (
-                        <Section
-                            title={t("setb.your_data")}
-                            note={t("setb.your_data_note")}
-                        >
-                            <div className="flex gap-3 font-mono text-[11px] uppercase tracking-[0.08em]">
-                                <Link href="/privacy" className="text-fg-2 underline underline-offset-4 hover:text-primary">
-                                    {t("ui.privacy_policy")}
-                                </Link>
-                                <span className="text-border-2">·</span>
-                                <Link href="/terms" className="text-fg-2 underline underline-offset-4 hover:text-primary">
-                                    {t("ui.terms_of_service")}
-                                </Link>
-                            </div>
-                        </Section>
+                        <>
+                            <Section
+                                title={t("setb.your_data")}
+                                note={t("setb.your_data_note")}
+                            >
+                                <div className="flex gap-3 font-mono text-[11px] uppercase tracking-[0.08em]">
+                                    <Link href="/privacy" className="text-fg-2 underline underline-offset-4 hover:text-primary">
+                                        {t("ui.privacy_policy")}
+                                    </Link>
+                                    <span className="text-border-2">·</span>
+                                    <Link href="/terms" className="text-fg-2 underline underline-offset-4 hover:text-primary">
+                                        {t("ui.terms_of_service")}
+                                    </Link>
+                                </div>
+                            </Section>
+                            <DeleteAccountSection />
+                        </>
                     )}
 
                     {tab === "advanced" && (
@@ -503,7 +499,9 @@ function ProvidersSection() {
                     })}
                 </div>
                 <p className="mt-3 font-mono text-[11px] text-fg-3">
-                    {activeCount === 0 ? "no filter — all providers shown" : `${activeCount} active · feed hard-filtered to these`}
+                    {activeCount === 0
+                        ? t("setb.providers_none")
+                        : t("setb.providers_active").replace("{n}", String(activeCount))}
                 </p>
             </Section>
         </>
@@ -517,6 +515,7 @@ function ProvidersSection() {
  */
 function ShortFilmsSection() {
     const { t } = useLanguage();
+    const queryClient = useQueryClient();
     const [on, setOn] = useState<boolean | null>(null);
     const [saving, setSaving] = useState(false);
 
@@ -532,6 +531,7 @@ function ShortFilmsSection() {
         setSaving(true);
         try {
             await api.patch("/api/users/me/preferences", { include_shorts: next });
+            queryClient.invalidateQueries({ queryKey: ["feed"] });
         } catch (e) {
             console.error("Failed to save short-film preference:", e);
             setOn(previous);  // revertir: el feed no cambió, el interruptor tampoco debe mentir
@@ -557,50 +557,55 @@ function ShortFilmsSection() {
     );
 }
 
-/**
- * CONTENT PREFERENCES — fetches from /onboarding/status, saves via /onboarding/tags.
- */
-function ContentPreferencesSection() {
+function DeleteAccountSection() {
     const { t } = useLanguage();
-    const [tagStates, setTagStates] = useState<Record<string, TagState>>({});
-    const [loaded, setLoaded] = useState(false);
-    const [saving, setSaving] = useState(false);
-    const saveTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const handleLogout = useVectorboxLogout();
+    const [confirming, setConfirming] = useState(false);
+    const [deleting, setDeleting] = useState(false);
+    const [error, setError] = useState(false);
 
-    useEffect(() => {
-        api.get("/api/onboarding/status")
-            .then((res) => {
-                const prefs = res.data?.tag_preferences;
-                setTagStates(preferencesToTagState(prefs || null));
-            })
-            .catch(() => {})
-            .finally(() => setLoaded(true));
-    }, []);
-
-    const handleChange = (next: Record<string, TagState>) => {
-        setTagStates(next);
-        if (saveTimeout.current) clearTimeout(saveTimeout.current);
-        saveTimeout.current = setTimeout(async () => {
-            setSaving(true);
-            try {
-                await api.post("/api/onboarding/tags", tagStateToPreferences(next));
-            } catch (e) {
-                console.error("Failed to save tag preferences:", e);
-            } finally {
-                setSaving(false);
-            }
-        }, 600);
+    const onConfirm = async () => {
+        setDeleting(true);
+        setError(false);
+        try {
+            await deleteAccount();
+            await handleLogout();
+        } catch (e) {
+            console.error("Failed to delete account:", e);
+            setError(true);
+            setDeleting(false);
+        }
     };
 
-    if (!loaded) return null;
-
     return (
-        <Section
-            title={t("setb.content_prefs")}
-            note={t("setb.content_prefs_note")}
-        >
-            {saving && <span className="mb-2 block animate-pulse font-mono text-[10px] text-fg-3">saving…</span>}
-            <TagSelector value={tagStates} onChange={handleChange} compact />
+        <Section title={t("setb.delete_title")} note={t("setb.delete_note")}>
+            {!confirming ? (
+                <button
+                    onClick={() => setConfirming(true)}
+                    className="border border-danger/60 px-3 py-2 font-mono text-[11px] uppercase tracking-[0.08em] text-danger transition-colors hover:bg-danger/10"
+                >
+                    {t("setb.delete_cta")}
+                </button>
+            ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                    <button
+                        onClick={onConfirm}
+                        disabled={deleting}
+                        className="inline-flex items-center gap-2 border border-danger bg-danger px-3 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.08em] text-bg disabled:opacity-50"
+                    >
+                        {deleting && <Loader2 className="size-3 animate-spin" />}
+                        {t("setb.delete_confirm")}
+                    </button>
+                    <button
+                        onClick={() => setConfirming(false)}
+                        disabled={deleting}
+                        className="border border-border-2 px-3 py-2 font-mono text-[11px] uppercase tracking-[0.08em] text-fg-2 hover:border-fg-3"
+                    >
+                        {t("ui.cancel")}
+                    </button>
+                </div>
+            )}
+            {error && <p className="mt-2 font-mono text-[11px] text-danger">{t("ui.action_failed")}</p>}
         </Section>
     );
 }

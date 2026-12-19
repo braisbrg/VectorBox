@@ -12,6 +12,7 @@ import { Loader2 } from "lucide-react";
 import { getGroupVibe, getTMDBImageUrl, GroupVibeResponse, GroupRecommendation } from "@/lib/api";
 import { getProvidersForCountry } from "@/lib/constants";
 import { useLanguage } from "@/components/language-provider";
+import { useShell } from "@/components/shell/shell-context";
 import { QuickLook, QuickLookFilm } from "@/components/quick-look";
 import { GroupCardModal, PairCardModal } from "@/components/share-cards";
 import { cn } from "@/lib/utils";
@@ -56,6 +57,7 @@ function SegmentedOptionRow<T extends number | null>({
 
 export function GroupVibePicker({ currentUsername }: { currentUsername: string }) {
     const { language, t } = useLanguage();
+    const { countryCode } = useShell();
     const [handles, setHandles] = useState<string[]>([currentUsername]);
     const [input, setInput] = useState("");
     const [sort, setSort] = useState<SortKey>("match");
@@ -84,6 +86,7 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                 providers: [...providerFilter],
                 yearMin,
                 minScore,
+                countryCode,
             }),
         onSuccess: setData,
     });
@@ -295,7 +298,7 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                             <span className="w-[92px] font-mono text-[10px] uppercase tracking-[0.08em] text-fg-3">{t("grp.providers")}</span>
                             <div className="flex flex-wrap gap-1">
-                                {getProvidersForCountry("ES").map((p) => {
+                                {getProvidersForCountry(countryCode).map((p) => {
                                     const on = providerFilter.has(p.name);
                                     return (
                                         <button
@@ -366,9 +369,13 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                                         <div className="min-w-0 flex-1">
                                             <div className="truncate font-mono text-[13px] text-fg">@{mbr.username}</div>
                                             <div className="mt-0.5 font-mono text-[10px] text-fg-3">
-                                                {mbr.source === "vectorbox"
-                                                    ? `${mbr.films ?? 0} rated · vectorbox`
-                                                    : "letterboxd guest · public diary"}
+                                                {mbr.status === "unavailable"
+                                                    ? t("grp.member_unavailable")
+                                                    : mbr.status === "low_data"
+                                                      ? t("grp.member_low_data")
+                                                      : mbr.source === "vectorbox"
+                                                        ? `${mbr.films ?? 0} rated · vectorbox`
+                                                        : "letterboxd guest · public diary"}
                                             </div>
                                             {mbr.username !== currentUsername && (
                                                 <button

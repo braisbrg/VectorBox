@@ -11,7 +11,7 @@ import argparse
 import asyncio
 import logging
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select, func, delete
 
@@ -32,7 +32,7 @@ BATCH_SIZE = 100
 
 async def cleanup(days: int, dry_run: bool):
     """Delete anonymous users whose last_active_at (or created_at) is older than `days` days."""
-    cutoff = datetime.utcnow() - timedelta(days=days)
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
     logger.info(f"Cutoff: {cutoff.isoformat()} ({days} days ago)")
     logger.info(f"Mode: {'DRY RUN' if dry_run else 'LIVE DELETE'}")
 

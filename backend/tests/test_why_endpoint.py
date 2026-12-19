@@ -28,9 +28,10 @@ def _movie(internal_id, tmdb_id, title, **extra):
     return m
 
 
-def _rating(rating, watch_count=1, watched_date=None, created_at=None):
+def _rating(rating, watch_count=1, watched_date=None, created_at=None, is_liked=False):
     r = Mock()
     r.rating = rating
+    r.is_liked = is_liked
     r.watch_count = watch_count
     r.watched_date = watched_date or datetime(2026, 3, 1)
     r.created_at = created_at or datetime(2026, 3, 1)
@@ -102,9 +103,12 @@ async def test_why_happy_path_shape_and_ordering():
 
     out = await _handler()(request=None, tmdb_id=100, current_user=_token(), db=db, qdrant=qdrant)
 
-    # trident normalizes to ~1
+    # Trident v4 exposes real signals (vibe, auteur, crowd) normalizing to ~1 when active.
     t = out["trident"]
-    assert abs(t["vibe"] + t["auteur"] + t["gems"] - 1.0) < 0.03
+    assert set(t.keys()) == {"vibe", "auteur", "crowd"}
+    assert abs(t["vibe"] + t["auteur"] + t["crowd"] - 1.0) < 0.03
+    assert out["quality_breakdown"]["passes_min_vbs"] is True
+    assert out["quality_breakdown"]["sources"]["letterboxd"]["weight"] == 0.40
     # auteur signal fired: "Jane Doe" also directed a 4★+ film in the library
     assert out["auteur"] is not None and out["auteur"]["name"] == "Jane Doe"
     # neighbors sorted ascending by distance, nearest first
@@ -136,7 +140,8 @@ async def test_why_degrades_without_stored_vector():
     assert out["anchors"] == [] and out["neighbors"] == []
     assert out["cluster"] is None
     t = out["trident"]
-    assert abs(t["vibe"] + t["auteur"] + t["gems"] - 1.0) < 0.03
+    assert set(t.keys()) == {"vibe", "auteur", "crowd"}
+    assert t == {"vibe": 0.0, "auteur": 0.0, "crowd": 0.0}
 
 
 @pytest.mark.asyncio
@@ -168,7 +173,36 @@ async def test_gem_reads_tmdb_votes_on_their_own_scale():
 
 
 @pytest.mark.asyncio
-async def test_no_q_gives_no_gems_share():
-    """2026-11-21: a film with no VBS got an invented quality of 50 in the gems leg."""
+async def test_no_q_gives_no_gem_and_fails_floor():
+    """Without VBS, gem metadata is None and quality_breakdown marks floor check False."""
     out = await _why_for(_movie(1, 100, "No Q", vectorbox_score=None, imdb_vote_count=1000))
-    assert out["trident"]["gems"] == 0
+    assert out["gem"] is None
+    assert out["quality_breakdown"]["vbs"] is None
+    assert out["quality_breakdown"]["passes_min_vbs"] is False
+
+
+@pytest.mark.asyncio
+async def test_why_credits_co_director_and_unrated_like():
+    target = _movie(1, 100, "Target", vectorbox_score=85.0, directors=["First Dir", "Co Dir"])
+    liked_co = _movie(2, 201, "Liked Co", directors=["Co Dir"])
+    disliked = _movie(3, 202, "Hated")
+
+    db = _db_with_results([
+        _scalar_result(target),
+        _rows_result([
+            (_rating(None, is_liked=True), liked_co),
+            (_rating(1.0), disliked),
+        ]),
+        _scalars_all_result([]),
+    ])
+    qdrant = Mock()
+    qdrant.get_vector = AsyncMock(return_value=[1.0, 0.0, 0.0])
+    qdrant.get_vectors_batch = AsyncMock(return_value={
+        201: [0.85, 0.15, 0.0],
+        202: [0.95, 0.05, 0.0],
+    })
+    out = await _handler()(request=None, tmdb_id=100, current_user=_token(), db=db, qdrant=qdrant)
+    assert out["auteur"] is not None and out["auteur"]["name"] == "Co Dir"
+    assert any(a["tmdb_id"] == 201 and a["reason"] == "liked" for a in out["anchors"])
+    assert out["anti_vector_warning"] is not None
+    assert out["anti_vector_warning"]["closest_tmdb_id"] == 202

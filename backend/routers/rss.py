@@ -143,6 +143,7 @@ class GroupVibeRequest(BaseModel):
     # es una petición, es un error, y vale más un 422 que una lista vacía sin motivo.
     year_min: Optional[int] = Field(None, ge=1800, le=2100)
     year_max: Optional[int] = Field(None, ge=1800, le=2100)
+    country_code: constr(min_length=2, max_length=2) = "ES"
     min_score: Optional[float] = Field(None, ge=0, le=100)
 
 async def _invalidate_feed_cache(user_id: int) -> None:
@@ -434,10 +435,13 @@ async def sync_user_data(
     force_reconcile = False
     try:
         r = get_shared_redis()
+        if not await r.set(f"rss:syncing:{user.id}", "1", nx=True, ex=600):
+            return {
+                "status": "already_running",
+                "stats": {},
+                "message": f"Sync already in progress for {letterboxd_profile}",
+            }
         force_reconcile = bool(await r.set(f"rss:reconcile:{user.id}", "1", nx=True, ex=604800))
-        # In-progress flag so the UI can spin until the sync actually finishes
-        # (600s safety TTL — cleared by _run_sync_background's finally).
-        await r.set(f"rss:syncing:{user.id}", "1", ex=600)
     except Exception:
         pass
 
@@ -479,6 +483,7 @@ async def get_group_recommendations(
         payload.max_runtime or payload.providers
         or payload.year_min or payload.year_max or payload.min_score is not None
     )
+    member_statuses: Dict[str, str] = {}
     scored_results = await rss_service.get_group_recommendations_hybrid(
         payload.usernames, sources=payload.sources, focus=payload.focus,
         limit=200 if hay_filtros else 50,
@@ -490,44 +495,19 @@ async def get_group_recommendations(
             "min_score": payload.min_score,
             "max_runtime": payload.max_runtime,
         } if hay_filtros else None,
+        member_statuses=member_statuses,
     )
-    
-    if not scored_results:
-        return []
-        
-    # Fetch full movie details
-    tmdb_ids = [res['tmdb_id'] for res in scored_results]
-    
-    stmt = select(Movie).where(Movie.tmdb_id.in_(tmdb_ids))
-    result = await db.execute(stmt)
-    db_movies = result.scalars().all()
-    
-    # Map back to results to keep order/score
-    movie_map = {m.tmdb_id: m for m in db_movies}
-
-    # Inline ingest only for the small set of misses (cap to 5 to bound latency)
-    missing = [res['tmdb_id'] for res in scored_results[:20] if res['tmdb_id'] not in movie_map][:5]
-    if missing:
-        from services.movie_service import MovieService
-        movie_svc = MovieService(db, tmdb=tmdb)
-        for tmdb_id in missing:
-            try:
-                m = await movie_svc.get_or_create_movie(tmdb_id)
-                if m:
-                    movie_map[tmdb_id] = m
-            except Exception as e:
-                logger.error(f"Group vibe movie ingest failed for tmdb_id={tmdb_id}: {e}")
 
     # Member summaries (DB members get real counts; the rest are RSS guests).
     members = []
     db_member_ids: Dict[str, int] = {}
     for username in payload.usernames:
-        # B-34: forced-letterboxd members are treated as RSS guests everywhere
         member = None
         if (payload.sources or {}).get(username) != "letterboxd":
             member = (
                 await db.execute(select(User).where(User.username == username))
             ).scalar_one_or_none()
+        m_status = member_statuses.get(username, "unavailable")
         if member:
             db_member_ids[username] = member.id
             films = (
@@ -538,9 +518,48 @@ async def get_group_recommendations(
                     )
                 )
             ).scalar_one()
-            members.append({"username": username, "source": "vectorbox", "films": int(films)})
+            members.append({
+                "username": username,
+                "source": "vectorbox",
+                "films": int(films),
+                "status": m_status,
+            })
         else:
-            members.append({"username": username, "source": "letterboxd", "films": None})
+            members.append({
+                "username": username,
+                "source": "letterboxd",
+                "films": None,
+                "status": m_status,
+            })
+
+    if not scored_results:
+        return {"members": members, "recommendations": []}
+
+    # Fetch full movie details
+    tmdb_ids = [res['tmdb_id'] for res in scored_results]
+
+    stmt = select(Movie).where(Movie.tmdb_id.in_(tmdb_ids))
+    result = await db.execute(stmt)
+    db_movies = result.scalars().all()
+
+    # Map back to results to keep order/score
+    movie_map = {m.tmdb_id: m for m in db_movies}
+
+    # Inline ingest only for the small set of misses (cap to 5 to bound latency)
+    missing = [res['tmdb_id'] for res in scored_results[:20] if res['tmdb_id'] not in movie_map][:5]
+    if missing:
+        from services.movie_service import MovieService
+        movie_svc = MovieService(db, tmdb=tmdb)
+        try:
+            for tmdb_id in missing:
+                try:
+                    m = await movie_svc.get_or_create_movie(tmdb_id)
+                    if m:
+                        movie_map[tmdb_id] = m
+                except Exception as e:
+                    logger.error(f"Group vibe movie ingest failed for tmdb_id={tmdb_id}: {e}")
+        finally:
+            await movie_svc.close()
 
     # Per-peer watchlist flags for the agreement matrix (DB members only —
     # guest watchlists aren't reachable via RSS).
@@ -574,6 +593,8 @@ async def get_group_recommendations(
         """Apply cheap Postgres-only filters before per-film TMDB provider lookups."""
         # Require a released past-or-present year and real runtime for "watch tonight".
         from datetime import date as _date
+        if movie.is_excluded or movie.is_adult or (movie.vote_count or 0) < 10:
+            return False
         if movie.is_upcoming or not movie.year or movie.year > _date.today().year or not movie.runtime:
             return False
         if payload.max_runtime and movie.runtime > payload.max_runtime:
@@ -632,7 +653,8 @@ async def get_group_recommendations(
     pool = supervivientes[:50] if wanted_providers else supervivientes[:20]
     pool_movies = [movie_map[res["tmdb_id"]] for res in pool]
     provider_service = ProviderService(db, rss_service.tmdb)
-    providers_map = await provider_service.get_providers_batch([m.id for m in pool_movies], "ES")
+    country = (payload.country_code or "ES").upper()
+    providers_map = await provider_service.get_providers_batch([m.id for m in pool_movies], country)
     tasks = [_build(res) for res in pool]
     final_results = [r for r in await asyncio.gather(*tasks) if r is not None][:20]
 

@@ -81,7 +81,7 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
     const handleReject = useCallback((id: number) => runCardAction(id, rejectMovie, setRejectingIds), [runCardAction]);
     const handleMarkWatched = useCallback((id: number) => runCardAction(id, markWatched, setWatchedIds), [runCardAction]);
 
-    const isWildcard = type === "wildcard" || sectionId?.startsWith("wildcard_");
+    const isWildcard = type === "wildcard" || sectionId === "wildcard" || sectionId?.startsWith("wildcard_");
     const isRandom = type === "random" || sectionId === "random_picks";
     const isHiddenGems = type === "hidden_gems" || sectionId === "hidden_gems";
     const showReroll = isWildcard || isRandom || isHiddenGems;

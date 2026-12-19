@@ -18,7 +18,7 @@ function fold(text: string | null | undefined): string {
 }
 
 function matchesFilters(item: WatchlistIndexItem, filters: WatchlistClientFilterState): boolean {
-    if (filters.runtimeMax != null && (!item.runtime || item.runtime <= 0 || item.runtime > filters.runtimeMax)) {
+    if (filters.runtimeMax != null && item.runtime != null && item.runtime > 0 && item.runtime > filters.runtimeMax) {
         return false;
     }
     if (filters.yearMin != null && (item.year == null || item.year < filters.yearMin)) {

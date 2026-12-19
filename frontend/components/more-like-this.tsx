@@ -30,7 +30,7 @@ interface SimilarRec {
     movie_id: number;
     title: string;
     poster_path?: string;
-    similarity_score: number;
+    similarity_score: number | null;
     year?: number;
     streaming_providers: string[];
     vote_average?: number;
@@ -53,6 +53,7 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
     const [searchResults, setSearchResults] = useState<SearchedMovie[]>([]);
     const [seeds, setSeeds] = useState<SearchedMovie[]>([]);
     const [recs, setRecs] = useState<SimilarRec[]>([]);
+    const [blendMode, setBlendMode] = useState<"centroid" | "rrf">("centroid");
     const [quickLook, setQuickLook] = useState<QuickLookFilm | null>(null);
 
     const searchMutation = useMutation({
@@ -76,6 +77,9 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
             return res.data;
         },
         onSuccess: (data) => {
+            if (data.blend_mode === "rrf" || data.blend_mode === "centroid") {
+                setBlendMode(data.blend_mode);
+            }
             const map = new Map<number, SimilarRec>();
             (data.recommendations || []).forEach((r: SimilarRec) => {
                 if (!map.has(r.movie_id)) map.set(r.movie_id, r);
@@ -186,7 +190,9 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                                     ))}
                                 </div>
                                 <div className="mt-1 font-mono text-[10px] text-fg-3">
-                                    {t("mlt2.blend_meta")} {seeds.length} {t("mlt2.blend_meta2")}
+                                    {blendMode === "rrf"
+                                        ? `${t("mlt2.blend_meta_rrf")} ${seeds.length} ${t("mlt2.blend_meta2")}`
+                                        : `${t("mlt2.blend_meta")} ${seeds.length} ${t("mlt2.blend_meta2")}`}
                                 </div>
                             </>
                         )}
@@ -311,6 +317,10 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                         <div className="border border-dashed border-border-2 bg-bg-2 p-10 text-center font-mono text-xs text-fg-3">
                             {t("mlt2.pick_one")}
                         </div>
+                    ) : similarMutation.isError ? (
+                        <div className="border border-danger/50 bg-danger/10 p-6 text-center font-mono text-xs text-danger">
+                            {t("ui.action_failed")}
+                        </div>
                     ) : similarMutation.isPending && recs.length === 0 ? (
                         <div className="flex items-center justify-center border border-border-2 bg-bg-2 py-16">
                             <Loader2 className="size-6 animate-spin text-primary" />
@@ -323,12 +333,15 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                                     onClick={() =>
                                         setQuickLook({
                                             tmdb_id: f.movie_id,
-                                            title: f.title,
+                                            title: language === "es" && f.title_es ? f.title_es : f.title,
                                             year: f.year,
                                             overview: f.overview,
                                             poster_url: f.poster_path,
                                             q: f.vectorbox_score,
-                                            contextLine: `${f.similarity_score}% match to your ${seeds.length}-anchor blend`,
+                                            contextLine:
+                                                f.similarity_score != null
+                                                    ? `${f.similarity_score}% ${t("mlt2.match_blend")}`
+                                                    : undefined,
                                         })
                                     }
                                     className={cn(
@@ -347,13 +360,14 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                                             {language === "es" && f.title_es ? f.title_es : f.title}{" "}
                                             <span className="text-fg-3">· {f.year}</span>
                                         </div>
-                                        <div className="mt-px font-mono text-[10px] text-fg-3">{f.similarity_score}% {t("mlt2.match_blend")}</div>
+                                        <div className="mt-px font-mono text-[10px] text-fg-3">
+                                            {f.similarity_score != null ? `${f.similarity_score}% ${t("mlt2.match_blend")}` : "—"}
+                                        </div>
                                     </div>
                                     <div className="text-right">
                                         <div className="font-display text-[13px] font-bold text-primary">
                                             {f.vectorbox_score != null ? `Q${Math.round(f.vectorbox_score)}` : "—"}
                                         </div>
-                                        <div className="font-mono text-[9px] text-fg-3">d {((100 - f.similarity_score) / 100).toFixed(2)}</div>
                                     </div>
                                 </button>
                             ))}

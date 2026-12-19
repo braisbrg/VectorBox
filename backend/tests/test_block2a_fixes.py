@@ -186,7 +186,7 @@ async def test_feed_service_mget_skips_prefetch_when_all_cached():
     from models.schemas import FeedSection
     from services.feed_service import DISPLAY_ORDER, SECTION_CACHE_TTLS, FeedService
 
-    # Pretend all cacheable sections hit Redis; only random_picks has TTL=0.
+    # Pretend all cacheable sections hit Redis (all 12 active rows are cacheable).
     cached_values = [
         FeedSection(id=sid, title=sid, items=[]).model_dump_json()
         for sid in DISPLAY_ORDER
@@ -197,7 +197,6 @@ async def test_feed_service_mget_skips_prefetch_when_all_cached():
 
     svc = FeedService(qdrant=Mock(), embedding_service=Mock())
     svc.engine._get_anti_vector = AsyncMock()
-    svc.engine.get_random_recommendations_section = AsyncMock(return_value=None)
 
     cm = MagicMock()
     fake_sess = AsyncMock()

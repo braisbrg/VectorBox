@@ -8,7 +8,6 @@ import { useState } from "react";
 import { FeedItem, getTMDBImageUrl, FilterSearchParams } from "@/lib/api";
 import { WhyThisFilm } from "@/components/why-this-film";
 import { FilterForm } from "@/components/filter-form";
-import { MoodChips } from "@/components/mood-chips";
 import { InspectorActions, InspectorProviders } from "@/components/inspector-parts";
 import { useLanguage } from "@/components/language-provider";
 import { cn } from "@/lib/utils";
@@ -85,7 +84,6 @@ export function RightConsole({
                         </div>
 
                         <div className="flex-1 overflow-y-auto p-4 scrollbar-hide">
-                            <MoodChips />
                             <FilterForm
                                 countryCode={countryCode}
                                 onCountryChange={onCountryChange}

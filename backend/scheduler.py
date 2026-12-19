@@ -11,14 +11,28 @@ logger = logging.getLogger(__name__)
 
 scheduler = AsyncIOScheduler()
 
+MAX_AUTO_SYNC_USERS = 15
+AUTO_SYNC_ACTIVE_DAYS = 14
+
+
 async def run_trending_update():
     logger.info("Running scheduled job: Update Letterboxd Popular")
     try:
         from scripts.maintenance_orchestrator import phase_popular_refresh
-        stats = await phase_popular_refresh(dry_run=False)
+        # Do not close the shared Redis client belonging to FastAPI's live event loop.
+        stats = await phase_popular_refresh(dry_run=False, close_redis=False)
         logger.info(f"Popular refresh done: {stats}")
     except Exception as e:
         logger.error(f"Trending update failed: {e}")
+
+
+def _showcase_host_header() -> dict[str, str]:
+    """Pick a Host header allowed by TRUSTED_HOSTS so loopback self-calls never 400."""
+    raw = os.getenv("TRUSTED_HOSTS", "")
+    hosts = [h.strip() for h in raw.split(",") if h.strip()]
+    if not hosts or "*" in hosts or "localhost" in hosts or "127.0.0.1" in hosts:
+        return {}
+    return {"Host": hosts[0]}
 
 async def warm_showcase_if_cold():
     """Rellena las filas del showcase que estén FRÍAS. Nada más.
@@ -58,7 +72,7 @@ async def warm_showcase_if_cold():
         if not frias:
             return
         logger.info("[showcase] %d filas frías: %s", len(frias), frias)
-        async with httpx.AsyncClient(base_url=BASE_URL) as client:
+        async with httpx.AsyncClient(base_url=BASE_URL, headers=_showcase_host_header()) as client:
             for i, (slug, lang) in enumerate(frias):
                 if i:
                     await asyncio.sleep(13)
@@ -78,6 +92,57 @@ async def run_anonymous_cleanup():
         logger.error(f"Anonymous user cleanup failed: {e}")
 
 
+async def run_rss_auto_sync():
+    """Lightweight daily RSS sync for recently active linked users."""
+    from sqlalchemy import select
+    from config import AsyncSessionLocal
+    from models.database import User
+    from routers.rss import _run_sync_background
+    from services.cache_service import get_shared_redis
+    from services.tmdb_client import TMDBClient
+
+    cutoff = datetime.now(timezone.utc) - timedelta(days=AUTO_SYNC_ACTIVE_DAYS)
+    try:
+        async with AsyncSessionLocal() as db:
+            rows = (
+                await db.execute(
+                    select(User.id, User.letterboxd_username)
+                    .where(
+                        User.letterboxd_username.is_not(None),
+                        User.rss_auto_sync.is_(True),
+                        User.is_anonymous.is_(False),
+                        User.last_active_at >= cutoff,
+                    )
+                    .order_by(User.last_active_at.desc())
+                    .limit(MAX_AUTO_SYNC_USERS)
+                )
+            ).all()
+        if not rows:
+            return
+        r = get_shared_redis(os.getenv("REDIS_URL", "redis://redis:6379"))
+        tmdb = TMDBClient()
+        try:
+            for idx, (uid, lb_user) in enumerate(rows):
+                acquired = False
+                try:
+                    acquired = bool(await r.set(f"rss:syncing:{uid}", "1", nx=True, ex=600))
+                except Exception:
+                    acquired = True
+                if not acquired:
+                    continue
+                if idx:
+                    await asyncio.sleep(5)
+                try:
+                    await _run_sync_background(uid, lb_user, tmdb, force_reconcile=False)
+                except Exception as e:
+                    logger.warning("[rss-auto-sync] user_id=%s failed: %s", uid, e)
+        finally:
+            await tmdb.close()
+        logger.info("[rss-auto-sync] completed for %d active user(s)", len(rows))
+    except Exception as e:
+        logger.error("RSS auto-sync job failed: %s", e)
+
+
 def start_scheduler():
     # Run every day at 00:00 UTC
     scheduler.add_job(
@@ -85,6 +150,13 @@ def start_scheduler():
         CronTrigger(hour=0, minute=0),
         id="update_popular",
         replace_existing=True
+    )
+    # Lightweight daily RSS sync at 04:00 UTC for active linked accounts
+    scheduler.add_job(
+        run_rss_auto_sync,
+        CronTrigger(hour=4, minute=0),
+        id="rss_auto_sync",
+        replace_existing=True,
     )
     # A los 3 minutos del arranque y luego cada 6 h. Los 3 minutos son para que
     # uvicorn ya escuche y el modelo de embeddings esté caliente: este job se llama

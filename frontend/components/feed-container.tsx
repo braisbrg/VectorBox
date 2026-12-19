@@ -43,14 +43,13 @@ const SECTION_DESCRIPTIONS: Record<string, string> = {
     auteur: "sec_info.auteur",
     cult_actor: "sec_info.cult_actor",
     remember: "sec_info.remember",
+    leaving_soon: "sec_info.leaving_soon",
     upcoming: "sec_info.upcoming",
     group_vibe: "sec_info.group_vibe",
 };
 
 const TITLE_MAP: Record<string, string> = {
-    popular_movies: "sections.popular_letterboxd",
     hidden_gems: "sections.hidden_gems",
-    random_picks: "sections.random_picks",
     wildcard: "sections.wildcard",
     available_now: "sections.available_now",
 };
@@ -213,6 +212,21 @@ export function FeedContainer({
     const [hidden, setHidden] = useState<Set<string>>(new Set());
     const [manageOpen, setManageOpen] = useState(false);
     const [heroSkip, setHeroSkip] = useState(0);
+    const [isRefreshing, setIsRefreshing] = useState(false);
+
+    const handleForceRefresh = async () => {
+        if (isRefreshing) return;
+        setIsRefreshing(true);
+        try {
+            const fresh = await getFeed(scope, countryCode, streamingProviders, true);
+            queryClient.setQueryData(["feed", userId, scope, countryCode, streamingProviders], fresh);
+        } catch (err) {
+            console.error("Feed refresh failed:", err);
+            queryClient.invalidateQueries({ queryKey: ["feed"] });
+        } finally {
+            setIsRefreshing(false);
+        }
+    };
     const [isDesktop, setIsDesktop] = useState(false);
 
     useEffect(() => {
@@ -364,12 +378,13 @@ export function FeedContainer({
                         <span className="hidden font-mono text-[10px] text-fg-3 sm:inline">{t("hero.generated").replace("{ago}", agoLabel(dataUpdatedAt, t))}</span>
                     )}
                     <button
-                        onClick={() => queryClient.invalidateQueries({ queryKey: ["feed"] })}
+                        onClick={handleForceRefresh}
+                        disabled={isRefreshing}
                         title={t("feed_meta.refresh")}
                         aria-label={t("feed_meta.refresh")}
-                        className="inline-flex items-center gap-2 border border-border-2 px-2.5 py-1.5 text-[10px] uppercase tracking-wider text-fg-3 transition-colors hover:border-primary hover:text-primary"
+                        className="inline-flex items-center gap-2 border border-border-2 px-2.5 py-1.5 text-[10px] uppercase tracking-wider text-fg-3 transition-colors hover:border-primary hover:text-primary disabled:opacity-50"
                     >
-                        <RotateCw className="size-3.5" />
+                        <RotateCw className={cn("size-3.5", isRefreshing && "animate-spin")} />
                     </button>
                     <button
                         onClick={() => setManageOpen((o) => !o)}

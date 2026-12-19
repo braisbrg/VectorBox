@@ -3,9 +3,7 @@
 import Link from "next/link";
 import { useLanguage } from "@/components/language-provider";
 
-// Group rec needs an account: the overlap endpoint requires the requester to
-// be a group member (H-2 anti-enumeration guard — otherwise anyone could probe
-// arbitrary pairs of users' watchlist intersections). Honest explainer + CTA.
+// Group rec needs a signed-in account to compute overlaps and respect rate limits.
 export default function TryGroupPage() {
     const { t } = useLanguage();
     return (

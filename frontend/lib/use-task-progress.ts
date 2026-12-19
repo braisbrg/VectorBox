@@ -38,7 +38,9 @@ export function useTaskProgress(taskId: string | null, { onComplete, onError }: 
             }
         } catch (err) {
             console.error("Error polling task status:", err);
-            setError("Failed to get task status");
+            const msg = "Failed to get task status";
+            setError(msg);
+            cbRef.current.onError?.(msg);
             return "stop" as const;
         }
         return "continue" as const;

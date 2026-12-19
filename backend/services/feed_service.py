@@ -50,7 +50,6 @@ SECTION_CACHE_TTLS: dict[str, int] = {
     "picked_for_you": 7200,
     "remember": 86400,
     "wildcard": 3600,
-    "random_picks": 0,
     "cult_actor": 7200,
     "auteur": 7200,
     "upcoming": 86400,
@@ -73,8 +72,23 @@ DISPLAY_ORDER = (
     "cult_actor",
     "remember",
     "wildcard",
-    "random_picks",
     "available_now",
+)
+# Dedup priority puts personalised rows ahead of popular charts so trending titles
+# never steal slots from `picked_for_you` or skew `get_cached_rank`.
+DEDUP_ORDER = (
+    "picked_for_you",
+    "because_you_watched",
+    "remember",
+    "hidden_gems",
+    "leaving_soon",
+    "auteur",
+    "cult_actor",
+    "niche_picks",
+    "wildcard",
+    "upcoming",
+    "available_now",
+    "popular_letterboxd",
 )
 
 
@@ -139,6 +153,9 @@ async def get_cached_rank(user_id: int, tmdb_id: int) -> Optional[tuple[int, int
         r = get_shared_redis()
         pattern = f"section:{FEED_CACHE_VERSION}:{user_id}:picked_for_you:*"
         async for key in r.scan_iter(match=pattern, count=50):
+            key_str = key.decode() if isinstance(key, (bytes, bytearray)) else str(key)
+            if "|flt:" in key_str:
+                continue
             cached = await r.get(key)
             if not cached:
                 continue
@@ -162,6 +179,9 @@ async def get_cached_feed_tmdb_ids(user_id: int) -> set:
         r = get_shared_redis()
         pattern = f"section:{FEED_CACHE_VERSION}:{user_id}:*"
         async for key in r.scan_iter(match=pattern, count=50):
+            key_str = key.decode() if isinstance(key, (bytes, bytearray)) else str(key)
+            if "|flt:" in key_str:
+                continue
             cached = await r.get(key)
             if not cached:
                 continue
@@ -250,9 +270,7 @@ async def _post_filter_sections(sections, filters, provider_filter, country, tmd
 
     out = []
     for s in sections:
-        kept = [it for it in s.items if ok(it)]
-        cap = FILTERED_ROW_CAPS.get(s.id)
-        s.items = kept[:cap] if cap else kept
+        s.items = [it for it in s.items if ok(it)]
         if len(s.items) >= MIN_FILTERED_SECTION_ITEMS:
             out.append(s)
     return out
@@ -404,6 +422,7 @@ class FeedService:
         filters: Optional[Dict] = None,
         provider_filter: Optional[List[int]] = None,
         only_watchlist: bool = False,
+        force_refresh: bool = False,
     ) -> FeedResponse:
         """Generate the main feed using parallel per-section tasks and Redis caching."""
         r = redis_client
@@ -425,7 +444,7 @@ class FeedService:
             ).hexdigest()[:10]
             prov_str = f"{prov_str}|flt:{sig}"
 
-        use_mget = _get_cached_section is _DEFAULT_GET_CACHED_SECTION
+        use_mget = (not force_refresh) and (_get_cached_section is _DEFAULT_GET_CACHED_SECTION)
         prefetched = await _prefetch_cached_sections(r, user_id, country_code, prov_str) if use_mget else {}
         missed = {sid for sid in DISPLAY_ORDER if sid not in prefetched}
 
@@ -496,12 +515,12 @@ class FeedService:
         if mood_at_source:
             search_filters = {**(search_filters or {}), **mood_at_source}
 
-        deep_pool = 60 if filters else None
+        deep_pool = 60 if is_filtered else None
 
         async def _run_section(section_id: str, runner):
             if section_id in prefetched:
                 return prefetched[section_id]
-            if not use_mget:
+            if not force_refresh and not use_mget:
                 cached = await _get_cached_section(r, user_id, section_id, country_code, prov_str)
                 if cached:
                     return cached
@@ -534,7 +553,8 @@ class FeedService:
             ),
             "leaving_soon": (
                 (lambda s, p: self.engine.get_leaving_soon_section(
-                    s, tmdb, watched_tmdb_ids.copy(), country_code, p, filters=leaving_filters
+                    s, tmdb, watched_tmdb_ids.copy(), country_code, p,
+                    filters=leaving_filters, include_shorts=include_shorts,
                 ))
                 if leaving_filters
                 else (lambda s, p: asyncio.sleep(0, result=None))
@@ -574,11 +594,6 @@ class FeedService:
                 filters=db_provider_filter, include_shorts=include_shorts,
                 excluded_movie_ids=pre_excl_movie_ids, genre_preferences=ctx.genre_preferences,
             ),
-            "random_picks": lambda s, p: self.get_random_recommendations_section(
-                user_id, s, tmdb, watched_tmdb_ids.copy(), country_code, p,
-                filters=db_filters, include_shorts=include_shorts,
-                excluded_movie_ids=pre_excl_movie_ids,
-            ),
             "available_now": lambda s, p: self.get_available_now_section(
                 user_id, s, tmdb, watched_tmdb_ids.copy(), country_code, servicios
             ),
@@ -593,24 +608,30 @@ class FeedService:
                 [s for s in ordered_results if s], filters, provider_filter, country_code, tmdb, wl_ids
             )
 
+        by_id = {s.id: s for s in ordered_results if s and s.items}
         seen_ids: Set[int] = set()
-        final_sections = []
+        deduped_by_id: dict[str, FeedSection] = {}
         person_keys = {"auteur": "director", "cult_actor": "actor"}
 
-        for section in ordered_results:
+        for sid in DEDUP_ORDER:
+            section = by_id.get(sid)
             if not section or not section.items:
                 continue
             unique_items = [item for item in section.items if not (item.id in seen_ids or seen_ids.add(item.id))]
-            if unique_items and section.id in person_keys:
-                unique_items = _cap_by_contributor(unique_items, person_keys[section.id])
+            if unique_items and sid in person_keys:
+                unique_items = _cap_by_contributor(unique_items, person_keys[sid])
+            cap = FILTERED_ROW_CAPS.get(sid) if is_filtered else None
+            if cap:
+                unique_items = unique_items[:cap]
             keep = len(unique_items) >= MIN_FILTERED_SECTION_ITEMS if is_filtered else bool(unique_items)
             if keep:
                 section.items = unique_items
-                final_sections.append(section)
+                deduped_by_id[sid] = section
+
+        final_sections = [deduped_by_id[sid] for sid in DISPLAY_ORDER if sid in deduped_by_id]
 
         if r and len(final_sections) >= 3:
-            for section in ordered_results:
-                if section and section.items:
-                    await _cache_section(r, user_id, section, country_code, prov_str)
+            for section in final_sections:
+                await _cache_section(r, user_id, section, country_code, prov_str)
 
         return FeedResponse(feed=final_sections, status="ok")

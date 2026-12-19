@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, BackgroundTasks
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, desc, func
+from sqlalchemy import case, desc, func, or_, select
 from typing import List, Optional, Set, Dict
 import random
 import logging
@@ -61,11 +61,9 @@ async def filtered_feed(
     redis=Depends(get_redis),
     background_tasks: BackgroundTasks = None,
 ):
-    """F8: rail EXECUTE_QUERY as a SECTIONED feed. Same constraints as POST /filtered,
-    but returns the full FeedResponse built from the WIDE rows only (Trident, Because
-    You Watched, Hidden Gems) with the filter applied at each section's own search;
-    the narrow rows (auteur/actor/niche/popular/wildcard/random/upcoming) are skipped.
-    Providers are a post-filter (not a Qdrant payload field)."""
+    """F8: rail EXECUTE_QUERY as a SECTIONED feed. Runs all feed rows with the
+    filter applied at each section's source where supported, then post-filters
+    and applies row caps after deduplication."""
     qf: Dict = {}
     if payload.year_min:
         qf["year_min"] = payload.year_min
@@ -116,7 +114,17 @@ async def why_this_film(
     qdrant: QdrantService = Depends(get_qdrant_service),
 ):
     """Recommendation-legibility breakdown for one film vs the current user."""
-    return await build_why_explanation(current_user.user_id, tmdb_id, db, qdrant)
+    from models.database import User
+    user_min_vbs = None
+    try:
+        raw_min = await db.scalar(select(User.min_vbs).where(User.id == current_user.user_id))
+        if isinstance(raw_min, int) and not isinstance(raw_min, bool):
+            user_min_vbs = raw_min
+    except Exception:
+        user_min_vbs = None
+    return await build_why_explanation(
+        current_user.user_id, tmdb_id, db, qdrant, user_min_vbs=user_min_vbs
+    )
 
 
 @router.get("/space")
@@ -139,6 +147,7 @@ async def get_feed(
     scope: str = "global",
     country_code: str = Query("ES", pattern=r"^[A-Za-z]{2}$"),
     streaming_providers: str = "",
+    force_refresh: bool = False,
     db: AsyncSession = Depends(get_db),
     tmdb: TMDBClient = Depends(get_tmdb_client),
     qdrant: QdrantService = Depends(get_qdrant_service),
@@ -152,9 +161,7 @@ async def get_feed(
     user_id = current_user.user_id
 
     try:
-        provider_ids = []
-        if streaming_providers:
-            provider_ids = [int(x) for x in streaming_providers.split(",") if x.strip()]
+        provider_ids = _parse_provider_ids(streaming_providers)
         
         feed_service = FeedService(qdrant=qdrant, embedding_service=embedding)
         # `scope=watchlist` applies watchlist as a filter on the full feed rather than separate ORDER BYs.
@@ -167,13 +174,29 @@ async def get_feed(
             background_tasks=background_tasks,
             redis_client=redis,
             only_watchlist=(scope == "watchlist"),
+            force_refresh=force_refresh,
         )
-            
+    except HTTPException:
+        raise
     except Exception as e:
         import traceback
         traceback.print_exc()
         logger.error(f"Feed generation failed: {e}")
         raise HTTPException(status_code=500, detail="Failed to generate feed")
+
+
+def _parse_provider_ids(raw: str | None) -> list[int]:
+    if not raw:
+        return []
+    out: list[int] = []
+    for part in raw.split(","):
+        token = part.strip()
+        if not token:
+            continue
+        if not token.isdigit():
+            raise HTTPException(status_code=400, detail=f"Invalid provider ID: {token!r}")
+        out.append(int(token))
+    return out
 
 
 @router.get("/watchlist/random")
@@ -344,10 +367,10 @@ async def get_watchlist(
         stmt = stmt.order_by(Movie.vectorbox_score.desc().nulls_last())
 
     provider_service = ProviderService(db, tmdb)
-    provider_ids = [int(x) for x in streaming_providers.split(",") if x.strip()] if streaming_providers else []
+    provider_ids = _parse_provider_ids(streaming_providers)
 
     if provider_ids:
-        candidates = (await db.execute(stmt.limit(500))).scalars().all()
+        candidates = (await db.execute(stmt)).scalars().all()
         providers_map = await provider_service.get_providers_batch([m.id for m in candidates], country_code)
         available = [
             m for m in candidates
@@ -442,10 +465,16 @@ async def get_random_row(
                 items=items
             )
         else:
-            section = await feed_service.get_random_recommendations_section(user_id, db, tmdb, set(), country_code)
+            from services.feed_service import get_cached_feed_tmdb_ids
+            seen_ids = await get_cached_feed_tmdb_ids(user_id)
+            section = await feed_service.get_wildcard_section(user_id, db, tmdb, seen_ids, country_code)
             if not section:
-                raise HTTPException(status_code=404, detail="Could not generate random recommendations")
+                section = await feed_service.get_random_recommendations_section(user_id, db, tmdb, seen_ids, country_code)
+            if not section:
+                raise HTTPException(status_code=404, detail="Could not generate wildcard recommendations")
             return section
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Random row failed: {e}")
         raise HTTPException(status_code=500, detail="Failed to generate random recommendations")
@@ -470,7 +499,7 @@ async def get_hidden_gems_row(
     try:
         from sqlalchemy import or_
         from services.feed_service import get_cached_feed_tmdb_ids
-        from services.recommendation_engine import movie_quality_gate, _get_signal_c_thresholds
+        from services.recommendation_engine import SIGNAL_C_MAX_VOTES, movie_quality_gate, _get_signal_c_thresholds
 
         # 1. Same dynamic quality bar as the feed's hidden_gems row (rich
         #    profiles => VBS >= 70) — a reroll must never LOWER the bar.
@@ -493,7 +522,7 @@ async def get_hidden_gems_row(
             .where(*movie_quality_gate())
             .where(Movie.has_enriched_embedding.is_(True))
             .where(Movie.vectorbox_score >= thresholds["min_score"])
-            .where(Movie.popularity <= thresholds["max_popularity"])
+            .where(Movie.imdb_vote_count <= SIGNAL_C_MAX_VOTES)
             .where(Movie.vote_count >= thresholds["min_votes"])
             .where(Movie.id.notin_(excluded_internal_ids) if excluded_internal_ids else True)
             .where(Movie.tmdb_id.notin_(feed_tmdb_ids) if feed_tmdb_ids else True)
@@ -549,10 +578,10 @@ async def reject_movie(
     """Mark a movie as 'Not Interested'."""
     movie = await get_movie_by_tmdb_or_404(db, tmdb_id)
     stmt = pg_insert(UserRating).values(
-        user_id=current_user.user_id, movie_id=movie.id, is_rejected=True, is_watched=False
+        user_id=current_user.user_id, movie_id=movie.id, is_rejected=True, is_watched=False, is_watchlist=False
     ).on_conflict_do_update(
         index_elements=[UserRating.user_id, UserRating.movie_id],
-        set_={"is_rejected": True},
+        set_={"is_rejected": True, "is_watchlist": False},
     )
     await _execute_flag_upsert(db, background_tasks, current_user.user_id, stmt)
     return {"status": "ok", "tmdb_id": tmdb_id, "rejected": True}
@@ -612,10 +641,14 @@ async def mark_watched(
     """Mark a movie as watched from the web (watch_count=0 sentinel preserves existing watch_count on conflict)."""
     movie = await get_movie_by_tmdb_or_404(db, tmdb_id)
     stmt = pg_insert(UserRating).values(
-        user_id=current_user.user_id, movie_id=movie.id, is_watched=True, watch_count=0, source="app"
+        user_id=current_user.user_id, movie_id=movie.id, is_watched=True, watch_count=0, source="app", is_rejected=False
     ).on_conflict_do_update(
         index_elements=[UserRating.user_id, UserRating.movie_id],
-        set_={"is_watched": True},
+        set_={
+            "is_watched": True,
+            "is_rejected": False,
+            "source": case((UserRating.watched_date.is_(None), "app"), else_=UserRating.source),
+        },
     )
     await _execute_flag_upsert(db, background_tasks, current_user.user_id, stmt)
     return {"status": "ok", "tmdb_id": tmdb_id, "watched": True}
@@ -635,7 +668,7 @@ def _web_watches_query(user_id: int, *, ascending: bool):
         .join(UserRating, Movie.id == UserRating.movie_id)
         .where(UserRating.user_id == user_id)
         .where(UserRating.is_watched.is_(True))
-        .where(UserRating.watch_count == 0)
+        .where(or_(UserRating.watch_count == 0, UserRating.source == "app"))
         .order_by(order)
     )
 
@@ -657,6 +690,7 @@ async def list_web_watches(
             "letterboxd_uri": r.letterboxd_uri,
             "poster_path": r.poster_path,
             "watched_date": r.created_at.date().isoformat() if r.created_at else None,
+            "logged_at": r.created_at.date().isoformat() if r.created_at else None,
         }
         for r in rows
     ]

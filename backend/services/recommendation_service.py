@@ -782,7 +782,7 @@ class RecommendationService:
             signals = (
                 ("vibe", "Semantic Match", (signal_a_ids or {}).get(movie_id)),
                 ("auteur", "Director/Actor You Follow", (signal_b_ids or {}).get(movie_id)),
-                ("crowd", "Hidden Gem Signal", (signal_c_ids or {}).get(movie_id)),
+                ("crowd", "Crowd Signal", (signal_c_ids or {}).get(movie_id)),
             )
             raw = [(t, lbl, s) for t, lbl, s in signals if s is not None]
             if not raw:
@@ -937,6 +937,7 @@ class RecommendationService:
                 m,
                 [p["provider_name"] for p in providers_map.get(m.id, [])],
                 [{"type": contrib_type, "label": f"{label_prefix}: {name}", contrib_key: name}],
+                full_metadata=True,
             ))
             seen_ids.add(m.tmdb_id)
         return items

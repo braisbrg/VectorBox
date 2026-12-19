@@ -17,10 +17,9 @@ and Postgres. That is what makes it testable without infrastructure.
 """
 from typing import Dict, Iterable, List, Optional, Sequence
 
-# Fusion weights. knn and the member centroid carry the signal; the structured
-# lists sharpen the head of the list (director alone quadrupled rec@1%). Equal
-# weights measured 2.6pt WORSE — piling every list in at 1.0 dilutes knn.
-LIST_WEIGHTS = {"knn": 1.0, "cent": 1.0, "dir": 0.5, "keyw": 0.3, "wl": 0.3}
+# Fusion weights. knn carries the core signal; structured lists sharpen the head.
+# Equal weights measured 2.6pt WORSE — piling every list in at 1.0 dilutes knn.
+LIST_WEIGHTS = {"knn": 1.0, "dir": 0.5, "keyw": 0.3, "wl": 0.3}
 
 RRF_K = 60          # standard; K=10 measured worse
 QUALITY_WEIGHT = 1.5  # z(VBS) units. 1.0 scores marginally better, 1.5 keeps
@@ -88,6 +87,7 @@ def fuse(
     directors_of: Dict[int, List[str]],
     exclude: Optional[set] = None,
     limit: int = 50,
+    member_weights: Optional[Sequence[float]] = None,
 ) -> List[int]:
     """Fuse every member's lists into one ranked list of tmdb_ids.
 
@@ -97,11 +97,12 @@ def fuse(
     """
     exclude = exclude or set()
     acc: Dict[int, float] = {}
-    for lists in per_member:
+    for idx, lists in enumerate(per_member):
+        mw = member_weights[idx] if member_weights and idx < len(member_weights) else 1.0
         for name, ids in lists.items():
             weight = LIST_WEIGHTS.get(name)
             if weight:
-                _rrf_from_ranked([i for i in ids if i not in exclude], weight, acc)
+                _rrf_from_ranked([i for i in ids if i not in exclude], weight * mw, acc)
     if not acc:
         return []
 

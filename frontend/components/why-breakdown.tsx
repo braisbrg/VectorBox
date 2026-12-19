@@ -10,25 +10,28 @@ import { getTMDBImageUrl, WhyBreakdown, WhyNeighbor, WhyAnchor } from "@/lib/api
 import { useLanguage } from "@/components/language-provider";
 import { cn } from "@/lib/utils";
 
-export type Trident = { vibe: number; auteur: number; gems: number };
+export type Trident = { vibe: number; auteur: number; crowd: number };
 
 // ============= TRIDENT CONTRIBUTION VIZ =============
 export function TridentBar({ trident, height = 10, showLabels = true }: { trident: Trident; height?: number; showLabels?: boolean }) {
+    const activeSum = trident.vibe + trident.auteur + trident.crowd;
     return (
         <div>
-            <div className="flex gap-px border border-border-2" style={{ height }}>
-                <div style={{ flex: trident.vibe }} className="bg-primary" />
-                <div style={{ flex: trident.auteur }} className="bg-accent-purple" />
-                <div style={{ flex: trident.gems }} className="bg-fg-2" />
+            <div className="flex gap-px border border-border-2 bg-bg-3" style={{ height }}>
+                {activeSum > 0 && (
+                    <>
+                        <div style={{ flex: trident.vibe }} className="bg-primary" />
+                        <div style={{ flex: trident.auteur }} className="bg-accent-purple" />
+                        <div style={{ flex: trident.crowd }} className="bg-fg-2" />
+                    </>
+                )}
             </div>
             {showLabels && (
-                // Natural-width labels (proportional flex crushed low-weight labels
-                // into overlap); `vibe 62%` reads as a score, zero axes hidden.
                 <div className="mt-1.5 flex flex-wrap gap-x-3 font-display text-[9px] lowercase tracking-[0.05em]">
                     {[
                         { k: "vibe", v: trident.vibe, c: "text-primary" },
                         { k: "auteur", v: trident.auteur, c: "text-accent-purple" },
-                        { k: "gems", v: trident.gems, c: "text-fg-2" },
+                        { k: "crowd", v: trident.crowd, c: "text-fg-2" },
                     ]
                         .filter((x) => Math.round(x.v * 100) > 0)
                         .map((x) => (
@@ -63,17 +66,18 @@ const EN_WHY: Record<string, string> = {
     "why.vibe_1": "drove this — close vector neighbor to",
     "why.auteur_1": "drove this —",
     "why.auteur_2": "aligns with your cluster",
+    "why.crowd_1": "matched via TMDB audience recommendations inside cluster",
     "why.gems_1": "drove this — under-watched (high Q-percentile) inside cluster",
 };
 export function dominantReason(why: WhyBreakdown, t?: (k: string) => string): React.ReactNode {
     const tr = (k: string) => (t ? t(k) : (EN_WHY[k] ?? k));
-    const { trident, neighbors, director, cluster } = why;
+    const { trident, neighbors, director, cluster, gem } = why;
     const dom =
-        trident.vibe >= trident.auteur && trident.vibe >= trident.gems
+        trident.vibe >= trident.auteur && trident.vibe >= trident.crowd
             ? "vibe"
-            : trident.auteur >= trident.gems
+            : trident.auteur >= trident.crowd
               ? "auteur"
-              : "gems";
+              : "crowd";
     const cl = cluster ? `#${cluster.id}` : "—";
     if (dom === "vibe" && neighbors[0]) {
         return (
@@ -91,9 +95,16 @@ export function dominantReason(why: WhyBreakdown, t?: (k: string) => string): Re
             </>
         );
     }
+    if (gem) {
+        return (
+            <>
+                <b className="text-primary">gems</b> {tr("why.gems_1")} {cl}.
+            </>
+        );
+    }
     return (
         <>
-            <b className="text-primary">gems</b> {tr("why.gems_1")} {cl}.
+            <b className="text-primary">crowd</b> {tr("why.crowd_1")} {cl}.
         </>
     );
 }
@@ -174,22 +185,29 @@ export function ClusterPill({ cluster }: { cluster: WhyBreakdown["cluster"] }) {
 
 // ============= CONTRIBUTION CARDS (D2/D3) =============
 export function ContributionCards({ why }: { why: WhyBreakdown }) {
-    const q = why.q ?? 0;
+    const { t } = useLanguage();
     const cards = [
         {
             k: "VIBE",
             pct: why.trident.vibe,
+            active: why.signals_present?.vibe ?? why.trident.vibe > 0,
             border: "border-t-primary",
             text: "text-primary",
             note: (
                 <>
-                    vector neighbor to films you love{why.neighbors[0] ? <> · nearest: <b>{why.neighbors[0].title}</b></> : null}.
+                    {t("why2.vibe_row")}
+                    {why.neighbors[0] ? (
+                        <>
+                            {" "}· <b>{why.neighbors[0].title}</b>
+                        </>
+                    ) : null}
                 </>
             ),
         },
         {
             k: "AUTEUR",
             pct: why.trident.auteur,
+            active: why.signals_present?.auteur ?? why.trident.auteur > 0,
             border: "border-t-accent-purple",
             text: "text-accent-purple",
             note: why.auteur ? (
@@ -197,15 +215,22 @@ export function ContributionCards({ why }: { why: WhyBreakdown }) {
                     <b>{why.auteur.name}</b> — {why.auteur.note}.
                 </>
             ) : (
-                <>no auteur overlap with your 4★+ films.</>
+                <>{t("why2.no_auteur")}</>
             ),
         },
         {
-            k: "GEMS",
-            pct: why.trident.gems,
+            k: "CROWD",
+            pct: why.trident.crowd,
+            active: why.signals_present?.crowd ?? why.trident.crowd > 0,
             border: "border-t-fg-2",
             text: "text-fg-2",
-            note: why.gem ? <>{why.gem.note}.</> : <>widely seen — no gem boost.</>,
+            note: why.signals_present?.crowd ? (
+                <>{t("why2.crowd_row")}</>
+            ) : why.gem ? (
+                <>{why.gem.note}.</>
+            ) : (
+                <>{t("why2.no_crowd")}</>
+            ),
         },
     ];
     return (
@@ -213,9 +238,11 @@ export function ContributionCards({ why }: { why: WhyBreakdown }) {
             {cards.map((c) => (
                 <div key={c.k} className={cn("border-t-2 bg-bg-3 px-3 py-2.5", c.border)}>
                     <div className={cn("font-display text-[9px] uppercase tracking-[0.15em]", c.text)}>
-                        {c.k} · {Math.round(c.pct * 100)}%
+                        {c.k} · {c.active ? t("why2.signal_active") : t("why2.signal_off")}
                     </div>
-                    <div className="mt-1 font-display text-2xl tracking-[-0.02em] text-fg">{Math.round(c.pct * q)}</div>
+                    <div className="mt-1 font-display text-2xl tracking-[-0.02em] text-fg">
+                        {Math.round(c.pct * 100)}%
+                    </div>
                     <div className="mt-1 font-mono text-[10px] leading-snug text-fg-2">{c.note}</div>
                 </div>
             ))}
@@ -225,11 +252,19 @@ export function ContributionCards({ why }: { why: WhyBreakdown }) {
 
 // ============= ANCHOR LIST (D2/D3) =============
 export function AnchorList({ anchors, posterW = 28 }: { anchors: WhyAnchor[]; posterW?: number }) {
-    if (!anchors.length) return <div className="font-mono text-[11px] text-fg-3">no rated anchors found for this film.</div>;
+    const { t } = useLanguage();
+    if (!anchors.length) return <div className="font-mono text-[11px] text-fg-3">{t("why2.no_anchors")}</div>;
     return (
         <div className="flex flex-col">
             {anchors.map((a, i) => (
-                <div key={a.tmdb_id} className={cn("flex items-center gap-2.5 py-2", i > 0 && "border-t border-dashed border-border-2")}>
+                <Link
+                    key={a.tmdb_id}
+                    href={`/movie/${a.tmdb_id}`}
+                    className={cn(
+                        "flex items-center gap-2.5 py-2 transition-colors hover:bg-bg-3",
+                        i > 0 && "border-t border-dashed border-border-2"
+                    )}
+                >
                     <PMicro posterUrl={a.poster_url} title={a.title} w={posterW} />
                     <div className="min-w-0 flex-1">
                         <div className="truncate font-mono text-[11px] text-fg">
@@ -238,13 +273,13 @@ export function AnchorList({ anchors, posterW = 28 }: { anchors: WhyAnchor[]; po
                         <div className="mt-px font-mono text-[10px] text-fg-3">{a.reason}</div>
                     </div>
                     <div className="font-display text-[10px] tracking-[0.05em] text-primary">
-                        {a.rating != null ? `${a.rating}★` : "—"}
+                        {a.rating != null ? `${a.rating}★` : "♥"}
                     </div>
                     <div className="h-1 w-[60px] border border-border-2 bg-bg-3">
                         <div className="h-full bg-primary" style={{ width: `${a.weight * 100}%` }} />
                     </div>
                     <div className="w-8 text-right font-display text-[9px] text-fg-2">{Math.round(a.weight * 100)}%</div>
-                </div>
+                </Link>
             ))}
         </div>
     );

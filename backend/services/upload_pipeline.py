@@ -292,7 +292,8 @@ async def enrich_user_movies_background(
                         await asyncio.sleep(1.0)
                 logger.info(f"[Enrichment] Completed: {enriched_count}/{len(movies_to_enrich)} for user {user_id}")
             finally:
-                await llm_client.close()
+                if llm_client:
+                    await llm_client.close()
 
             await ClusteringService(qdrant=qdrant).create_user_clusters(user_id, db)
 

@@ -15,6 +15,8 @@ import {
     linkLetterboxd,
     uploadExportZIP,
     syncRSS,
+    getRssSyncStatus,
+    updatePreferences,
     getSpace,
     USER_SESSION_KEY,
     UserSession,
@@ -103,12 +105,29 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
     const [isDragging, setIsDragging] = useState(false);
     const [file, setFile] = useState<File | null>(null);
     const [rssAutoSync, setRssAutoSync] = useState(true);
+    const [rssPolling, setRssPolling] = useState(false);
+    const [zipConflict, setZipConflict] = useState<{ reason: string; message: string } | null>(null);
     const [taskId, setTaskId] = useState<string | null>(null);
     const [importKind, setImportKind] = useState<"zip" | "rss" | null>(null);
 
+    useEffect(() => {
+        api.get("/api/users")
+            .then((res) => {
+                const me = res.data?.[0];
+                if (typeof me?.rss_auto_sync === "boolean") setRssAutoSync(me.rss_auto_sync);
+            })
+            .catch(() => {});
+    }, []);
+
+    const handleRssAutoSyncChange = (next: boolean) => {
+        setRssAutoSync(next);
+        updatePreferences({ rss_auto_sync: next }).catch(() => {});
+    };
+
     const uploadMutation = useMutation({
-        mutationFn: (f: File) => uploadExportZIP(f),
+        mutationFn: ({ f, force }: { f: File; force?: boolean }) => uploadExportZIP(f, !!force),
         onSuccess: (data) => {
+            setZipConflict(null);
             setImportKind("zip");
             if (data.task_id) {
                 setTaskId(data.task_id);
@@ -117,16 +136,47 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
             }
             setStep("taste"); // pick tags while the import runs in the background
         },
+        onError: (err: unknown) => {
+            const resp = (err as { response?: { status?: number; data?: { detail?: { reason?: string; message?: string } | string } } })?.response;
+            if (resp?.status === 409 && resp.data?.detail && typeof resp.data.detail === "object") {
+                setZipConflict({
+                    reason: resp.data.detail.reason || "conflict",
+                    message: resp.data.detail.message || t("wiz.import_failed"),
+                });
+            } else {
+                setZipConflict(null);
+            }
+        },
     });
 
     const rssMutation = useMutation({
         mutationFn: (username: string) => syncRSS(username),
-        onSuccess: (data) => {
+        onSuccess: () => {
             setImportKind("rss");
-            if (data.task_id) setTaskId(data.task_id);
+            setRssPolling(true);
             setStep("taste");
         },
     });
+
+    useEffect(() => {
+        if (!rssPolling) return;
+        let active = true;
+        const timer = setInterval(async () => {
+            try {
+                const st = await getRssSyncStatus();
+                if (!st.syncing && active) {
+                    setRssPolling(false);
+                    if (step === "enrich") setStep("ready");
+                }
+            } catch {
+                if (active) setRssPolling(false);
+            }
+        }, 3000);
+        return () => {
+            active = false;
+            clearInterval(timer);
+        };
+    }, [rssPolling, step]);
 
     // Recover an in-flight upload after a reload (same keys as upload-zone).
     useEffect(() => {
@@ -183,7 +233,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
 
     const startImport = () => {
         if (file) {
-            uploadMutation.mutate(file);
+            uploadMutation.mutate({ f: file });
         } else if (rssAutoSync && linkedHandle) {
             rssMutation.mutate(linkedHandle);
         }
@@ -329,7 +379,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                                     keep pulling new diary entries automatically
                                 </p>
                             </div>
-                            <BracketToggle checked={rssAutoSync} onChange={setRssAutoSync} label="RSS auto-sync" />
+                            <BracketToggle checked={rssAutoSync} onChange={handleRssAutoSyncChange} label="RSS auto-sync" />
                         </div>
                     </div>
 
@@ -350,7 +400,21 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                         </button>
                     </div>
                     {(uploadMutation.isError || rssMutation.isError) && (
-                        <p className="font-mono text-[11px] text-danger">{t("wiz.import_failed")}</p>
+                        zipConflict ? (
+                            <div className="space-y-2 border border-warn/60 bg-warn/10 p-3 font-mono text-[11px] text-fg">
+                                <p>{zipConflict.message}</p>
+                                {zipConflict.reason === "stale_zip" && file && (
+                                    <button
+                                        onClick={() => uploadMutation.mutate({ f: file, force: true })}
+                                        className="border border-primary px-3 py-1 text-[10px] uppercase tracking-[0.08em] text-primary hover:bg-primary hover:text-primary-ink"
+                                    >
+                                        {t("wiz.force_upload")}
+                                    </button>
+                                )}
+                            </div>
+                        ) : (
+                            <p className="font-mono text-[11px] text-danger">{t("wiz.import_failed")}</p>
+                        )
                     )}
                 </m.div>
             )}

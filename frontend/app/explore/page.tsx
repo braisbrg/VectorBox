@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { Wordmark } from "@/components/ui/wordmark";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -14,7 +14,7 @@ import { LanguageToggle } from "@/components/language-toggle";
 import { RightConsole } from "@/components/right-console";
 import { cn } from "@/lib/utils";
 
-export default function ExplorePage() {
+function ExplorePageInner() {
     const { push } = useRouter();
     const { t } = useLanguage();
     const searchParams = useSearchParams();
@@ -59,7 +59,7 @@ export default function ExplorePage() {
             {/* Top bar */}
             <header className="shrink-0 border-b border-border-2 px-4 py-3">
                 <div className="mx-auto flex max-w-[1600px] items-center justify-between">
-                    <Link href="/explore" className="font-display text-lg uppercase tracking-tight">
+                    <Link href="/" className="font-display text-lg uppercase tracking-tight">
                         <Wordmark />
                     </Link>
                     <div className="flex items-center gap-2">
@@ -158,5 +158,13 @@ export default function ExplorePage() {
                 />
             )}
         </div>
+    );
+}
+
+export default function ExplorePage() {
+    return (
+        <Suspense fallback={<div className="min-h-screen bg-bg" />}>
+            <ExplorePageInner />
+        </Suspense>
     );
 }

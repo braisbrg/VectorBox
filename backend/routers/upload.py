@@ -54,7 +54,12 @@ async def _enrich_user_movies_background(user_id: int) -> None:
     )
 
 
-async def enrich_movies_background(movies_data: list, user_id: int, task_id: str = None):
+async def enrich_movies_background(
+    movies_data: list,
+    user_id: int,
+    task_id: str = None,
+    zip_meta: dict | None = None,
+):
     """Background task to resolve, upsert ratings, vectorize, cluster, and invalidate cache."""
     embedding_service = await get_embedding_service()
     qdrant = await get_qdrant_service()
@@ -135,6 +140,26 @@ async def enrich_movies_background(movies_data: list, user_id: int, task_id: str
                     await invalidate_user_cache(user_id)
                 except Exception as e:
                     logger.warning(f"Cache invalidation failed: {e}")
+
+                try:
+                    await maybe_complete_onboarding(user_id, db)
+                except Exception as e:
+                    logger.warning(f"[onboarding] post-ZIP flag refresh failed for user_id={user_id}: {e}")
+
+                if zip_meta:
+                    try:
+                        db.add(
+                            ZipUpload(
+                                user_id=user_id,
+                                sha256=zip_meta["sha256"],
+                                films_count=zip_meta["films_count"],
+                                max_watched_date=zip_meta["max_watched_date"],
+                            )
+                        )
+                        await db.commit()
+                    except Exception as e:
+                        await db.rollback()
+                        logger.warning(f"[F-35] zip_uploads insert failed (likely race): {e}")
         finally:
             if groq_client:
                 await groq_client.close()
@@ -147,17 +172,12 @@ async def enrich_movies_background(movies_data: list, user_id: int, task_id: str
             )
             await task_store.complete_task(task_id, done)
 
-        try:
-            await maybe_complete_onboarding(user_id, db)
-        except Exception as e:
-            logger.warning(f"[onboarding] post-ZIP flag refresh failed for user_id={user_id}: {e}")
-
         spawn_background(_enrich_user_movies_background(user_id))
     except Exception as e:
         logger.error(f"Background enrichment failed for user {user_id}: {e}")
         if task_id:
             try:
-                await task_store.update_progress(task_id, -1, "Error: Upload processing failed")
+                await task_store.fail_task(task_id, "Error: Upload processing failed")
             except Exception as progress_err:
                 logger.warning(f"Failed to record upload error state for task {task_id}: {progress_err}")
 
@@ -175,6 +195,19 @@ async def upload_export(
     """Upload Letterboxd export ZIP file (idempotent by SHA-256 and max Watched Date)."""
     user_id = current_user.user_id
     try:
+        user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+        if not user:
+            user = User(id=user_id, username=f"user_{user_id}")
+            db.add(user)
+            try:
+                await db.commit()
+            except Exception:
+                await db.rollback()
+                raise
+
+        if not user.letterboxd_username:
+            raise HTTPException(status_code=400, detail="Please link your Letterboxd username before uploading.")
+
         content = await read_and_validate_zip(file)
         sha256_hash = hashlib.sha256(content).hexdigest()
         existing_zip = (
@@ -229,31 +262,16 @@ async def upload_export(
                     },
                 )
 
-        user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
-        if not user:
-            user = User(id=user_id, username=f"user_{user_id}")
-            db.add(user)
-            try:
-                await db.commit()
-            except Exception:
-                await db.rollback()
-                raise
-
-        if not user.letterboxd_username:
-            raise HTTPException(status_code=400, detail="Please link your Letterboxd username before uploading.")
-
         task_store = get_task_store()
         task_id = task_store.generate_task_id()
         await task_store.create_task(task_id, 100, "Preparing upload...", user_id=user_id)
 
-        db.add(ZipUpload(user_id=user_id, sha256=sha256_hash, films_count=len(movies_data), max_watched_date=zip_max_watched))
-        try:
-            await db.commit()
-        except Exception as e:
-            await db.rollback()
-            logger.warning(f"[F-35] zip_uploads insert failed (likely race): {e}")
-
-        background_tasks.add_task(enrich_movies_background, movies_data, user_id, task_id)
+        zip_meta = {
+            "sha256": sha256_hash,
+            "films_count": len(movies_data),
+            "max_watched_date": zip_max_watched,
+        }
+        background_tasks.add_task(enrich_movies_background, movies_data, user_id, task_id, zip_meta)
         return {
             "status": "processing",
             "message": f"Processing {len(movies_data)} movies from export",

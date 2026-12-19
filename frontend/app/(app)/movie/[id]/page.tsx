@@ -20,6 +20,7 @@ import {
     SimilarMovie,
 } from "@/lib/api";
 import { useLanguage } from "@/components/language-provider";
+import { useShell } from "@/components/shell/shell-context";
 import { useContextualBack } from "@/lib/use-back";
 import { SubScreenHeader } from "@/components/shell/sub-screen-header";
 import { scheduleFeedInvalidation } from "@/lib/feed-invalidation";
@@ -35,11 +36,12 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
     const tmdbId = Number(id);
     const goBack = useContextualBack();
     const { language, t } = useLanguage();
+    const { countryCode } = useShell();
     const queryClient = useQueryClient();
 
     const { data: movie, isLoading } = useQuery({
-        queryKey: ["movie", tmdbId],
-        queryFn: () => getMovieDetail(tmdbId),
+        queryKey: ["movie", tmdbId, countryCode],
+        queryFn: () => getMovieDetail(tmdbId, countryCode),
         staleTime: 10 * 60 * 1000,
     });
     const { data: why } = useQuery({
@@ -115,6 +117,12 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                 setJustDecided("rejected");
                 scheduleFeedInvalidation(queryClient);
             }
+            queryClient.invalidateQueries({ queryKey: ["movie", tmdbId] });
+            queryClient.invalidateQueries({ queryKey: ["watchlist"] });
+            queryClient.invalidateQueries({ queryKey: ["profile"] });
+            queryClient.invalidateQueries({ queryKey: ["stats"] });
+            queryClient.invalidateQueries({ queryKey: ["space"] });
+            queryClient.invalidateQueries({ queryKey: ["feed"] });
         } catch (e) {
             console.error(`${kind} failed`, e);
             setActionError(true);
@@ -278,7 +286,7 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
 
                     {/* availability (prototype dossier "availability · {CC}") */}
                     <div className="border border-border-2 bg-bg-2 p-3">
-                        <div className="eyebrow mb-2">{t("dossier.availability")} · es</div>
+                        <div className="eyebrow mb-2">{t("dossier.availability")} · {countryCode.toLowerCase()}</div>
                         {movie.streaming_providers && movie.streaming_providers.length > 0 ? (
                             <div className="flex flex-wrap gap-1.5">
                                 {movie.streaming_providers.map((p) => (

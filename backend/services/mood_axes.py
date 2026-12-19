@@ -11,7 +11,7 @@ ANCHOR_GROUPS: Dict[str, List[str]] = {
               "Prisoners", "Good Time", "Nightcrawler", "The Wages of Fear"],
     "oscuro": ["Se7en", "Requiem for a Dream", "Come and See", "Funny Games",
                "Threads", "Angst"],
-    "misterioso": ["Zodiac", "The Third Man", "Mulholland Drive", "Memento",
+    "misterioso": ["Zodiac", "The Third Man", "Chinatown", "Memento",
                    "The Prestige", "Knives Out"],
     "reflexivo": ["Solaris", "2001: A Space Odyssey", "Paterson", "The Tree of Life",
                   "Stalker", "Wings of Desire"],
@@ -28,6 +28,8 @@ ANCHOR_GROUPS: Dict[str, List[str]] = {
                   "Chef", "Julie & Julia", "Babe"],
     "extrano": ["Eraserhead", "Mulholland Drive", "Holy Motors", "Naked Lunch",
                 "The Lobster", "Being John Malkovich"],
+    "estilizado": ["A Clockwork Orange", "American Psycho", "Pulp Fiction",
+                   "Fight Club", "Drive", "The Wolf of Wall Street"],
 }
 
 # Los dos ejes, con los grupos que cargaban |>=0.30| en cada componente del PCA.
@@ -38,10 +40,10 @@ AXES: Dict[str, Dict[str, Sequence[str]]] = {
         "pos": ["oscuro", "misterioso", "tenso", "reflexivo"],
         "neg": ["divertido", "aventurero"],
     },
-    # 29%. Sentimiento humano sincero frente a la excentricidad de género.
+    # 29%. Calidez humana sincera frente a frialdad estilizada / extravagancia.
     "humanidad": {
         "pos": ["triste", "romantico", "relajante"],
-        "neg": ["extrano"],
+        "neg": ["extrano", "estilizado"],
     },
 }
 

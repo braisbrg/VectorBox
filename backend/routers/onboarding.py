@@ -90,17 +90,13 @@ TAG_FILTERS = {
     "Jumpscares": {"include_genres": ["Horror"]},
     "Gore": {"include_genres": ["Horror"]},
     "Terror psicológico": {"include_genres": ["Horror", "Thriller"]},
-    "Contenido adulto": {},  # no direct genre filter for v1
-    "Temáticas oscuras": {"include_genres": ["Drama", "Thriller"]},
+    "Temáticas oscuras": {"include_genres": ["Crime", "Thriller"]},
     "Ritmo muy lento": {"min_popularity": 20},
     "Películas +3h": {"max_runtime": 180},
     "Animación": {"include_genres": ["Animation"]},
     "Documentales": {"include_genres": ["Documentary"]},
-    "Mudas / B&N": {},  # no direct filter for v1
     "Musicales": {"include_genres": ["Music"]},
     "Contenido familiar": {"include_genres": ["Family"]},
-    "Ciencia ficción dura": {},  # no direct filter for v1
-    "Basadas en hechos reales": {},  # no direct filter for v1
     "Cine de superhéroes": {"exclude_keywords": ["superhero", "marvel", "dc comics"]},
 }
 
@@ -115,7 +111,7 @@ class TagsRequest(BaseModel):
 
 class RateRequest(BaseModel):
     tmdb_id: int
-    signal: constr(max_length=10)  # "positive" | "neutral" | "negative" — enforced via SIGNAL_TO_RATING
+    signal: constr(max_length=10)  # "favorite" | "positive" | "neutral" | "negative" — enforced via SIGNAL_TO_RATING
 
 
 class OnboardingMovie(BaseModel):
@@ -200,8 +196,10 @@ def _apply_tag_exclude_filters(query, avoided_tags: List[str]):
 
     For each avoided tag, prefer `exclude_genres`; fall back to `include_genres`
     (semantically: "the genre this tag *labels* — exclude it"). Also respects
-    column-level filters such as `max_runtime` and `min_popularity`.
+    column-level filters such as `max_runtime`, `min_popularity`, and `exclude_keywords`.
     """
+    from services.recommendation_engine import runtime_at_most
+
     logger.info(f"[Onboarding] Applying tag filters. Avoided: {avoided_tags}")
     for tag in avoided_tags:
         config = TAG_FILTERS.get(tag, {})
@@ -210,8 +208,15 @@ def _apply_tag_exclude_filters(query, avoided_tags: List[str]):
             query = query.where(
                 ~Movie.genres.op('&&')(cast(genres_to_exclude, ARRAY(String)))
             )
+        if config.get("exclude_keywords"):
+            query = query.where(
+                or_(
+                    Movie.keywords.is_(None),
+                    ~Movie.keywords.op('&&')(cast(config["exclude_keywords"], ARRAY(String))),
+                )
+            )
         if config.get("max_runtime"):
-            query = query.where(Movie.runtime <= config["max_runtime"])
+            query = query.where(runtime_at_most(config["max_runtime"]))
         if config.get("min_popularity"):
             query = query.where(Movie.popularity >= config["min_popularity"])
     return query
@@ -464,7 +469,7 @@ async def rate_movie(
     if body.signal not in SIGNAL_TO_RATING:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"Invalid signal: {body.signal}. Must be positive, neutral, or negative.",
+            detail=f"Invalid signal: {body.signal}. Must be favorite, positive, neutral, or negative.",
         )
 
     rating_value = SIGNAL_TO_RATING[body.signal]
@@ -539,6 +544,7 @@ async def rate_movie(
                     await clustering.create_user_clusters(uid, session, groq_client=None)
                 except Exception as e:
                     logger.error(f"[rate] Clustering failed for user {uid}: {e}")
+            await _invalidate_after_rate(uid)
 
         background_tasks.add_task(_run_clustering, user_id)
 
