@@ -1,56 +1,57 @@
-import httpx
-import os
-import logging
+"""OMDb API client and VBS v3-B scoring calculator."""
+import asyncio
 import json
+import logging
+import os
 import re
 from datetime import timedelta
-from typing import Optional, Dict, Any, Union, List
+from typing import List, Optional
+
+import httpx
 import redis.asyncio as redis
-from models.external_schemas import OMDbResponse, VectorBoxScore, VectorBoxBreakdown
+
+from models.external_schemas import OMDbResponse, VectorBoxBreakdown, VectorBoxScore
 
 logger = logging.getLogger(__name__)
-
-
 _OSCAR_WINS_RE = re.compile(r"won\s+(\d+)\s+oscar", re.IGNORECASE)
 
 
 def parse_oscar_wins(awards: Optional[str]) -> int:
-    """Extract Oscar win count from an OMDb `Awards` string.
-
-    OMDb format is free text, e.g.:
-      "Won 11 Oscars. 33 wins & 41 nominations total"
-      "Nominated for 3 BAFTA Film Awards. 5 wins & 12 nominations total"
-      "1 win & 5 nominations total"
-
-    Returns 0 if no Oscar-win pattern matches (covers nominees and non-Oscar awards).
-    """
-    if not awards:
-        return 0
-    m = _OSCAR_WINS_RE.search(awards)
+    """Extract Oscar win count from an OMDb free-text `Awards` string."""
+    m = _OSCAR_WINS_RE.search(awards or "")
     return int(m.group(1)) if m else 0
 
 
 def split_omdb_csv(value: Optional[str]) -> Optional[List[str]]:
-    """Split an OMDb comma-separated field (e.g. Country, Language) into a
-    list, skipping the literal 'N/A' and empties. Returns None when there is
-    nothing to store, so callers can use the value to decide whether to write."""
+    """Split an OMDb CSV field (skipping 'N/A' and empties); None if empty."""
     if not value or value == "N/A":
         return None
-    parts = [p.strip() for p in value.split(",") if p.strip()]
-    return parts or None
+    return [p.strip() for p in value.split(",") if p.strip()] or None
+
 
 class OMDbClient:
     MISS_CACHE_TTL = timedelta(days=30)
+    STRETCH_FLOOR = 20.0
+    STRETCH_CEIL = 99.0
+
+    IMDB_P05, IMDB_P90, IMDB_P99 = 5.1, 7.8, 8.4
+    TMDB_P05, TMDB_P90, TMDB_P99 = 5.4, 7.7, 8.28
+    META_P05, META_P90, META_P99 = 30.0, 84.0, 96.0
+    LB_P05, LB_P90, LB_P99 = 2.3, 3.9, 4.3
+
+    CROWD_SOURCES = ("imdb", "tmdb", "letterboxd")
+    MIN_CROWD_SOURCES = 2
+    IMDB_PRIOR_M, IMDB_PRIOR_C = 2000, 6.69
+    TMDB_PRIOR_M, TMDB_PRIOR_C = 200, 6.67
+    LB_PRIOR_M, LB_PRIOR_C = 2000, 3.32
 
     def __init__(self, api_key: Optional[str] = None, client: httpx.AsyncClient = None):
         self.api_key = api_key or os.getenv("OMDB_API_KEY")
         self.base_url = "https://www.omdbapi.com/"
         self._external_client = client
-        self.client = client if client else httpx.AsyncClient(timeout=10.0)
+        self.client = client or httpx.AsyncClient(timeout=10.0)
         self.redis_url = os.getenv("REDIS_URL", "redis://localhost:6379")
         self.redis_client: Optional[redis.Redis] = None
-
-        # [RESILIENCE] Circuit Breaker
         self.cb_state = "CLOSED"
         self.cb_failure_count = 0
         self.cb_threshold = 3
@@ -69,145 +70,65 @@ class OMDbClient:
             await self.client.aclose()
 
     async def aclose(self):
-        """Canonical full-cleanup alias — matches TMDB/Qdrant/Trakt.
-
-        dependencies.close_services() calls aclose() on every singleton; without
-        this, OMDb raised AttributeError on shutdown and leaked its connections.
-        """
+        """Canonical shutdown alias matching TMDB/Qdrant singletons."""
         await self.close()
 
     async def fetch_movie_data(self, imdb_id: str) -> Optional[OMDbResponse]:
-        """
-        Fetch movie data from OMDb by IMDb ID using connection pool.
-        Returns Pydantic model OMDbResponse or None.
-        """
         if not self.api_key or not imdb_id:
             return None
-
-        # Negative cache: skip known-missing IDs (refreshed every 30d).
         r = await self._get_redis()
         miss_key = f"omdb:miss:{imdb_id}"
         if await r.get(miss_key):
             return None
-
-        # [RESILIENCE] Circuit Breaker Check
-        import asyncio
-        current_time = asyncio.get_running_loop().time()
+        now = asyncio.get_running_loop().time()
         if self.cb_state == "OPEN":
-            if current_time - self.cb_last_failure_time > self.cb_reset_timeout:
-                logger.info("OMDb Circuit Breaker entering HALF-OPEN state.")
+            if now - self.cb_last_failure_time > self.cb_reset_timeout:
                 self.cb_state = "HALF-OPEN"
             else:
                 return None
-
         try:
-            # [ZERO-LEAK] Params passed per request
-            params={
-                "apikey": self.api_key,
-                "i": imdb_id,
-                "plot": "short",
-                "r": "json"
-            }
-            
-            response = await self.client.get(self.base_url, params=params)
-            
+            response = await self.client.get(self.base_url, params={"apikey": self.api_key, "i": imdb_id, "plot": "short", "r": "json"})
             if response.status_code == 200:
-                # Success - Reset Circuit Breaker
                 if self.cb_state != "CLOSED":
-                    logger.info("OMDb Circuit Breaker recovered (CLOSED).")
-                    self.cb_state = "CLOSED"
-                    self.cb_failure_count = 0
-
+                    self.cb_state, self.cb_failure_count = "CLOSED", 0
                 data = json.loads(response.content)
                 if data.get("Response") == "True":
-                    # Validate with Pydantic
                     return OMDbResponse(**data)
-                else:
-                    # Expected coverage gap (new/obscure film). Cache the miss
-                    # for 30 days so we stop re-asking OMDb and stop spamming logs.
-                    await r.setex(miss_key, self.MISS_CACHE_TTL, "1")
-                    logger.info(f"OMDb miss for {imdb_id}: {data.get('Error')} (cached 30d)")
+                await r.setex(miss_key, self.MISS_CACHE_TTL, "1")
             else:
                 logger.error(f"OMDb HTTP Error {response.status_code} for {imdb_id}")
                 if response.status_code >= 500:
                     self._record_failure()
-                    
         except Exception as e:
             logger.error(f"Error fetching OMDb data for {imdb_id}: {e}")
             self._record_failure()
-            
         return None
 
     def _record_failure(self):
-        """Record a failure and optionally open the circuit"""
-        import asyncio
-        current_time = asyncio.get_running_loop().time()
         self.cb_failure_count += 1
-        self.cb_last_failure_time = current_time
-        
-        if self.cb_failure_count >= self.cb_threshold:
-            if self.cb_state != "OPEN":
-                self.cb_state = "OPEN"
-                logger.warning("OMDb Circuit Open. Skipping external calls.")
-
-    # Calibration constants — derived from actual catalog distribution (n≈7400).
-    # Three-segment piecewise linear stretch (symmetric):
-    #   0 ≤ raw < p05    → linear 0..20 (sub-floor differentiation)
-    #   p05 ≤ raw ≤ p90  → linear 20..90 (broad meaningful range)
-    #   p90 < raw ≤ p99  → linear 90..98 (compressed, diminishing returns)
-    #   raw > p99         → STRETCH_CEIL (99) — natural ceiling, no hard cap
-    #
-    # The compressed top segment prevents flat-ceiling pile-up; the linear
-    # sub-floor segment prevents the equivalent flat-floor at 20 (where the
-    # worst-of-the-worst — Snow White 2025, Batman & Robin, Madame Web —
-    # collided indistinguishably).
-    STRETCH_FLOOR = 20.0
-    STRETCH_CEIL = 99.0
-
-    # Per-source p05 / p90 / p99 from catalog (data-driven, computed from BD)
-    IMDB_P05, IMDB_P90, IMDB_P99 = 5.1, 7.8, 8.4
-    TMDB_P05, TMDB_P90, TMDB_P99 = 5.4, 7.7, 8.28
-    META_P05, META_P90, META_P99 = 30.0, 84.0, 96.0
-    LB_P05, LB_P90, LB_P99 = 2.3, 3.9, 4.3
-
-    # Coverage factor. Counts ONLY crowd-voted platforms (IMDb, TMDB, Letterboxd):
-    # >=2 crowd sources → 1.00, fewer → 0.85. Stops a single thin crowd source
-    # from riding one inflated rating to the cap without cross-source validation.
-    # Metacritic deliberately does NOT count (era/geography coverage gap).
-    CROWD_SOURCES = ("imdb", "tmdb", "letterboxd")
-    MIN_CROWD_SOURCES = 2
-
-    # Bayesian shrinkage priors. Larger m pulls low-vote ratings harder toward C.
-    IMDB_PRIOR_M = 2000   # IMDb wide vote distribution
-    IMDB_PRIOR_C = 6.69   # Catalog mean IMDb rating
-    TMDB_PRIOR_M = 200    # TMDB narrower vote distribution
-    TMDB_PRIOR_C = 6.67   # Catalog mean TMDB vote_average
-    LB_PRIOR_M = 2000     # Letterboxd wide distribution (median ~16.3k votes)
-    LB_PRIOR_C = 3.32     # Catalog mean Letterboxd rating (0.0-5.0, n=20,031)
+        self.cb_last_failure_time = asyncio.get_running_loop().time()
+        if self.cb_failure_count >= self.cb_threshold and self.cb_state != "OPEN":
+            self.cb_state = "OPEN"
+            logger.warning("OMDb Circuit Open. Skipping external calls.")
 
     @staticmethod
     def _bayesian_shrink(rating: float, votes: Optional[int], m: int, C: float) -> float:
-        """Pull a rating toward catalog mean C based on vote-count confidence.
-        Falls through unchanged when votes is None (caller did not provide)."""
         if votes is None or votes <= 0:
             return rating
         return (votes / (votes + m)) * rating + (m / (votes + m)) * C
 
     @classmethod
     def _stretch(cls, raw: float, p05: float, p90: float, p99: float) -> float:
-        """Three-segment piecewise linear stretch.
-        0..p05 → 0..20 (sub-floor), p05..p90 → 20..90, p90..p99 → 90..98, >p99 → 99."""
+        """Piecewise linear stretch: 0..p05->0..20, p05..p90->20..90, p90..p99->90..98, >=p99->99."""
         if raw <= 0:
             return 0.0
         if raw < p05:
             return (raw / p05) * cls.STRETCH_FLOOR
         if raw <= p90:
-            norm = (raw - p05) / (p90 - p05)
-            return cls.STRETCH_FLOOR + norm * (90.0 - cls.STRETCH_FLOOR)
+            return cls.STRETCH_FLOOR + ((raw - p05) / (p90 - p05)) * (90.0 - cls.STRETCH_FLOOR)
         if raw >= p99:
             return cls.STRETCH_CEIL
-        norm = (raw - p90) / (p99 - p90)
-        return 90.0 + norm * 8.0
+        return 90.0 + ((raw - p90) / (p99 - p90)) * 8.0
 
     def calculate_vectorbox_score(
         self,
@@ -218,100 +139,39 @@ class OMDbClient:
         letterboxd_rating: Optional[float] = None,
         letterboxd_vote_count: Optional[int] = None,
     ) -> VectorBoxScore:
-        """
-        Calculates VBS v3-B from four sources:
-        Letterboxd (40%), IMDb (25%), Metacritic (20%), TMDB (15%).
+        """Calculate VBS v3-B: Letterboxd (40%), IMDb (25%), Metacritic (20%), TMDB (15%)."""
+        scores, weights, raw_scores = {}, {}, {}
 
-        Pipeline per source:
-          1. Bayesian shrinkage (Letterboxd, IMDb, TMDB). Metacritic skipped
-             because curated critic scores have no crowd vote count.
-          2. Three-segment piecewise stretch against catalog p05/p90/p99.
-          3. Proportional redistribution when sources are missing, followed by
-             coverage factor (1.00 when >=2 of Letterboxd/IMDb/TMDB, else 0.85).
-        """
-        scores = {}
-        weights = {}
-        raw_scores = {}
+        def _add(name: str, raw_val, weight: float, p05: float, p90: float, p99: float, votes=None, m=None, C=None, cast=float):
+            try:
+                val = cast(raw_val)
+            except (ValueError, TypeError):
+                return
+            raw_scores[name] = val
+            shrunk = self._bayesian_shrink(float(val), votes, m, C) if (m is not None and C is not None) else float(val)
+            scores[name] = self._stretch(shrunk, p05, p90, p99)
+            weights[name] = weight
 
-        # 1. Letterboxd (0.0-5.0 scale) — Bayesian shrink + piecewise stretch
         if letterboxd_rating is not None and (letterboxd_vote_count is None or letterboxd_vote_count >= 10):
-            try:
-                lb_raw = float(letterboxd_rating)
-                raw_scores["letterboxd"] = lb_raw
-                shrunk = self._bayesian_shrink(
-                    lb_raw, letterboxd_vote_count, self.LB_PRIOR_M, self.LB_PRIOR_C
-                )
-                scores["letterboxd"] = self._stretch(
-                    shrunk, self.LB_P05, self.LB_P90, self.LB_P99
-                )
-                weights["letterboxd"] = 0.40
-            except (ValueError, TypeError):
-                pass
-
-        # 2. IMDb — Bayesian shrink + piecewise stretch
+            _add("letterboxd", letterboxd_rating, 0.40, self.LB_P05, self.LB_P90, self.LB_P99, letterboxd_vote_count, self.LB_PRIOR_M, self.LB_PRIOR_C)
         if omdb_data and omdb_data.imdbRating and omdb_data.imdbRating != "N/A":
-            try:
-                imdb_raw = float(omdb_data.imdbRating)
-                raw_scores["imdb"] = imdb_raw
-                shrunk = self._bayesian_shrink(
-                    imdb_raw, imdb_vote_count, self.IMDB_PRIOR_M, self.IMDB_PRIOR_C
-                )
-                scores["imdb"] = self._stretch(
-                    shrunk, self.IMDB_P05, self.IMDB_P90, self.IMDB_P99
-                )
-                weights["imdb"] = 0.25
-            except (ValueError, TypeError):
-                pass
-
-        # 3. TMDB — same pipeline + cross-source vote-count gate
-        effective_vote_count = max(tmdb_vote_count or 0, imdb_vote_count or 0, letterboxd_vote_count or 0)
-        tmdb_has_enough_votes = effective_vote_count >= 10 and (tmdb_vote_count or 0) >= 1
-        if tmdb_vote_average is not None and tmdb_has_enough_votes:
-            raw_scores["tmdb"] = tmdb_vote_average
-            shrunk = self._bayesian_shrink(
-                tmdb_vote_average, tmdb_vote_count, self.TMDB_PRIOR_M, self.TMDB_PRIOR_C
-            )
-            scores["tmdb"] = self._stretch(
-                shrunk, self.TMDB_P05, self.TMDB_P90, self.TMDB_P99
-            )
-            weights["tmdb"] = 0.15
-
-        # 4. Metacritic — stretch only (no shrinkage; not crowd-sourced)
+            _add("imdb", omdb_data.imdbRating, 0.25, self.IMDB_P05, self.IMDB_P90, self.IMDB_P99, imdb_vote_count, self.IMDB_PRIOR_M, self.IMDB_PRIOR_C)
+        effective_votes = max(tmdb_vote_count or 0, imdb_vote_count or 0, letterboxd_vote_count or 0)
+        if tmdb_vote_average is not None and effective_votes >= 10 and (tmdb_vote_count or 0) >= 1:
+            _add("tmdb", tmdb_vote_average, 0.15, self.TMDB_P05, self.TMDB_P90, self.TMDB_P99, tmdb_vote_count, self.TMDB_PRIOR_M, self.TMDB_PRIOR_C)
         if omdb_data and omdb_data.Metascore and omdb_data.Metascore != "N/A":
-            try:
-                meta_val = int(omdb_data.Metascore)
-                raw_scores["meta"] = meta_val
-                scores["meta"] = self._stretch(
-                    float(meta_val), self.META_P05, self.META_P90, self.META_P99
-                )
-                weights["meta"] = 0.20
-            except (ValueError, TypeError):
-                pass
+            _add("meta", omdb_data.Metascore, 0.20, self.META_P05, self.META_P90, self.META_P99, cast=int)
 
+        breakdown = VectorBoxBreakdown(**{k: raw_scores.get(k) for k in ("imdb", "meta", "tmdb", "letterboxd")})
         total_weight = sum(weights.values())
-
-        breakdown = VectorBoxBreakdown(
-            imdb=raw_scores.get("imdb"),
-            meta=raw_scores.get("meta"),
-            tmdb=raw_scores.get("tmdb"),
-            letterboxd=raw_scores.get("letterboxd"),
-        )
-
         if total_weight == 0:
             return VectorBoxScore(score=None, breakdown=breakdown)
-
-        weighted_avg = sum(
-            norm * (weights[src] / total_weight) for src, norm in scores.items()
-        )
-
+        weighted_avg = sum(norm * (weights[src] / total_weight) for src, norm in scores.items())
         crowd = sum(1 for src in scores if src in self.CROWD_SOURCES)
-        coverage = 1.00 if crowd >= self.MIN_CROWD_SOURCES else 0.85
-        final_score = weighted_avg * coverage
-
-        return VectorBoxScore(score=round(final_score, 1), breakdown=breakdown)
+        return VectorBoxScore(score=round(weighted_avg * (1.00 if crowd >= self.MIN_CROWD_SOURCES else 0.85), 1), breakdown=breakdown)
 
     def score_row(self, movie) -> VectorBoxScore:
-        """VBS from the values STORED on the row. Every writer goes through here."""
+        """Compute VBS from columns stored on a Movie row (canonical writer path)."""
         stored = OMDbResponse(
             Response="True",
             imdbRating=str(movie.imdb_rating) if movie.imdb_rating is not None else None,
@@ -319,10 +179,8 @@ class OMDbClient:
             imdbVotes=str(movie.imdb_vote_count) if movie.imdb_vote_count else None,
         )
         return self.calculate_vectorbox_score(
-            stored,
-            movie.vote_average,
-            tmdb_vote_count=movie.vote_count,
-            imdb_vote_count=movie.imdb_vote_count,
+            stored, movie.vote_average,
+            tmdb_vote_count=movie.vote_count, imdb_vote_count=movie.imdb_vote_count,
             letterboxd_rating=getattr(movie, "letterboxd_rating", None),
             letterboxd_vote_count=getattr(movie, "letterboxd_vote_count", None),
         )

@@ -72,6 +72,26 @@ async def invalidate_user_cache(user_id: int) -> None:
         logger.error(f"Failed to invalidate cache for user {user_id}: {e}")
 
 
+_RELEASE_LOCK_LUA = (
+    "if redis.call('get', KEYS[1]) == ARGV[1] then "
+    "return redis.call('del', KEYS[1]) else return 0 end"
+)
+
+
+async def acquire_lock(r, key: str, token: str, ex: int) -> bool:
+    """Acquire a Redis lock key with NX+EX semantics."""
+    return bool(await r.set(key, token, nx=True, ex=ex))
+
+
+async def release_lock(r, key: str, token: str) -> bool:
+    """Release a Redis lock only if held by `token`."""
+    try:
+        return bool(await r.eval(_RELEASE_LOCK_LUA, 1, key, token))
+    except Exception as e:
+        logger.debug(f"Releasing lock {key} failed: {e}")
+        return False
+
+
 async def consume_ingest_budget(
     user_id: int,
     count: int = 1,
@@ -79,10 +99,7 @@ async def consume_ingest_budget(
     limit: int = 40,
     ttl: int = 3600,
 ) -> bool:
-    """Enforce a per-user hourly cap on user-triggered catalogue ingestions.
-
-    Fails open only when Redis is unreachable so local/hermetic runs stay usable.
-    """
+    """Enforce a per-user hourly cap on user-triggered catalogue ingestions."""
     if count <= 0:
         return True
     try:

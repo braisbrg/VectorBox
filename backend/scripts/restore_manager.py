@@ -1,163 +1,84 @@
-import os
-import re
-import shutil
+"""Restore VectorBox from a backup archive (PostgreSQL dump + Qdrant snapshot)."""
 import argparse
-import subprocess
-import httpx
-import zipfile
 import logging
-from pathlib import Path
-from urllib.parse import unquote, urlparse
+import os
+import shutil
+import subprocess
 import time
+import zipfile
+from pathlib import Path
 
-# Configure Logging
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+import httpx
+
+try:
+    from scripts.backup_manager import COLLECTION_NAME, QDRANT_URL, parse_pg_config, validate_host, validate_pg_identifier
+except ImportError:
+    from backup_manager import COLLECTION_NAME, QDRANT_URL, parse_pg_config, validate_host, validate_pg_identifier
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
 
-# Config
 TEMP_DIR = Path("/app/backups/temp_restore")
-_PG_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_$-]{0,62}$")
-_HOST_RE = re.compile(r"^[A-Za-z0-9._:-]{1,253}$")
+PG_HOST, PG_PORT, PG_USER, PG_DB, _PG_PASSWORD = parse_pg_config()
 
-
-def validate_pg_identifier(value: str, label: str = "identifier") -> str:
-    """Validate a PostgreSQL database or role identifier against strict allowlist rules."""
-    cleaned = (value or "").strip()
-    if not _PG_IDENT_RE.fullmatch(cleaned):
-        raise ValueError(f"Invalid Postgres {label}: {value!r}")
-    return cleaned
-
-
-def validate_host(value: str, label: str = "host") -> str:
-    """Validate a PostgreSQL hostname or IP literal."""
-    cleaned = (value or "").strip()
-    if not _HOST_RE.fullmatch(cleaned):
-        raise ValueError(f"Invalid Postgres {label}: {value!r}")
-    return cleaned
-
-
-def _parse_pg_config():
-    """Extract (host, port, user, db, password) from env with DATABASE_URL fallback."""
-    pg_host = os.getenv("POSTGRES_HOST", "vectorbox-postgres")
-    pg_port = os.getenv("POSTGRES_PORT")
-    pg_user = os.getenv("POSTGRES_USER", "postgres")
-    pg_db = os.getenv("POSTGRES_DB", "vectorbox")
-    pg_password = os.getenv("PGPASSWORD") or os.getenv("POSTGRES_PASSWORD")
-
-    raw_url = os.getenv("DATABASE_URL", "")
-    if raw_url and "://" in raw_url:
-        parsed = urlparse(raw_url)
-        if parsed.username:
-            pg_user = unquote(parsed.username)
-        if parsed.password and not pg_password:
-            pg_password = unquote(parsed.password)
-        if parsed.hostname:
-            pg_host = parsed.hostname
-        if parsed.port:
-            pg_port = str(parsed.port)
-        path_db = (parsed.path or "").lstrip("/").split("?")[0]
-        if path_db:
-            pg_db = path_db
-    return pg_host, pg_port, pg_user, pg_db, pg_password
-
-
-# Service Config
-QDRANT_HOST = os.getenv("QDRANT_HOST", "vectorbox-qdrant")
-QDRANT_URL = os.getenv("QDRANT_URL", f"http://{QDRANT_HOST}:6333").rstrip("/")
-COLLECTION_NAME = "movies"
-
-PG_HOST, PG_PORT, PG_USER, PG_DB, _PG_PASSWORD = _parse_pg_config()
-REDIS_HOST = os.getenv("REDIS_HOST", "vectorbox-redis")
 
 def ensure_dirs():
-    if not TEMP_DIR.exists():
-        TEMP_DIR.mkdir(parents=True)
+    TEMP_DIR.mkdir(parents=True, exist_ok=True)
+
 
 def cleanup_temp():
     if TEMP_DIR.exists():
         shutil.rmtree(TEMP_DIR)
-        logger.info("Temporary files cleaned up.")
+
 
 def restore_postgres(sql_file, dry_run=False):
-    logger.info("Restoring Postgres database...")
     pg_host = validate_host(PG_HOST, "host")
     pg_user = validate_pg_identifier(PG_USER, "user")
     pg_db = validate_pg_identifier(PG_DB, "database")
     port_args = ["-p", str(int(PG_PORT))] if PG_PORT else []
-
     if dry_run:
-        logger.info(f"[DRY-RUN] Will terminate existing connections on {pg_db} and replay {sql_file.name}")
+        logger.info(f"[DRY-RUN] Would restore {sql_file.name} into {pg_db}")
         return True
-
     env = os.environ.copy()
     if "PGPASSWORD" not in env and _PG_PASSWORD:
         env["PGPASSWORD"] = _PG_PASSWORD
-
-    # 1. Terminate existing connections using psql variable escaping (never SQL interpolation)
     kill_cmd = [
-        "psql",
-        "-h", pg_host,
-        *port_args,
-        "-U", pg_user,
-        "-d", "postgres",
-        "-v", "ON_ERROR_STOP=1",
-        "-v", f"target_db={pg_db}",
+        "psql", "-h", pg_host, *port_args, "-U", pg_user, "-d", "postgres",
+        "-v", "ON_ERROR_STOP=1", "-v", f"target_db={pg_db}",
         "-c", "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = :'target_db' AND pid <> pg_backend_pid();",
     ]
     try:
         subprocess.run(kill_cmd, env=env, check=True, stdout=subprocess.DEVNULL)
-        logger.info("Terminated existing Postgres connections.")
     except subprocess.CalledProcessError as e:
         logger.error(f"Failed to terminate connections: {e}")
-
-    # 2. Replay SQL dump
-    restore_cmd = [
-        "psql",
-        "-h", pg_host,
-        *port_args,
-        "-U", pg_user,
-        "-d", pg_db,
-        "-f", str(sql_file),
-    ]
     try:
-        subprocess.run(restore_cmd, env=env, check=True)
-        logger.info("Postgres restoration completed.")
+        subprocess.run(["psql", "-h", pg_host, *port_args, "-U", pg_user, "-d", pg_db, "-f", str(sql_file)], env=env, check=True)
         return True
     except subprocess.CalledProcessError as e:
         logger.error(f"Failed to restore Postgres: {e}")
         return False
 
+
 def restore_qdrant(snapshot_file, dry_run=False):
-    logger.info("Restoring Qdrant vectors...")
     if dry_run:
-        logger.info(f"[DRY-RUN] Will delete collection '{COLLECTION_NAME}' and upload snapshot {snapshot_file.name}")
+        logger.info(f"[DRY-RUN] Would recreate '{COLLECTION_NAME}' from {snapshot_file.name}")
         return True
-
-    # 1. Delete existing collection
-    delete_url = f"{QDRANT_URL}/collections/{COLLECTION_NAME}"
     try:
-        resp = httpx.delete(delete_url, timeout=60.0)
-        # Even if 404, we proceed. It might not exist.
+        resp = httpx.delete(f"{QDRANT_URL}/collections/{COLLECTION_NAME}", timeout=60.0)
         if resp.status_code not in (200, 404):
-            logger.warning(f"Failed to delete existing collection. Status: {resp.status_code}")
+            logger.warning(f"Delete collection returned HTTP {resp.status_code}")
     except Exception as e:
-        logger.warning(f"Could not reach Qdrant to delete collection: {e}")
-
-    # Wait a sec
+        logger.warning(f"Could not delete collection: {e}")
     time.sleep(1)
-
-    # 2. Upload snapshot
-    upload_url = f"{QDRANT_URL}/collections/{COLLECTION_NAME}/snapshots/upload"
     try:
-        with open(snapshot_file, 'rb') as f:
-            files = {'snapshot': (snapshot_file.name, f)}
-            resp = httpx.post(upload_url, files=files, timeout=300.0)
+        with open(snapshot_file, "rb") as f:
+            resp = httpx.post(f"{QDRANT_URL}/collections/{COLLECTION_NAME}/snapshots/upload", files={"snapshot": (snapshot_file.name, f)}, timeout=300.0)
             resp.raise_for_status()
-        logger.info("Qdrant restoration completed.")
         return True
     except Exception as e:
         logger.error(f"Failed to restore Qdrant: {e}")
         return False
+
 
 def safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
     """Extract zip members into `dest_dir`, blocking Zip Slip traversal."""
@@ -167,60 +88,33 @@ def safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
             member_path = Path(member.filename)
             if member_path.is_absolute():
                 raise ValueError(f"Unsafe absolute path in backup archive: {member.filename!r}")
-            target = (root / member_path).resolve()
-            if not target.is_relative_to(root):
+            if not (root / member_path).resolve().is_relative_to(root):
                 raise ValueError(f"Path traversal blocked in backup archive: {member.filename!r}")
         zipf.extractall(root)
 
 
 def main():
     parser = argparse.ArgumentParser(description="Restore VectorBox from a backup archive.")
-    parser.add_argument("backup_zip", type=str, help="Path to the backup ZIP file to restore.")
-    parser.add_argument("--dry-run", action="store_true", help="List what would be restored without doing it")
-    
+    parser.add_argument("backup_zip", type=str)
+    parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     zip_path = Path(args.backup_zip)
-    
     if not zip_path.exists():
-        logger.error(f"Backup file not found: {zip_path}")
-        exit(1)
-        
+        raise SystemExit(f"Backup file not found: {zip_path}")
     ensure_dirs()
-    
     try:
-        logger.info(f"Extracting backup archive: {zip_path.name}")
         safe_extract_zip(zip_path, TEMP_DIR)
-            
         sql_files = list(TEMP_DIR.glob("postgres_dump_*.sql"))
         qdrant_snapshots = list(TEMP_DIR.glob("qdrant_snapshot_*.snapshot"))
-
         if not sql_files or not qdrant_snapshots:
-            logger.error("Invalid backup archive: missing PostgreSQL or Qdrant dump.")
-            exit(1)
-
-        sql_file = sql_files[0]
-        qdrant_snapshot = qdrant_snapshots[0]
-
-        pg_status = restore_postgres(sql_file, args.dry_run)
-        qd_status = restore_qdrant(qdrant_snapshot, args.dry_run)
-
-        # Summary
-        logger.info("====================================")
-        logger.info("Restore Summary:")
-        logger.info(f"Postgres: {'✅ restored' if pg_status else '❌ failed'}")
-        logger.info(f"Qdrant: {'✅ restored' if qd_status else '❌ failed'}")
-            
-        if pg_status and qd_status:
-            logger.info("Restore complete ✅")
-        else:
-            logger.warning("Restore finished with errors ❌")
-            
-    except Exception as e:
-        logger.error(f"Restore pipeline failed: {e}")
-        exit(1)
+            raise SystemExit("Invalid backup archive: missing PostgreSQL or Qdrant dump.")
+        pg_ok = restore_postgres(sql_files[0], args.dry_run)
+        qd_ok = restore_qdrant(qdrant_snapshots[0], args.dry_run)
+        logger.info(f"Restore summary: postgres={pg_ok} qdrant={qd_ok}")
     finally:
         if not args.dry_run:
             cleanup_temp()
+
 
 if __name__ == "__main__":
     main()
