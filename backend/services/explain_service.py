@@ -20,18 +20,9 @@ ANTI_VECTOR_WARNING_THRESHOLD = 0.72
 def why_library_query(user_id: int, tmdb_id: int):
     """Rated and liked films used to explain why a film was recommended, capped at 400."""
     return (
-        select(UserRating, Movie)
-        .join(Movie, Movie.id == UserRating.movie_id)
-        .where(
-            UserRating.user_id == user_id,
-            or_(UserRating.rating.isnot(None), UserRating.is_liked.is_(True)),
-            Movie.tmdb_id != tmdb_id,
-        )
-        .order_by(
-            desc(func.coalesce(UserRating.rating, 4.5)),
-            desc(UserRating.watched_date).nullslast(),
-            UserRating.id,
-        )
+        select(UserRating, Movie).join(Movie, Movie.id == UserRating.movie_id)
+        .where(UserRating.user_id == user_id, or_(UserRating.rating.isnot(None), UserRating.is_liked.is_(True)), Movie.tmdb_id != tmdb_id)
+        .order_by(desc(func.coalesce(UserRating.rating, 4.5)), desc(UserRating.watched_date).nullslast(), UserRating.id)
         .limit(400)
     )
 
@@ -39,30 +30,14 @@ def why_library_query(user_id: int, tmdb_id: int):
 def space_queries(user_id: int):
     """Capped queries for the taste map: rated/liked library (450) and watchlist (150)."""
     rated_q = (
-        select(UserRating, Movie)
-        .join(Movie, Movie.id == UserRating.movie_id)
-        .where(
-            UserRating.user_id == user_id,
-            or_(UserRating.rating.isnot(None), UserRating.is_liked.is_(True)),
-            UserRating.is_rejected.is_(False),
-        )
-        .order_by(
-            desc(UserRating.watched_date).nullslast(),
-            desc(func.coalesce(UserRating.rating, 4.5)),
-            UserRating.id,
-        )
+        select(UserRating, Movie).join(Movie, Movie.id == UserRating.movie_id)
+        .where(UserRating.user_id == user_id, or_(UserRating.rating.isnot(None), UserRating.is_liked.is_(True)), UserRating.is_rejected.is_(False))
+        .order_by(desc(UserRating.watched_date).nullslast(), desc(func.coalesce(UserRating.rating, 4.5)), UserRating.id)
         .limit(450)
     )
     watch_q = (
-        select(UserRating, Movie)
-        .join(Movie, Movie.id == UserRating.movie_id)
-        .where(
-            UserRating.user_id == user_id,
-            UserRating.rating.is_(None),
-            UserRating.is_liked.is_(False),
-            UserRating.is_watchlist.is_(True),
-            UserRating.is_rejected.is_(False),
-        )
+        select(UserRating, Movie).join(Movie, Movie.id == UserRating.movie_id)
+        .where(UserRating.user_id == user_id, UserRating.rating.is_(None), UserRating.is_liked.is_(False), UserRating.is_watchlist.is_(True), UserRating.is_rejected.is_(False))
         .order_by(UserRating.watchlist_rank.asc().nulls_last(), UserRating.id)
         .limit(150)
     )
@@ -328,52 +303,23 @@ async def build_why_explanation(
     quality_breakdown = {
         "vbs": movie.vectorbox_score,
         "min_vbs": effective_min_vbs,
-        "passes_min_vbs": (
-            (movie.vectorbox_score >= effective_min_vbs) if movie.vectorbox_score is not None else False
-        ),
+        "passes_min_vbs": (movie.vectorbox_score >= effective_min_vbs) if movie.vectorbox_score is not None else False,
         "sources": {
-            "letterboxd": {
-                "rating": movie.letterboxd_rating,
-                "votes": movie.letterboxd_vote_count,
-                "weight": 0.40,
-            },
-            "imdb": {
-                "rating": movie.imdb_rating,
-                "votes": movie.imdb_vote_count,
-                "weight": 0.25,
-            },
-            "metacritic": {
-                "rating": movie.metacritic_rating,
-                "weight": 0.20,
-            },
-            "tmdb": {
-                "rating": movie.vote_average,
-                "votes": movie.vote_count,
-                "weight": 0.15,
-            },
+            "letterboxd": {"rating": movie.letterboxd_rating, "votes": movie.letterboxd_vote_count, "weight": 0.40},
+            "imdb": {"rating": movie.imdb_rating, "votes": movie.imdb_vote_count, "weight": 0.25},
+            "metacritic": {"rating": movie.metacritic_rating, "weight": 0.20},
+            "tmdb": {"rating": movie.vote_average, "votes": movie.vote_count, "weight": 0.15},
         },
     }
 
     rank_info = await get_cached_rank(user_id, tmdb_id)
     return {
-        "tmdb_id": movie.tmdb_id,
-        "title": movie.title,
-        "year": movie.year,
-        "runtime": movie.runtime,
-        "director": director,
-        "q": movie.vectorbox_score,
-        "poster_url": movie.poster_path,
-        "trident": trident,
-        "signals_present": signals_present,
-        "quality_breakdown": quality_breakdown,
-        "anti_vector_warning": anti_vector_warning,
-        "anchors": anchors,
-        "neighbors": neighbors,
-        "cluster": cluster_out,
-        "auteur": auteur_out,
-        "gem": gem_out,
-        "rank": rank_info[0] if rank_info else None,
-        "rank_pool": rank_info[1] if rank_info else None,
+        "tmdb_id": movie.tmdb_id, "title": movie.title, "year": movie.year, "runtime": movie.runtime,
+        "director": director, "q": movie.vectorbox_score, "poster_url": movie.poster_path,
+        "trident": trident, "signals_present": signals_present, "quality_breakdown": quality_breakdown,
+        "anti_vector_warning": anti_vector_warning, "anchors": anchors, "neighbors": neighbors,
+        "cluster": cluster_out, "auteur": auteur_out, "gem": gem_out,
+        "rank": rank_info[0] if rank_info else None, "rank_pool": rank_info[1] if rank_info else None,
     }
 
 

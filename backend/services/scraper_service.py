@@ -42,44 +42,20 @@ _SAFE_SHORT_PATH_RE = re.compile(r"^/[A-Za-z0-9_-]+$")
 
 
 def _year_from_slug(slug: str) -> Optional[int]:
-    """Extract the disambiguating year from a Letterboxd slug, or None.
-    Used as a fallback when `data-item-name` didn't yield a year (old poster
-    layout) so downstream TMDB-search calls can still filter by year."""
-    if not slug:
-        return None
-    m = _SLUG_YEAR_RE.search(slug)
+    """Extract disambiguating 4-digit year suffix from a Letterboxd slug, or None."""
+    m = _SLUG_YEAR_RE.search(slug) if slug else None
     if not m:
         return None
-    try:
-        y = int(m.group(1))
-    except ValueError:
-        return None
-    if 1900 <= y <= 2099:
-        return y
-    return None
+    y = int(m.group(1))
+    return y if 1900 <= y <= 2099 else None
 
 
-# 2026-05 history: Letterboxd deprecated the legacy `/films/ajax/popular/
-# this/week/` fragment (now 404) and the public `/films/popular/this/week/`
-# page became a React shell that hydrates client-side. A HAR capture
-# revealed the new hydration endpoint at `/csi/films/films-browser-list/
-# popular/this/week/?esiAllowFilters=true` (csi = Client-Side Include),
-# which still returns the SAME `li.posteritem` + `data-item-slug` HTML
-# we used to parse — so curl_cffi + the right Sec-Fetch-* headers + a
-# warm-up GET to seed the CSRF cookie is enough; no Playwright required.
-# Flip this to False if Letterboxd ever closes the CSI endpoint too.
 LETTERBOXD_POPULAR_AVAILABLE = True
 LETTERBOXD_POPULAR_URL = "https://letterboxd.com/csi/films/films-browser-list/popular/this/week/?esiAllowFilters=true"
 
 
 def _tmdb_id_from_film_html(html: str) -> Optional[int]:
-    """The TMDB id a Letterboxd film page carries, or None.
-
-    `data-tmdb-id` on <body>, else the themoviedb.org/movie link. A series page
-    has the attribute EMPTY (measured 2026-11-03 on 9 of 889 library links:
-    Chernobyl, Normal People, Adolescence…): that is a real "not a film", not a
-    parse error, and it must come back as None.
-    """
+    """Return TMDB movie ID from a Letterboxd film page, or None for non-films/series."""
     soup = BeautifulSoup(html, "html.parser")
     body = soup.find("body")
     raw = (body.get("data-tmdb-id") or "").strip() if body is not None else ""
@@ -125,53 +101,31 @@ class ScraperService:
     # HTTP — single source of truth for every letterboxd.com request
     # ------------------------------------------------------------------
     async def _fetch_with_curl_cffi(
-        self,
-        url: str,
-        referer: Optional[str] = None,
-        ajax: bool = False,
-        max_attempts: int = 3,
+        self, url: str, referer: Optional[str] = None, ajax: bool = False, max_attempts: int = 3,
     ) -> Optional[str]:
-        """Fetch a Letterboxd URL impersonating Chrome 120 at the TLS layer.
-
-        Returns HTML body on 200, None on 404. On 429/403/503 backs off
-        exponentially (cap 60s) up to `max_attempts`. Falls back to plain
-        httpx only if `curl_cffi` is not installed in the image.
-        """
-        headers = dict(self.headers)
-        if referer:
-            headers["Referer"] = referer
-        if ajax:
-            headers["X-Requested-With"] = "XMLHttpRequest"
-
+        """Fetch a Letterboxd URL via Chrome TLS fingerprint with exponential backoff on 429/403/503."""
+        headers = {**self.headers, **({"Referer": referer} if referer else {}), **({"X-Requested-With": "XMLHttpRequest"} if ajax else {})}
         try:
             from curl_cffi import requests as curl_requests
         except ImportError:
-            logger.warning("curl_cffi not installed — falling back to httpx (Cloudflare may block)")
+            logger.warning("curl_cffi not installed — falling back to httpx")
             return await self._fetch_with_httpx(url, headers)
-
         async with curl_requests.AsyncSession() as session:
             for attempt in range(max_attempts):
                 try:
-                    resp = await session.get(
-                        url, headers=headers, impersonate="chrome120", timeout=15
-                    )
+                    resp = await session.get(url, headers=headers, impersonate="chrome120", timeout=15)
                 except Exception as e:
                     if attempt + 1 >= max_attempts:
                         logger.warning(f"[scraper] curl_cffi exhausted for {url}: {e}")
                         return None
-                    backoff = min(60.0, 2 ** attempt)
-                    logger.info(f"[scraper] curl_cffi attempt {attempt+1} failed for {url}: {e} — sleeping {backoff}s")
-                    await asyncio.sleep(backoff)
+                    await asyncio.sleep(min(60.0, 2 ** attempt))
                     continue
-
                 if resp.status_code == 200:
                     return resp.text
                 if resp.status_code == 404:
                     return None
                 if resp.status_code in _BACKOFF_STATUS and attempt + 1 < max_attempts:
-                    backoff = min(60.0, 2 ** attempt)
-                    logger.info(f"[scraper] {url} -> {resp.status_code}, backing off {backoff}s (attempt {attempt+1}/{max_attempts})")
-                    await asyncio.sleep(backoff)
+                    await asyncio.sleep(min(60.0, 2 ** attempt))
                     continue
                 logger.warning(f"[scraper] {url} -> {resp.status_code}")
                 return None
@@ -180,27 +134,8 @@ class ScraperService:
     # ------------------------------------------------------------------
     # Listing pages (watchlist + likes) — same HTML structure, one parser
     # ------------------------------------------------------------------
-    async def _scrape_listing_page(
-        self,
-        username: str,
-        path_suffix: str,
-        page: int,
-    ) -> tuple[list[dict], bool, "int | None"]:
-        """Scrape one page of any Letterboxd poster-list (watchlist, likes,
-        any other `/{user}/{path_suffix}/page/N/`).
-
-        Returns (films, has_more, total). has_more=False signals end of pagination
-        — and a 429/403/timeout the retries never cleared reaches the caller as the
-        same empty page, so a loop that breaks on it cannot tell "list ended" from
-        "we got cut off" (see `_scrape_was_complete` in routers/rss.py).
-
-        `total` is the list size Letterboxd stamps as `data-num-entries` on the
-        content wrapper. Measured live 2026-08-11 on braisbg/watchlist: present and
-        identical (603) on ALL 23 pages, including page 23 which is past the end and
-        returns zero films. So `total is None` means the FETCH failed, not that the
-        page was the last one. The watchlist sync reads it to detect removals cheaply
-        and to refuse the removal reconcile on a scrape that came back short.
-        """
+    async def _scrape_listing_page(self, username: str, path_suffix: str, page: int) -> tuple[list[dict], bool, "int | None"]:
+        """Scrape one poster-list page -> (films, has_more, data_num_entries)."""
         base = f"https://letterboxd.com/{username}/{path_suffix}/"
         url = base if page == 1 else f"{base}page/{page}/"
         logger.info(f"Scraping {path_suffix} page {page} for {username}: {url}")
@@ -256,71 +191,27 @@ class ScraperService:
         return all_films
 
     def _parse_poster_containers(self, poster_containers) -> list[dict]:
-        """Extract {film_slug, year, title} from a list of poster containers."""
+        """Extract {film_slug, year, title} from modern or legacy poster containers."""
         films: list[dict] = []
         for container in poster_containers:
-            # New React structure
             if container.name == "div":
                 slug_raw = container.get("data-item-slug")
-                # Security: strict slug validation
-                if slug_raw and re.match(r"^[a-zA-Z0-9-]+$", slug_raw):
-                    film_slug = slug_raw
-                else:
-                    film_slug = None
-
-                film_name = container.get("data-item-name")  # "Title (Year)"
-
-                # Parse "Title (Year)" → (title, year). data-item-name preserves
-                # accents and punctuation that the slug strips — use it as the
-                # TMDB search query in the fuzzy fallback.
-                year = None
-                title = None
-                if film_name:
-                    m = re.match(r"^(.*?)\s*\((\d{4})\)\s*$", film_name)
-                    if m:
-                        title = m.group(1).strip() or None
-                        try:
-                            year = int(m.group(2))
-                        except ValueError:
-                            pass
-                    else:
-                        title = film_name.strip() or None
-
-                if film_slug:
-                    # Fallback: if data-item-name didn't include the year, try
-                    # to recover it from the slug suffix so downstream fuzzy
-                    # TMDB search can still pass year= to narrow matches.
-                    if year is None:
-                        year = _year_from_slug(film_slug)
-                    films.append({
-                        "film_slug": film_slug,
-                        "year": year,
-                        "title": title,
-                    })
-
-            # Old structure (li.poster-container)
+                film_slug = slug_raw if (slug_raw and _SAFE_SLUG_RE.match(slug_raw)) else None
+                if not film_slug:
+                    continue
+                film_name = container.get("data-item-name") or ""
+                m = re.match(r"^(.*?)\s*\((\d{4})\)\s*$", film_name)
+                title = (m.group(1).strip() if m else film_name.strip()) or None
+                year = int(m.group(2)) if m else _year_from_slug(film_slug)
+                films.append({"film_slug": film_slug, "year": year, "title": title})
             else:
                 div_poster = container.find("div", class_="film-poster")
-                if div_poster:
-                    film_slug = div_poster.get("data-film-slug")
-                    if film_slug and not _SAFE_SLUG_RE.match(film_slug):
-                        film_slug = None
-                    film_year = div_poster.get("data-film-release-year")
-                    parsed_year: Optional[int] = None
-                    if film_year:
-                        try:
-                            parsed_year = int(film_year)
-                        except ValueError:
-                            parsed_year = None
-                    if parsed_year is None and film_slug:
-                        parsed_year = _year_from_slug(film_slug)
-                    if film_slug:
-                        films.append({
-                            "film_slug": film_slug,
-                            "year": parsed_year,
-                            "title": None,
-                        })
-
+                slug_raw = div_poster.get("data-film-slug") if div_poster else None
+                if not slug_raw or not _SAFE_SLUG_RE.match(slug_raw):
+                    continue
+                raw_year = div_poster.get("data-film-release-year")
+                year = int(raw_year) if (raw_year and raw_year.isdigit()) else _year_from_slug(slug_raw)
+                films.append({"film_slug": slug_raw, "year": year, "title": None})
         return films
 
     # ------------------------------------------------------------------
@@ -439,29 +330,10 @@ class ScraperService:
             return None
 
     async def scrape_popular_this_week(self) -> List[Dict]:
-        """Fetch Letterboxd's 'Popular This Week' CSI fragment. Returns a
-        list of {title, year, letterboxd_slug, letterboxd_rating}.
-
-        Hits the `/csi/films/films-browser-list/popular/this/week/` endpoint
-        — the React app's XHR target — within a single curl_cffi session so
-        the CSRF cookie set by the warm-up GET to `letterboxd.com/` is
-        carried into the CSI request (the endpoint refuses calls that don't
-        present it). Headers mimic what the browser sends as a same-origin
-        CORS XHR (`Sec-Fetch-Mode: cors`, `Accept: */*`).
-        """
+        """Fetch Letterboxd's Popular This Week CSI fragment (warm-up CSRF + 2 retries)."""
         if not LETTERBOXD_POPULAR_AVAILABLE:
-            logger.info("[scraper] popular-this-week disabled")
             return []
-
-        # Cloudflare rate-limits the browse routes, so a 403 here is transient
-        # and route-scoped, not a closed endpoint — measured 2026-08-18: film
-        # pages kept returning 200 while /films/popular/ 403'd for minutes.
-        # The cooldown is NOT fixed and every attempt re-arms it (probes cleared
-        # at 90s once and at 270s another time), so this loop is a cheap second
-        # chance, not a guarantee: what actually protects the section is the 7d
-        # TTL on the cache key, since a failed run leaves the old value in place.
-        # Don't lengthen this — a daily run that isn't preceded by a burst gets
-        # its 200 on the first attempt.
+        # 403 cooldowns are transient/route-scoped; Redis 7d TTL preserves the last good snapshot.
         html: Optional[str] = None
         for attempt in range(3):
             if attempt:

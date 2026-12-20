@@ -17,48 +17,32 @@ from services.qdrant_service import QdrantService
 from services.tmdb_client import TMDBClient
 from services.embedding_service import EmbeddingService
 from services.provider_service import ProviderService
+from services.clustering_service import _unit_vec
 from services.recommendation_engine import movie_quality_gate
 from utils.scoring import normalize_film_similarity_score
 from dependencies import get_tmdb_client, get_qdrant_service, get_optional_current_user, get_embedding_service
 
-# The catalogue gate (excluded, adult, no year, under 10 votes), on top of this router's
-# stricter floors. Shorts stay in: "more like this" starts from a film the user chose,
-# and more like a short is a fair answer. The neighbours of an excluded film are mostly
-# other excluded films (59 in the top-20 of 20 of them, 2026-11-09).
 _SIMILAR_GATE = movie_quality_gate(include_shorts=True)
-
 from models.schemas import TokenResponse
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
-
-# Over-fetch 8x before Postgres quality-gating (only ~39% of catalogue clears VBS>=55 + votes>=20 + poster).
 QUALITY_GATE_OVERFETCH = 8
-
 RRF_K = 60
-
-# Mean pairwise cosine cut: average coherent seed vectors, RRF-fuse incoherent blends.
 SEED_COHERENCE_CUT = 0.58
 
 
 def blend_queries(vectors: List[np.ndarray]) -> List[list]:
-    """The query vectors to search with: one centroid, or one per seed."""
-    unit = []
-    for v in vectors:
-        norm = float(np.linalg.norm(v))
-        if norm > 0:
-            unit.append(v / norm)
+    """Return one centroid query if coherent, else one query per seed vector."""
+    unit = [u for v in vectors if (u := _unit_vec(v, dtype=np.float64)) is not None]
     if not unit:
         return []
     if len(unit) > 1:
         sims = [float(a @ b) for i, a in enumerate(unit) for b in unit[i + 1:]]
         if sum(sims) / len(sims) < SEED_COHERENCE_CUT:
             return [u.tolist() for u in unit]
-    centroid = np.mean(unit, axis=0)
-    cnorm = float(np.linalg.norm(centroid))
-    if cnorm <= 0:
-        return [unit[0].tolist()]
-    return [(centroid / cnorm).tolist()]
+    centroid = _unit_vec(np.mean(unit, axis=0), dtype=np.float64)
+    return [(centroid if centroid is not None else unit[0]).tolist()]
 
 MIN_VOTE_COUNT = 20  # Keeps obscure arthouse neighbours while VBS>=55 + poster filter phantom stubs
 
@@ -76,20 +60,20 @@ async def _fetch_gated_similar_movies(db: AsyncSession, tmdb_ids: List[int]) -> 
 
 def _serialize_similar_movie(movie: Movie, similarity_pct: Optional[int]) -> dict:
     return {
-        "movie_id": movie.tmdb_id,
-        "title": movie.title,
-        "poster_path": movie.poster_path,
-        "year": movie.year,
-        "similarity_score": min(similarity_pct, 100) if similarity_pct is not None else None,
-        "streaming_providers": [],
-        "overview": movie.overview,
-        "vote_average": movie.vote_average,
-        "vectorbox_score": movie.vectorbox_score,
-        "imdb_rating": movie.imdb_rating,
-        "metacritic_rating": movie.metacritic_rating,
-        "title_es": movie.title_es,
-        "overview_es": movie.overview_es,
+        "movie_id": movie.tmdb_id, "title": movie.title, "poster_path": movie.poster_path,
+        "year": movie.year, "similarity_score": min(similarity_pct, 100) if similarity_pct is not None else None,
+        "streaming_providers": [], "overview": movie.overview, "vote_average": movie.vote_average,
+        "vectorbox_score": movie.vectorbox_score, "imdb_rating": movie.imdb_rating,
+        "metacritic_rating": movie.metacritic_rating, "title_es": movie.title_es, "overview_es": movie.overview_es,
     }
+
+
+def _passes_local_similar_gate(movie: Movie) -> bool:
+    return (
+        not bool(movie.is_excluded) and not bool(movie.is_adult) and not bool(movie.is_upcoming)
+        and movie.year is not None and (movie.vectorbox_score or 0) >= 55
+        and (movie.vote_count or 0) >= MIN_VOTE_COUNT and movie.poster_path is not None
+    )
 
 
 async def _ingest_similar_background(tmdb_ids: List[int], tmdb: TMDBClient) -> None:
@@ -232,16 +216,7 @@ async def get_similar_movies(
                     seen_ids.add(rec_id)
                     local_movie = existing_movies_map.get(rec_id)
                     if local_movie is not None:
-                        passes_gate = (
-                            not bool(local_movie.is_excluded)
-                            and not bool(local_movie.is_adult)
-                            and not bool(local_movie.is_upcoming)
-                            and local_movie.year is not None
-                            and (local_movie.vectorbox_score or 0) >= 55
-                            and (local_movie.vote_count or 0) >= MIN_VOTE_COUNT
-                            and local_movie.poster_path is not None
-                        )
-                        if not passes_gate:
+                        if not _passes_local_similar_gate(local_movie):
                             continue
                         recommendations.append(_serialize_similar_movie(local_movie, None))
                     elif not rec.get("adult") and (rec.get("vote_count") or 0) >= MIN_VOTE_COUNT:

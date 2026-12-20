@@ -88,23 +88,7 @@ class QdrantPayload(BaseModel):
 
 
 def qdrant_payload(movie, *, enriched: Optional[bool] = None, **overrides) -> dict:
-    """THE canonical Qdrant payload. Every writer must go through this.
-
-    `upsert_movie_vector` REPLACES the payload, so a writer that omits a key
-    deletes it from that point — silently, with no error, and the film simply
-    stops matching any filter on it. CLAUDE.md has warned about this shape for
-    `has_enriched_embedding` since 2026-07-13; on 2026-07-30 an audit found five
-    writers building the dict inline and dropping the five new dimensions, among
-    them `get_or_create_movie` — the path every newly ingested film takes.
-
-    So there is one builder now rather than three (this, a copy in
-    scripts/reembed_catalog.py, and five hand-rolled dicts), and
-    tests/test_qdrant_payload_writers.py fails if a call site stops using it.
-
-    `enriched` overrides the row flag for callers that build the payload BEFORE
-    flipping has_enriched_embedding on the row (enrich_vectors/check_embeddings
-    ordering).
-    """
+    """Canonical Qdrant payload (enforced by test_qdrant_payload_writers.py)."""
     return {
         "tmdb_id": movie.tmdb_id,
         "title": movie.title,
@@ -138,12 +122,7 @@ def qdrant_payload(movie, *, enriched: Optional[bool] = None, **overrides) -> di
         "mpaa_rating": movie.mpaa_rating,
         "oscar_wins": movie.oscar_wins or 0,
         "is_adult": bool(movie.is_adult),
-        # Ejes de mood. Se estampan aparte (compute_mood_axes.py proyecta el
-        # vector), pero viven en una COLUMNA, así que tienen que viajar aquí
-        # también: sin esto cada re-upsert los borraba del punto y la película
-        # dejaba de existir para los chips de ánimo, en silencio. Medido
-        # 2026-08-19: 38 puntos sin ejes en Qdrant contra 31 filas sin valor en
-        # Postgres — los 7 de diferencia los había vaciado un re-upsert.
+        # Always carry mood axes so re-upserts never clear them from Qdrant payload.
         "mood_gravedad": movie.mood_gravedad,
         "mood_humanidad": movie.mood_humanidad,
         # For values a caller holds fresher than the row — enrich_vectors fetches

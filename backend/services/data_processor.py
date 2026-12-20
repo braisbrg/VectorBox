@@ -137,12 +137,7 @@ class DataProcessor:
 
         return list(movies_map.values()), errors
 
-    # The ZIP path never went through CSVParser, so none of its validation ran
-    # here: titles/reviews were unbounded and ratings were unchecked floats.
-    # A hand-edited export with Rating=inf is accepted by Postgres `double
-    # precision`, then reaches func.avg() in /users/me/profile and Starlette
-    # renders JSON with allow_nan=False → permanent 500 on your own profile.
-    # Same caps CSVParser has always used.
+    # Same caps as CSVParser: prevents unbounded fields or Rating=inf causing profile 500s.
     MAX_TITLE = 500
     MAX_REVIEW = 5000
 
@@ -186,17 +181,8 @@ class DataProcessor:
         raw_name = row.get('Name', '')
         if _is_missing(raw_name):
             return ""
-        title = str(raw_name).strip()
-        raw_year = row.get('Year', '')
-        if _is_missing(raw_year):
-            year = ''
-        else:
-            try:
-                fval = float(raw_year)
-                year = str(int(fval)) if math.isfinite(fval) else ''
-            except (ValueError, TypeError):
-                year = ''
-        return f"{title}_{year}"
+        y = DataProcessor._year(row)
+        return f"{str(raw_name).strip()}_{y if y is not None else ''}"
 
     @staticmethod
     def _raw_uri(raw_uri) -> Optional[str]:

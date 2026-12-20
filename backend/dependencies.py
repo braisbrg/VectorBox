@@ -112,21 +112,9 @@ from models.database import User, UserRating
 from models.schemas import TokenResponse
 
 
-# ---------------------------------------------------------------------------
-# Clerk JWKS — async, bounded, and NOT attacker-triggerable (SEC-1 / REL-3)
-#
-# Previously this was a SYNC httpx.get inside an lru_cache, called from the
-# async auth path, and `_resolve_clerk_public_key` did cache_clear()+refetch on
-# ANY unknown `kid`. A flood of tokens carrying random `kid`s therefore forced
-# repeated *blocking* network calls on the event loop (unauthenticated soft-DoS)
-# and hammered Clerk. Now:
-#   - the fetch is async (httpx.AsyncClient) so it never blocks the loop,
-#   - a successful JWKS is cached in-process for _JWKS_TTL,
-#   - the on-miss refetch is rate-limited by _JWKS_MIN_REFRESH so an attacker
-#     spraying bogus kids can trigger at most one network call per cooldown.
-# ---------------------------------------------------------------------------
-_JWKS_TTL = 3600.0          # serve cached JWKS for up to 1h on the happy path
-_JWKS_MIN_REFRESH = 30.0    # ...but allow a forced refresh at most every 30s
+# Clerk JWKS: async, TTL-cached, and rate-limited against random-kid refresh floods.
+_JWKS_TTL = 3600.0
+_JWKS_MIN_REFRESH = 30.0
 _jwks_cache: dict = {"keys": []}
 _jwks_fetched_at: float = 0.0
 _jwks_last_refresh_attempt: float = 0.0
@@ -196,16 +184,7 @@ async def _resolve_clerk_public_key(token: str):
 
 
 def _extract_clerk_email(payload: dict) -> str:
-    """Clerk places email in a top-level `email` claim when the JWT template
-    includes it. Older templates or default sessions may surface it under
-    `primary_email_address`/`email_address`/`email_addresses[].email_address`.
-    Return the first non-empty variant, or "" if none found.
-
-    Verification: when the claim ships with a verification status (Clerk's
-    `email_addresses[]` shape does), we only accept entries marked verified.
-    Top-level scalar claims are trusted iff `email_verified` is True or absent
-    (Clerk's default JWT template only emits the `email` claim post-verification).
-    """
+    """Return the first verified/permitted email claim from a Clerk JWT, or ''."""
     emails = payload.get("email_addresses")
     if isinstance(emails, list):
         for entry in emails:
@@ -230,19 +209,7 @@ def _extract_clerk_email(payload: dict) -> str:
 
 
 def _email_is_proven_verified(payload: dict) -> bool:
-    """Strict counterpart to _extract_clerk_email: True only with POSITIVE
-    evidence of verification in the token.
-
-    _extract_clerk_email is deliberately permissive because its result also
-    drives cosmetic things (username seed, display). That permissiveness is
-    unsafe for exactly one decision — adopting a pre-existing DB row by email —
-    because that binds a new Clerk identity to someone else's data. The old
-    code treated "no verification field" as verified, so a JWT template
-    emitting a bare `email` claim (or an `email_addresses[]` entry without a
-    `verification` block) was enough to take over a legacy account.
-
-    Absence of evidence is not evidence of verification: default False.
-    """
+    """Fail-closed check: True only when the JWT carries positive email verification."""
     if payload.get("email_verified") is True:
         return True
     emails = payload.get("email_addresses")
@@ -276,10 +243,7 @@ async def _create_clerk_user(
     db: AsyncSession, clerk_user_id: str, email: str, is_anonymous: bool,
     clerk_username: str = ""
 ) -> User:
-    # Pre-check: any existing row (linked or legacy unlinked) that already owns
-    # this email blocks blind creation. Legacy adoption only runs above when
-    # email is proven verified; letting an unverified Clerk token fall through
-    # and hit IntegrityError on users.email must never adopt that account.
+    # Block blind creation if any row already owns this email.
     if email and not is_anonymous:
         existing = await db.execute(select(User).where(User.email == email))
         owner = existing.scalar_one_or_none()
@@ -382,35 +346,19 @@ async def get_current_user(
     bearer = auth_header.split(" ", 1)[1] if auth_header.startswith("Bearer ") else ""
 
     if not (bearer.startswith("eyJ") and len(bearer) > 100 and CLERK_JWKS_URL):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Not authenticated",
-        )
-
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
     try:
         public_key = await _resolve_clerk_public_key(bearer)
         if public_key is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Unknown Clerk signing key",
-            )
-        # SEC-4: pin the issuer (when configured) so a validly-signed token from
-        # a *different* Clerk instance can't be replayed here. `aud` stays
-        # unverified — Clerk session tokens don't carry an audience claim.
-        decode_kwargs = dict(
-            algorithms=CLERK_JWT_ALGORITHMS,
-            options={"verify_aud": False},
-            leeway=timedelta(seconds=60),
-        )
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unknown Clerk signing key")
+        # Pin issuer to block cross-instance replay; aud is omitted by Clerk session tokens.
+        decode_kwargs = dict(algorithms=CLERK_JWT_ALGORITHMS, options={"verify_aud": False}, leeway=timedelta(seconds=60))
         if CLERK_ISSUER:
             decode_kwargs["issuer"] = CLERK_ISSUER
         payload = jwt.decode(bearer, public_key, **decode_kwargs)
         clerk_user_id = payload.get("sub")
         if not clerk_user_id:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid Clerk token",
-            )
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid Clerk token")
 
         is_anonymous = clerk_user_id.startswith("anon_")
         email = _extract_clerk_email(payload)
@@ -419,16 +367,7 @@ async def get_current_user(
         result = await db.execute(select(User).where(User.clerk_user_id == clerk_user_id))
         user = result.scalar_one_or_none()
 
-        # Fallback: legacy user exists by email without clerk_user_id — adopt it.
-        # Hardening (H-1 from 2026-05 security audit):
-        #   - email must come from _extract_clerk_email (verified-only filter)
-        #   - target row's clerk_user_id MUST already be NULL — otherwise a new
-        #     Clerk user signing up with another Clerk user's email could
-        #     overwrite the existing binding and steal that account's data.
-        #   - the email must be PROVABLY verified in the token (fail closed);
-        #     "no verification field present" used to count as verified, which
-        #     made this an account-takeover path for any JWT template that
-        #     emits a bare `email` claim.
+        # Adopt legacy unlinked row only with positive email verification.
         if user is None and email and not is_anonymous and _email_is_proven_verified(payload):
             result = await db.execute(
                 select(User).where(
@@ -438,31 +377,16 @@ async def get_current_user(
             )
             user = result.scalar_one_or_none()
             if user is not None:
-                logger.warning(
-                    f"[CLERK] Adopting legacy user {user.id} (email={email}) "
-                    f"into clerk_user_id={clerk_user_id}. Verify Clerk JWT "
-                    f"template only emits VERIFIED emails — this is a soft "
-                    f"account-takeover vector if the template emits unverified."
-                )
+                logger.warning(f"[CLERK] Adopting legacy user {user.id} into clerk_user_id={clerk_user_id}")
                 user.clerk_user_id = clerk_user_id
                 if user.username.startswith("guest_"):
-                    # Priority: clerk username claim → email prefix
-                    base = clerk_username if clerk_username else email.split("@")[0]
-                    user.username = await _allocate_username(db, base)
+                    user.username = await _allocate_username(db, clerk_username or email.split("@")[0])
                 await db.commit()
                 await db.refresh(user)
 
         if user is None:
-            user = await _create_clerk_user(
-                db, clerk_user_id, email, is_anonymous, clerk_username
-            )
-        elif (
-            not is_anonymous
-            and email
-            and user.username.startswith("guest_")
-            and not user.email
-        ):
-            # Lazy repair: user was provisioned before the email claim arrived.
+            user = await _create_clerk_user(db, clerk_user_id, email, is_anonymous, clerk_username)
+        elif not is_anonymous and email and user.username.startswith("guest_") and not user.email:
             await _relink_clerk_user_email(db, user, email, clerk_username)
 
         now_utc = datetime.now(timezone.utc)
@@ -478,15 +402,11 @@ async def get_current_user(
                 logger.debug("Failed to touch last_active_at for user_id=%s: %s", user.id, e)
 
         return await _build_token_response(db, user, bearer)
-
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Clerk JWT verification failed: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication failed",
-        )
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication failed")
 
 async def verify_user_ownership(
     user_id: int, 
@@ -529,19 +449,10 @@ from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 from config import ANON_SESSION_SECRET, ANON_SESSION_SECRET_FALLBACKS, ANON_SESSION_MAX_AGE
 
 
-def build_anon_serializer(
-    primary_secret: str,
-    fallback_secrets: list[str] | None = None,
-) -> URLSafeTimedSerializer:
-    """Build a rotatable cookie serializer signing new tokens with HMAC-SHA256.
-
-    In itsdangerous, the last key in the list signs outgoing cookies while all
-    keys (and SHA-1 fallback_signers for active legacy cookies) are accepted on
-    verification, enabling zero-downtime key and digest rotation.
-    """
-    keys = [*(fallback_secrets or []), primary_secret]
+def build_anon_serializer(primary_secret: str, fallback_secrets: list[str] | None = None) -> URLSafeTimedSerializer:
+    """Rotatable cookie serializer signing new cookies with HMAC-SHA256 (SHA-1 fallback for legacy cookies)."""
     return URLSafeTimedSerializer(
-        keys,
+        [*(fallback_secrets or []), primary_secret],
         salt="vb_anon_session",
         signer_kwargs={"digest_method": hashlib.sha256},
         fallback_signers=[{"digest_method": hashlib.sha1}],
@@ -606,19 +517,7 @@ async def get_current_or_anonymous_user(
         except HTTPException:
             pass  # Fall through to anonymous path
 
-    # Path 2: Anonymous session cookie
     anon_user = await get_anonymous_user(request, db)
     if anon_user is not None:
-        return TokenResponse(
-            token="",  # No JWT for anonymous users
-            user_id=anon_user.id,
-            username=anon_user.username,
-            has_data=False,
-            letterboxd_username=None,
-        )
-
-    # Neither path succeeded
-    raise HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Not authenticated",
-    )
+        return TokenResponse(token="", user_id=anon_user.id, username=anon_user.username, has_data=False, letterboxd_username=None)
+    raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")

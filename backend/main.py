@@ -77,11 +77,7 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error(f"Database connection failed: {e}")
 
-    # El modelo de embeddings tarda ~5,3 s en cargar y hasta ahora lo pagaba el
-    # primer usuario: medido, `/api/search/try` tras un reinicio tardaba 8,3 s
-    # frente a 1,55 s la siguiente. Se carga aquí, en un hilo del executor para
-    # no bloquear el loop, y FUERA del try de la base de datos — si Postgres no
-    # responde, el buscador semántico sigue siendo lo que mejor puede hacer.
+    # Warm embeddings, lexical vocabulary, and LLM client off the request path.
     try:
         from services.embedding_service import warmup as warm_embeddings
         await asyncio.get_running_loop().run_in_executor(None, warm_embeddings)
@@ -89,12 +85,6 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error(f"Embedding model warmup failed: {e}")
 
-    # Los otros dos costes de una sola vez que pagaba el primer usuario, medidos
-    # 2026-08-04: el vocabulario léxico 208 ms (una agregación sobre 20k filas) y
-    # construir el cliente de Groq 186 ms. Con el modelo ya calentado eran la
-    # mayor parte del segundo y medio que quedaba sin explicar en la primera
-    # petición. La tercera pata —la primera llamada a TMDB de proveedores, 459
-    # ms— no se calienta: depende de qué película pida el usuario.
     try:
         from config import AsyncSessionLocal
         from services.lexical_channel import load_vocabulary
@@ -128,9 +118,6 @@ async def lifespan(app: FastAPI):
     if hasattr(app.state, 'http_client'):
         await app.state.http_client.aclose()
     if hasattr(app.state, 'redis'):
-        # redis-py 4.x async client only has close(); aclose() arrived in
-        # 5.0.1. We pin redis==4.6.0 — calling aclose() unconditionally raised
-        # AttributeError on every shutdown and skipped close_services() below.
         r = app.state.redis
         await (r.aclose() if hasattr(r, "aclose") else r.close())
         logger.info("Redis singleton closed.")
@@ -221,37 +208,14 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    """
-    Catch-all handler to prevent information leakage.
-
-    Fail-safe: only treat the request as a dev environment when ENVIRONMENT
-    is explicitly "development". Any other value — including unset, typo'd,
-    or accidentally cleared — is treated as production and leaks nothing.
-    """
-    environment = os.getenv("ENVIRONMENT", "production")
-    is_development = environment == "development"
-
-    # Always log full traceback server-side. Server logs are not user-facing.
+    """Fail-safe catch-all: only expose exception class/message when ENVIRONMENT=='development'."""
+    is_development = os.getenv("ENVIRONMENT", "production") == "development"
     logger.error(f"Unhandled exception ({request.method} {request.url.path}): {exc}", exc_info=True)
-
     if not is_development:
-        return JSONResponse(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            content={"detail": "Internal Server Error"},
-        )
-
-    # Dev-only: include the exception message + class to speed up debugging.
-    # We do NOT include a real traceback in the response body — that ships
-    # source paths and module names to the browser, which is fine in dev
-    # but trivially copy-pasted into a screenshot that ends up in a public
-    # issue tracker. Keep it minimal even in dev.
+        return JSONResponse(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, content={"detail": "Internal Server Error"})
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        content={
-            "detail": "Internal Server Error",
-            "dev_exception_class": type(exc).__name__,
-            "dev_exception_message": str(exc),
-        },
+        content={"detail": "Internal Server Error", "dev_exception_class": type(exc).__name__, "dev_exception_message": str(exc)},
     )
 
 
@@ -367,13 +331,7 @@ app.include_router(onboarding.router, prefix="/api/onboarding", tags=["Onboardin
 
 @app.get("/api/health", tags=["System"], include_in_schema=False)
 async def api_health_alias(qdrant: QdrantService = Depends(get_qdrant_service)):
-    """Alias so frontend /api/health calls don't 404.
-
-    OBS-1: delegate to the real deep check instead of returning a static
-    {"status":"healthy"}. The previous stub always reported healthy, so any
-    monitor/LB pointed at /api/health saw green during a Postgres/Redis/Qdrant
-    outage.
-    """
+    """Delegate /api/health to the real deep dependency check."""
     return await health_check(qdrant=qdrant)
 
 

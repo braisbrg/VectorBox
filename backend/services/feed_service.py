@@ -17,7 +17,7 @@ from services.embedding_service import EmbeddingService
 from services.provider_service import ProviderService
 from services.qdrant_service import QdrantService
 from services.recommendation_engine import RecommendationEngine
-from services.recommendation_service import RecommendationService, compute_adaptive_min_vbs
+from services.recommendation_service import RecommendationService, resolve_user_min_vbs
 from services.tmdb_client import TMDBClient
 from services.user_library import (
     get_excluded_id_sets,
@@ -148,26 +148,32 @@ async def _cache_section(
         pass
 
 
+async def _scan_feed_sections(user_id: int, section_glob: str) -> list[FeedSection]:
+    """Read non-filtered cached FeedSection entries matching `section_glob` via SCAN + MGET."""
+    r = get_shared_redis()
+    pattern = f"section:{FEED_CACHE_VERSION}:{user_id}:{section_glob}"
+    keys = [
+        k async for k in r.scan_iter(match=pattern, count=50)
+        if "|flt:" not in (k.decode() if isinstance(k, (bytes, bytearray)) else str(k))
+    ]
+    if not keys:
+        return []
+    values = await r.mget(keys) if hasattr(r, "mget") else [await r.get(k) for k in keys]
+    sections: list[FeedSection] = []
+    for cached in values:
+        if not cached:
+            continue
+        try:
+            sections.append(FeedSection.model_validate_json(cached))
+        except Exception:
+            continue
+    return sections
+
+
 async def get_cached_rank(user_id: int, tmdb_id: int) -> Optional[tuple[int, int]]:
     """Rank of `tmdb_id` inside the user's cached `picked_for_you` pool -> (rank, pool)."""
     try:
-        r = get_shared_redis()
-        pattern = f"section:{FEED_CACHE_VERSION}:{user_id}:picked_for_you:*"
-        keys = [
-            key
-            async for key in r.scan_iter(match=pattern, count=50)
-            if "|flt:" not in (key.decode() if isinstance(key, (bytes, bytearray)) else str(key))
-        ]
-        if not keys:
-            return None
-        values = await r.mget(keys) if hasattr(r, "mget") else [await r.get(k) for k in keys]
-        for cached in values:
-            if not cached:
-                continue
-            try:
-                section = FeedSection.model_validate_json(cached)
-            except Exception:
-                continue
+        for section in await _scan_feed_sections(user_id, "picked_for_you:*"):
             for idx, item in enumerate(section.items):
                 if item.id == tmdb_id:
                     return idx + 1, len(section.items)
@@ -178,29 +184,15 @@ async def get_cached_rank(user_id: int, tmdb_id: int) -> Optional[tuple[int, int
 
 async def get_cached_feed_tmdb_ids(user_id: int) -> set:
     """All tmdb_ids currently present in the user's cached feed sections."""
-    ids: set = set()
     try:
-        r = get_shared_redis()
-        pattern = f"section:{FEED_CACHE_VERSION}:{user_id}:*"
-        keys = [
-            key
-            async for key in r.scan_iter(match=pattern, count=50)
-            if "|flt:" not in (key.decode() if isinstance(key, (bytes, bytearray)) else str(key))
-        ]
-        if not keys:
-            return ids
-        values = await r.mget(keys) if hasattr(r, "mget") else [await r.get(k) for k in keys]
-        for cached in values:
-            if not cached:
-                continue
-            try:
-                section = FeedSection.model_validate_json(cached)
-            except Exception:
-                continue
-            ids.update(item.id for item in section.items if item.id)
-        return ids
+        return {
+            item.id
+            for section in await _scan_feed_sections(user_id, "*")
+            for item in section.items
+            if item.id
+        }
     except Exception:
-        return ids
+        return set()
 
 
 async def _provider_allowed_tmdb_ids(provider_ids: List[int], country: str) -> List[int]:
@@ -307,120 +299,40 @@ class FeedService:
         self.engine = RecommendationEngine(qdrant=qdrant, embedding_service=embedding_service)
 
     @safe_execution(fallback_return=FeedSection(id="because_you_watched", title="Recommended for You", items=[]))
-    async def get_because_you_watched_section(
-        self, user_id: int, db: AsyncSession, tmdb: TMDBClient, qdrant: QdrantService,
-        seen_ids: Set[int], country: str, provider_service: ProviderService = None,
-        background_tasks=None, precomputed_anti_vector=None, filters: Dict = None,
-        pool_limit: int = None, include_shorts: bool = False,
-    ) -> FeedSection:
-        return await self.engine.get_because_you_watched_section(
-            user_id, db, tmdb, qdrant, seen_ids, country, provider_service,
-            background_tasks=background_tasks, precomputed_anti_vector=precomputed_anti_vector,
-            filters=filters, pool_limit=pool_limit, include_shorts=include_shorts,
-        )
+    async def get_because_you_watched_section(self, user_id: int, db: AsyncSession, tmdb: TMDBClient, qdrant: QdrantService, seen_ids: Set[int], country: str, provider_service: ProviderService = None, **kw) -> FeedSection:
+        return await self.engine.get_because_you_watched_section(user_id, db, tmdb, qdrant, seen_ids, country, provider_service, **kw)
 
     @safe_execution(fallback_return=FeedSection(id="niche_picks", title="Niche Picks", items=[]))
-    async def get_niche_picks_section(
-        self, user_id: int, db: AsyncSession, tmdb: TMDBClient, seen_ids: Set[int],
-        country: str, provider_service: ProviderService = None, filters: Dict = None,
-        include_shorts: bool = False, excluded_movie_ids: Optional[Set[int]] = None,
-    ) -> FeedSection:
-        return await self.engine.get_niche_picks_section(
-            user_id, db, tmdb, seen_ids, country, provider_service,
-            filters=filters, include_shorts=include_shorts,
-            excluded_movie_ids=excluded_movie_ids,
-        )
+    async def get_niche_picks_section(self, user_id: int, db: AsyncSession, tmdb: TMDBClient, seen_ids: Set[int], country: str, provider_service: ProviderService = None, **kw) -> FeedSection:
+        return await self.engine.get_niche_picks_section(user_id, db, tmdb, seen_ids, country, provider_service, **kw)
 
     @safe_execution(fallback_return=FeedSection(id="hidden_gems", title="Hidden Gems", items=[]))
-    async def get_hidden_gems_section(
-        self, user_id: int, db: AsyncSession, tmdb: TMDBClient, seen_ids: Set[int],
-        country: str, provider_service: ProviderService = None, filters: Dict = None,
-        pool_limit: int = None, include_shorts: bool = False,
-        excluded_movie_ids: Optional[Set[int]] = None, user_center_vector=None,
-    ) -> FeedSection:
-        return await self.engine.get_hidden_gems_section(
-            user_id, db, tmdb, seen_ids, country, provider_service,
-            filters=filters, pool_limit=pool_limit, include_shorts=include_shorts,
-            excluded_movie_ids=excluded_movie_ids, user_center_vector=user_center_vector,
-        )
+    async def get_hidden_gems_section(self, user_id: int, db: AsyncSession, tmdb: TMDBClient, seen_ids: Set[int], country: str, provider_service: ProviderService = None, **kw) -> FeedSection:
+        return await self.engine.get_hidden_gems_section(user_id, db, tmdb, seen_ids, country, provider_service, **kw)
 
     @safe_execution(fallback_return=FeedSection(id="available_now", title="Available on Your Services", items=[]))
-    async def get_available_now_section(
-        self, user_id: int, db: AsyncSession, tmdb: TMDBClient, seen_ids: Set[int],
-        country: str, streaming_providers: List[int],
-    ) -> FeedSection:
-        return await self.engine.get_available_now_section(
-            user_id, db, tmdb, seen_ids, country, streaming_providers
-        )
+    async def get_available_now_section(self, user_id: int, db: AsyncSession, tmdb: TMDBClient, seen_ids: Set[int], country: str, streaming_providers: List[int]) -> FeedSection:
+        return await self.engine.get_available_now_section(user_id, db, tmdb, seen_ids, country, streaming_providers)
 
     @safe_execution(fallback_return=None)
-    async def get_wildcard_section(
-        self, user_id: int, db: AsyncSession, tmdb: TMDBClient, seen_ids: Set[int],
-        country: str, provider_service: ProviderService = None, filters: Dict = None,
-        include_shorts: bool = False, excluded_movie_ids: Optional[Set[int]] = None,
-        genre_preferences=None,
-    ) -> Optional[FeedSection]:
-        return await self.engine.get_wildcard_section(
-            user_id, db, tmdb, seen_ids, country, provider_service,
-            filters=filters, include_shorts=include_shorts,
-            excluded_movie_ids=excluded_movie_ids, genre_preferences=genre_preferences,
-        )
+    async def get_wildcard_section(self, user_id: int, db: AsyncSession, tmdb: TMDBClient, seen_ids: Set[int], country: str, provider_service: ProviderService = None, **kw) -> Optional[FeedSection]:
+        return await self.engine.get_wildcard_section(user_id, db, tmdb, seen_ids, country, provider_service, **kw)
 
     @safe_execution(fallback_return=None)
-    async def get_random_recommendations_section(
-        self, user_id: int, db: AsyncSession, tmdb: TMDBClient, seen_ids: Set[int],
-        country: str, provider_service: ProviderService = None, filters: Dict = None,
-        include_shorts: bool = False, excluded_movie_ids: Optional[Set[int]] = None,
-    ) -> Optional[FeedSection]:
-        return await self.engine.get_random_recommendations_section(
-            user_id, db, tmdb, seen_ids, country, provider_service,
-            filters=filters, include_shorts=include_shorts,
-            excluded_movie_ids=excluded_movie_ids,
-        )
+    async def get_random_recommendations_section(self, user_id: int, db: AsyncSession, tmdb: TMDBClient, seen_ids: Set[int], country: str, provider_service: ProviderService = None, **kw) -> Optional[FeedSection]:
+        return await self.engine.get_random_recommendations_section(user_id, db, tmdb, seen_ids, country, provider_service, **kw)
 
-    async def get_popular_on_letterboxd_section(
-        self, user_id: int, db: AsyncSession, tmdb: TMDBClient, country: str,
-        provider_service: ProviderService = None, include_shorts: bool = False,
-        excluded_tmdb_ids: Optional[Set[int]] = None,
-    ) -> Optional[FeedSection]:
-        return await self.engine.get_popular_on_letterboxd_section(
-            user_id, db, tmdb, country, provider_service,
-            include_shorts=include_shorts, excluded_tmdb_ids=excluded_tmdb_ids,
-        )
+    async def get_popular_on_letterboxd_section(self, user_id: int, db: AsyncSession, tmdb: TMDBClient, country: str, provider_service: ProviderService = None, **kw) -> Optional[FeedSection]:
+        return await self.engine.get_popular_on_letterboxd_section(user_id, db, tmdb, country, provider_service, **kw)
 
     @safe_execution(fallback_return=None)
-    async def get_remember_section(
-        self, user_id: int, db: AsyncSession, tmdb: TMDBClient, qdrant: QdrantService,
-        seen_ids: Set[int], country: str, provider_service: ProviderService = None,
-        filters: Dict = None, include_shorts: bool = False,
-        excluded_movie_ids: Optional[Set[int]] = None, precomputed_anti_vector=None,
-        min_vbs: Optional[int] = None,
-    ) -> Optional[FeedSection]:
-        return await self.engine.get_remember_section(
-            user_id, db, tmdb, qdrant, seen_ids, country, provider_service,
-            filters=filters, include_shorts=include_shorts,
-            excluded_movie_ids=excluded_movie_ids,
-            precomputed_anti_vector=precomputed_anti_vector,
-            min_vbs=min_vbs,
-        )
+    async def get_remember_section(self, user_id: int, db: AsyncSession, tmdb: TMDBClient, qdrant: QdrantService, seen_ids: Set[int], country: str, provider_service: ProviderService = None, **kw) -> Optional[FeedSection]:
+        return await self.engine.get_remember_section(user_id, db, tmdb, qdrant, seen_ids, country, provider_service, **kw)
 
-    async def get_hybrid_picks_section(
-        self, user_id: int, db: AsyncSession, country: str, seen_ids: Set[int],
-        provider_service: ProviderService = None, qdrant: QdrantService = None,
-        background_tasks=None, redis_client=None, filters: Dict = None,
-        pool_limit: int = None, include_shorts: bool = False,
-        excluded_movie_ids: Optional[Set[int]] = None, precomputed_anti_vector=None,
-        min_vbs: Optional[int] = None,
-    ) -> Optional[FeedSection]:
+    async def get_hybrid_picks_section(self, user_id: int, db: AsyncSession, country: str, seen_ids: Set[int], provider_service: ProviderService = None, qdrant: QdrantService = None, redis_client=None, **kw) -> Optional[FeedSection]:
         tmdb = provider_service.tmdb if provider_service else None
-        recommender = RecommendationService(db, tmdb=tmdb, qdrant=qdrant, redis_client=redis_client)
-        return await recommender.get_hybrid_picks_section(
-            user_id, country, seen_ids, provider_service,
-            background_tasks=background_tasks, filters=filters,
-            pool_limit=pool_limit, include_shorts=include_shorts,
-            excluded_movie_ids=excluded_movie_ids,
-            precomputed_anti_vector=precomputed_anti_vector,
-            min_vbs=min_vbs,
+        return await RecommendationService(db, tmdb=tmdb, qdrant=qdrant, redis_client=redis_client).get_hybrid_picks_section(
+            user_id, country, seen_ids, provider_service, **kw
         )
 
     async def get_main_feed(
@@ -475,23 +387,7 @@ class FeedService:
                     if ({"because_you_watched", "picked_for_you", "auteur", "cult_actor", "remember"} & missed) and hasattr(self.engine, "_get_anti_vector"):
                         ctx.anti_vector = await self.engine._get_anti_vector(user_id, session, qdrant)
                     if {"picked_for_you", "remember"} & missed:
-                        user_min_rows = (await session.execute(select(User.min_vbs).where(User.id == user_id))).scalars().all()
-                        raw_min = user_min_rows[0] if user_min_rows else None
-                        if isinstance(raw_min, int) and not isinstance(raw_min, bool):
-                            ctx.min_vbs = max(0, min(85, raw_min))
-                        else:
-                            loved_vbs = (
-                                await session.execute(
-                                    select(Movie.vectorbox_score)
-                                    .join(UserRating, Movie.id == UserRating.movie_id)
-                                    .where(
-                                        UserRating.user_id == user_id,
-                                        or_(UserRating.rating >= 4.0, UserRating.is_liked.is_(True)),
-                                        Movie.vectorbox_score.is_not(None),
-                                    )
-                                )
-                            ).scalars().all()
-                            ctx.min_vbs = compute_adaptive_min_vbs(list(loved_vbs), None)
+                        ctx.min_vbs = await resolve_user_min_vbs(session, user_id)
                     if ({"hidden_gems", "upcoming"} & missed) and hasattr(self.engine, "_user_center_vector") and qdrant is not None:
                         ctx.user_center_vector = await self.engine._user_center_vector(user_id, session)
                     if {"wildcard", "upcoming"} & missed:

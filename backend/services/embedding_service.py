@@ -12,11 +12,8 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 
-# Singleton instance
 _model_instance = None
-# El check-then-set de abajo no era atómico: dos peticiones simultáneas contra un
-# proceso recién arrancado veían ambas `None` y cargaban el modelo dos veces —
-# 5,3 s y ~1,2 GB por copia. Nunca dio un error, sólo memoria y latencia de más.
+# Guard concurrent cold-start loads so the 1.2GB model is instantiated once.
 _model_lock = threading.Lock()
 
 
@@ -33,18 +30,7 @@ def get_model():
 
 
 def warmup() -> None:
-    """Carga el modelo AHORA, para que no lo pague el primer usuario.
-
-    Medido 2026-08-03 contra `/api/search/try` recién reiniciado el backend:
-    8,3 s la primera petición frente a 1,55 s las siguientes. Los 6,75 s de
-    diferencia son la carga del modelo, y CLAUDE.md obliga a reiniciar el backend
-    tras CUALQUIER cambio, así que ese coste se paga en cada despliegue y en cada
-    iteración de desarrollo.
-
-    Es bloqueante a propósito: el arranque tarda unos segundos más y a cambio
-    "arrancado" significa "puede responder", que es lo que un healthcheck debería
-    poder creerse.
-    """
+    """Eagerly load the embedding model at startup to avoid first-request latency."""
     get_model()
 
 _DASH_RE = re.compile(r"[\u2010\u2011\u2012\u2013\u2014\u2212]")
@@ -65,13 +51,7 @@ def normalize_embedding_text(text: str) -> str:
 
 
 def embedding_text(movie: dict, include_title: bool = False) -> str:
-    """The text a film is embedded from. One recipe for both encoders and for
-    scripts/check_integrity.py, which compares stored vectors against it.
-
-    `text_override` (the LLM's cinematic_description) wins; otherwise overview,
-    genres and the first 15 keywords. Without the title by default: its tokens
-    pull off-theme neighbours (Howl's → The Howling).
-    """
+    """Canonical text fed to the encoder (`text_override` wins; title omitted by default)."""
     if movie.get("text_override"):
         return normalize_embedding_text(movie["text_override"])
     parts: List[str] = []
@@ -98,15 +78,7 @@ class EmbeddingService:
         pass
     
     def generate_embedding(self, movie_data: dict, include_title: bool = False, text_override: str = None) -> np.ndarray:
-        """
-        Generate embedding from movie metadata.
-        If text_override is provided (e.g. from cinematic enricher), use it directly.
-        Otherwise combines: overview, genres, keywords (and title if include_title=True).
-
-        Default is `include_title=False` because title tokens cause off-theme
-        neighbours (e.g. Howl's → The Howling/Witch films, Faster Faster → Fast X).
-        Title-aware callers (e.g. the /movies title search endpoint) must opt in.
-        """
+        """Encode one movie (`include_title=False` avoids title-token neighbour pollution)."""
         model = get_model()
         combined_text = embedding_text({**movie_data, "text_override": text_override}, include_title)
 
@@ -119,19 +91,7 @@ class EmbeddingService:
         return embedding
     
     def generate_batch_embeddings(self, movies_data: List[dict], include_title: bool = False) -> List[np.ndarray]:
-        """Generate embeddings for multiple movies (more efficient).
-
-        Default `include_title=False` matches `generate_embedding` to avoid the
-        title-token leakage that pollutes neighbour search.
-        """
+        """Batch-encode movies using the same recipe as `generate_embedding`."""
         model = get_model()
-        # Misma regla que generate_embedding: la cinematic_description manda, si
-        # no el lote reescribe con la receta de reserva lo que el enriquecido ya
-        # había hecho bien.
-        texts = [embedding_text(movie, include_title) or movie.get("title", "Unknown")
-                 for movie in movies_data]
-
-        # Batch encoding (much faster)
-        embeddings = model.encode(texts, convert_to_numpy=True, show_progress_bar=True)
-        
-        return embeddings
+        texts = [embedding_text(movie, include_title) or movie.get("title", "Unknown") for movie in movies_data]
+        return model.encode(texts, convert_to_numpy=True, show_progress_bar=True)

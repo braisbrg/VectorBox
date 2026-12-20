@@ -24,6 +24,7 @@ from services.clustering_service import ClusteringService, guarded_rewatch_bonus
 from services.provider_service import ProviderService
 from services.recommendation_service import RecommendationService
 from services.embedding_service import EmbeddingService
+from services.movie_factory import parse_iso_date
 from services.movie_service import MovieService
 from services.trending_service import TrendingService
 from services.cache_service import get_shared_redis
@@ -124,41 +125,16 @@ SHORT_FILM_MAX_RUNTIME = 40
 
 
 def runtime_at_most(minutes: int):
-    """«Dura como mucho N minutos»: la cláusula de todo tope de duración.
-
-    El 0 es «no se sabe» (ver `movie_quality_gate`), y una película de duración
-    desconocida no cabe en «tenemos 90 minutos». Con `runtime <= N` a secas sí
-    cabía: el 2026-11-21 eran 20 películas por encima del gate (502 en todo el
-    catálogo) colándose en cualquier tope, mientras la sesión de grupo y el
-    filtro del RSS ya las dejaban fuera.
-    """
+    """Strict runtime cap excluding unknown durations (runtime=0 means unknown)."""
     return and_(Movie.runtime > 0, Movie.runtime <= minutes)
 
 
 def movie_quality_gate(include_shorts: bool = False) -> list:
-    """Cláusulas del gate de calidad para una superficie de descubrimiento.
-
-    `include_shorts` sale de `User.include_shorts` (ajustes). Por defecto los
-    cortos quedan fuera: el Q no distingue formato, así que Paperman (7 min,
-    93.4) y Piper (6 min, 94.9) compiten de tú a tú con un largo en la misma
-    fila. Son 1203 en el catálogo, 800 por encima del gate.
-
-    Duración desconocida NO es un corto: tratarla como tal borraría del feed
-    películas que nadie pidió quitar. Y el centinela de «no se sabe» aquí es el
-    **0**, no el NULL — medido 2026-08-18: 0 filas con `runtime IS NULL` y 505
-    con `runtime = 0`, 21 de ellas por encima del gate de calidad. La primera
-    versión de esta función sólo contemplaba NULL y se las comía en silencio; el
-    test no lo vio porque leía el SQL generado en vez de contar filas. La rama
-    NULL se queda porque la columna es nullable y mañana puede volver a haberlos.
-    """
+    """Quality gate clauses; unknown runtime (NULL or <=0) is never treated as a short."""
     if include_shorts:
         return list(_MOVIE_QUALITY_GATE)
     return _MOVIE_QUALITY_GATE + [
-        or_(
-            Movie.runtime.is_(None),
-            Movie.runtime <= 0,
-            Movie.runtime > SHORT_FILM_MAX_RUNTIME,
-        )
+        or_(Movie.runtime.is_(None), Movie.runtime <= 0, Movie.runtime > SHORT_FILM_MAX_RUNTIME)
     ]
 
 # BYW quality floor (VBS >= 60 trims weak tail without cutting obscure arthouse) and anti-vector penalty.
@@ -173,84 +149,15 @@ REMEMBER_LIMIT = 10
 
 # Global evocative themes rotating independently of user clusters
 GLOBAL_THEMES = [
-    {
-        "id": "sleep_optional",
-        "title": "Sleep Optional",
-        "include_genres": ["Horror", "Thriller"],
-        "require_any": ["Horror"],
-        "exclude_genres": ["Family", "Animation", "Comedy"],
-        "min_score": 65,
-        "min_votes": 50,
-    },
-    {
-        "id": "comfort_watch",
-        "title": "Comfort Watch",
-        "include_genres": ["Comedy", "Romance", "Animation"],
-        "require_any": ["Comedy"],
-        "exclude_genres": ["Horror", "War", "Crime"],
-        "min_score": 65,
-        "min_votes": 50,
-    },
-    {
-        "id": "your_brain_called",
-        "title": "Your Brain Called",
-        "include_genres": ["Science Fiction", "Mystery", "Thriller"],
-        "exclude_genres": ["Family", "Animation"],
-        "min_score": 65,
-        "min_votes": 50,
-    },
-    {
-        "id": "parents_havent_seen",
-        "title": "Your Parents Haven't Seen Either",
-        "include_genres": ["Drama", "Crime", "Western"],
-        "exclude_genres": [],
-        "min_score": 68,
-        "min_votes": 100,
-        "max_year": 1990,
-        "max_popularity": 30,
-    },
-    {
-        "id": "slow_burn",
-        "title": "Slow Burn",
-        "include_genres": ["Drama", "Mystery", "Thriller"],
-        "exclude_genres": ["Family", "Animation", "Comedy"],
-        "min_score": 65,
-        "min_votes": 50,
-        "min_runtime": 130,
-    },
-    {
-        "id": "beautiful_chaos",
-        "title": "Beautiful Chaos",
-        "include_genres": ["Action", "Crime", "Adventure"],
-        "exclude_genres": ["Family", "Animation"],
-        "min_score": 65,
-        "min_votes": 50,
-    },
-    {
-        "id": "bring_tissues",
-        "title": "Bring Tissues",
-        "include_genres": ["Drama", "War", "History"],
-        "exclude_genres": ["Comedy", "Animation"],
-        "min_score": 65,
-        "min_votes": 50,
-    },
-    {
-        "id": "subtitles_required",
-        "title": "Subtitles Required",
-        "include_genres": ["Drama", "Romance", "Crime"],
-        "exclude_genres": [],
-        "min_score": 65,
-        "min_votes": 50,
-        "original_language_not": "en",
-    },
-    {
-        "id": "based_on_true_crime",
-        "title": "Based on True Crime",
-        "include_genres": ["Crime", "Thriller", "Drama"],
-        "exclude_genres": ["Family", "Animation"],
-        "min_score": 68,
-        "min_votes": 100,
-    },
+    {"id": "sleep_optional", "title": "Sleep Optional", "include_genres": ["Horror", "Thriller"], "require_any": ["Horror"], "exclude_genres": ["Family", "Animation", "Comedy"], "min_score": 65, "min_votes": 50},
+    {"id": "comfort_watch", "title": "Comfort Watch", "include_genres": ["Comedy", "Romance", "Animation"], "require_any": ["Comedy"], "exclude_genres": ["Horror", "War", "Crime"], "min_score": 65, "min_votes": 50},
+    {"id": "your_brain_called", "title": "Your Brain Called", "include_genres": ["Science Fiction", "Mystery", "Thriller"], "exclude_genres": ["Family", "Animation"], "min_score": 65, "min_votes": 50},
+    {"id": "parents_havent_seen", "title": "Your Parents Haven't Seen Either", "include_genres": ["Drama", "Crime", "Western"], "exclude_genres": [], "min_score": 68, "min_votes": 100, "max_year": 1990, "max_popularity": 30},
+    {"id": "slow_burn", "title": "Slow Burn", "include_genres": ["Drama", "Mystery", "Thriller"], "exclude_genres": ["Family", "Animation", "Comedy"], "min_score": 65, "min_votes": 50, "min_runtime": 130},
+    {"id": "beautiful_chaos", "title": "Beautiful Chaos", "include_genres": ["Action", "Crime", "Adventure"], "exclude_genres": ["Family", "Animation"], "min_score": 65, "min_votes": 50},
+    {"id": "bring_tissues", "title": "Bring Tissues", "include_genres": ["Drama", "War", "History"], "exclude_genres": ["Comedy", "Animation"], "min_score": 65, "min_votes": 50},
+    {"id": "subtitles_required", "title": "Subtitles Required", "include_genres": ["Drama", "Romance", "Crime"], "exclude_genres": [], "min_score": 65, "min_votes": 50, "original_language_not": "en"},
+    {"id": "based_on_true_crime", "title": "Based on True Crime", "include_genres": ["Crime", "Thriller", "Drama"], "exclude_genres": ["Family", "Animation"], "min_score": 68, "min_votes": 100},
 ]
 
 # Generic genres deduplicated via utils.genre_utils.GENERIC_GENRES.
@@ -374,108 +281,49 @@ class RecommendationEngine:
             logger.warning("EmbeddingService not injected into RecommendationEngine.")
 
     async def _get_anti_vector(self, user_id: int, db: AsyncSession, qdrant: QdrantService) -> Optional[list]:
-        """Delegates to `utils.anti_vector.compute_anti_vector`.
-
-        Kept as a thin instance method so existing call sites
-        (`self._get_anti_vector(...)`) and the test suite don't have to
-        change. The full policy and rationale live in the utility.
-        """
         from utils.anti_vector import compute_anti_vector
         return await compute_anti_vector(user_id, db, qdrant)
 
     async def _get_genre_fallback_section(
-        self,
-        user_id: int,
-        db: AsyncSession,
-        tmdb: TMDBClient,
-        seen_ids: Set[int],
-        country: str,
-        provider_service: ProviderService = None,
-        include_shorts: bool = False,
+        self, user_id: int, db: AsyncSession, tmdb: TMDBClient, seen_ids: Set[int],
+        country: str, provider_service: ProviderService = None, include_shorts: bool = False,
     ) -> FeedSection:
-        """
-        Cold start fallback: recommend high-scoring films from user's dominant genres.
-        Used when Signal A or B produce empty results.
-        """
-        # Top-3 most-loved genres from user's actual ratings (rating-weighted).
-        # Going direct to ratings instead of cluster.dominant_genres avoids the
-        # "biggest cluster ≠ most loved" problem — see
-        # scripts/experiment_feed_sections.py for the user 210 case where
-        # Drama dominates by weight but Action led the biggest cluster.
-        from services.clustering_service import ClusteringService, guarded_rewatch_bonus
+        """Cold-start fallback: high-scoring unseen films from rating-weighted dominant genres."""
         prefs = await ClusteringService.get_user_genre_preferences(user_id, db)
         fallback_genres = [g for g, _ in prefs[:3]] or ["Drama", "Thriller"]
-
         excluded_ids = await get_excluded_movie_ids(db, user_id)
-
-        # Query DB for high-score unseen films matching genres (array overlap)
-        candidates_result = await db.execute(
-            select(Movie)
-            .where(*movie_quality_gate(include_shorts))
-            .where(
-                Movie.vectorbox_score > 70,
-                Movie.genres.overlap(fallback_genres)
+        candidates = (
+            await db.execute(
+                select(Movie)
+                .where(*movie_quality_gate(include_shorts), Movie.vectorbox_score > 70, Movie.genres.overlap(fallback_genres))
+                .order_by(desc(Movie.vectorbox_score))
+                .limit(200)
             )
-            .order_by(desc(Movie.vectorbox_score))
-            .limit(200)
-        )
-        candidates = candidates_result.scalars().all()
-
-        # Filter excluded and seen
+        ).scalars().all()
         filtered = [m for m in candidates if m.tmdb_id not in seen_ids and m.id not in excluded_ids][:10]
-
         if not filtered:
             return FeedSection(id="genre_fallback", title="Recommended for You", items=[])
-
-        items = await hydrate_feed_items(
-            self, filtered, country, tmdb,
-            provider_service=provider_service, seen_ids=seen_ids,
-        )
-
+        items = await hydrate_feed_items(self, filtered, country, tmdb, provider_service=provider_service, seen_ids=seen_ids)
         return FeedSection(id="genre_fallback", title="Recommended for You", items=items)
 
-    async def create_feed_item(self, movie: Movie, score: Optional[float], country: str, tmdb: TMDBClient, contributors: List[dict] = None, provider_service: ProviderService = None, streaming_providers: List[str] = None) -> FeedItem:
-        """Helper to create a FeedItem from a Movie (DB Object).
-
-        `score` es un coseno película→película SIN alterar, o **None**. Hoy los 13
-        productores pasan None: los que pasaban constantes no medían nada, y los dos
-        que pasaban un coseno lo entregaban ya penalizado o mezclado con calidad
-        (ver models/schemas.py para la medición completa).
-
-        La normalización se queda porque es el contrato: quien algún día pase un
-        coseno de verdad obtiene la escala correcta sin tener que descubrir cuál es.
-        """
+    async def create_feed_item(
+        self, movie: Movie, score: Optional[float], country: str, tmdb: TMDBClient,
+        contributors: List[dict] = None, provider_service: ProviderService = None,
+        streaming_providers: List[str] = None,
+    ) -> FeedItem:
+        """Build a FeedItem; `score` must be an unaltered film-to-film cosine or None."""
         if streaming_providers is None:
             streaming_providers = []
             if provider_service:
-                providers_data = await provider_service.get_providers(movie.id, country)
-                streaming_providers = [p["provider_name"] for p in providers_data]
-            else:
-                providers_data = await tmdb.get_watch_providers(movie.tmdb_id, country)
-                if providers_data:
-                    for provider_type in ["flatrate", "free"]:
-                        if provider_type in providers_data:
-                            streaming_providers.extend([p["provider_name"] for p in providers_data[provider_type]])
-        
-        # Escala película→película: los dos productores que llegan aquí con un
-        # coseno real (BYW, hidden gems) consultan con el vector GUARDADO de una
-        # película o con un centroide de medoides, y ambos viven en la misma
-        # población — 0.776–0.858 medido. Con la escala de consultas el feed del
-        # usuario 210 saturaba 48 de 50. Ver utils/scoring.py.
-        final_score = None if score is None else normalize_film_similarity_score(score)
+                streaming_providers = [p["provider_name"] for p in await provider_service.get_providers(movie.id, country)]
+            elif providers_data := await tmdb.get_watch_providers(movie.tmdb_id, country):
+                streaming_providers = [p["provider_name"] for k in ("flatrate", "free") for p in providers_data.get(k) or ()]
 
-        # Country-aware "coming soon" badge, feed-wide: films trending worldwide
-        # (popular row, BYW, …) can be unreleased in the user's country. Only
-        # asserts on a positive future TMDB date for that country — no date, no
-        # badge (the dedicated upcoming section keeps its richer ES/WW ladder
-        # and is skipped here via its pre-set upcoming contributor).
+        final_score = None if score is None else normalize_film_similarity_score(score)
         contributors = list(contributors) if contributors else []
         if not any(c.get("type") == "upcoming" for c in contributors):
             raw_local = (movie.release_dates or {}).get(country.upper()) if country else None
-            try:
-                local_date = date.fromisoformat(raw_local) if raw_local else None
-            except (ValueError, TypeError):
-                local_date = None
+            local_date = parse_iso_date(raw_local) if raw_local else None
             if local_date and local_date > date.today():
                 contributors.append({
                     "type": "upcoming",
@@ -485,24 +333,14 @@ class RecommendationEngine:
                 })
 
         return FeedItem(
-            id=movie.tmdb_id,
-            title=movie.title,
-            poster_url=movie.poster_path,
+            id=movie.tmdb_id, title=movie.title, poster_url=movie.poster_path,
             match_score=None if final_score is None else round(final_score, 0),
             streaming_providers=list(set(streaming_providers)),
-            year=movie.year,
-            runtime=movie.runtime,
-            letterboxd_uri=movie.letterboxd_uri,
-            rating=movie.vote_average,
-            overview=movie.overview,
-            contributors=contributors,
-            vectorbox_score=movie.vectorbox_score,
-            imdb_rating=movie.imdb_rating,
-            metacritic_rating=movie.metacritic_rating,
-
-            title_es=movie.title_es,
-            overview_es=movie.overview_es,
-            release_dates=movie.release_dates,
+            year=movie.year, runtime=movie.runtime, letterboxd_uri=movie.letterboxd_uri,
+            rating=movie.vote_average, overview=movie.overview, contributors=contributors,
+            vectorbox_score=movie.vectorbox_score, imdb_rating=movie.imdb_rating,
+            metacritic_rating=movie.metacritic_rating, title_es=movie.title_es,
+            overview_es=movie.overview_es, release_dates=movie.release_dates,
             backdrop_url=movie.backdrop_path,
         )
 
@@ -604,33 +442,20 @@ class RecommendationEngine:
         )
 
     async def get_because_you_watched_section(
-        self,
-        user_id: int,
-        db: AsyncSession,
-        tmdb: TMDBClient,
-        qdrant: QdrantService,
-        seen_ids: Set[int],
-        country: str,
-        provider_service: ProviderService = None,
-        background_tasks=None,
-        precomputed_anti_vector=None,
-        filters: Dict = None,
-        pool_limit: int = None,
-        include_shorts: bool = False,
+        self, user_id: int, db: AsyncSession, tmdb: TMDBClient, qdrant: QdrantService,
+        seen_ids: Set[int], country: str, provider_service: ProviderService = None,
+        background_tasks=None, precomputed_anti_vector=None, filters: Dict = None,
+        pool_limit: int = None, include_shorts: bool = False,
     ) -> FeedSection:
         """Signal A: Because you watched [Movie X] — Item-Item Collaborative Filtering."""
-        from utils.genre_utils import GENERIC_GENRES, get_distinctive_user_genres
-
+        from utils.genre_utils import get_distinctive_user_genres
         with _tracer.start_as_current_span("trident.signal_a.because_you_watched") as span:
             span.set_attribute("user_id", user_id)
             span.set_attribute("country", country)
-
             scored_candidates = await self._select_byw_anchors(user_id, db)
             if not scored_candidates:
                 span.set_attribute("result_count", 0)
-                return await self._get_genre_fallback_section(
-                    user_id, db, tmdb, seen_ids, country, provider_service, include_shorts=include_shorts
-                )
+                return await self._get_genre_fallback_section(user_id, db, tmdb, seen_ids, country, provider_service, include_shorts=include_shorts)
 
             anti_vector = precomputed_anti_vector if precomputed_anti_vector is not None else await self._get_anti_vector(user_id, db, qdrant)
             anti_vector_np = np.array(anti_vector) if anti_vector else None
@@ -668,14 +493,12 @@ class RecommendationEngine:
                 movie_map = {m.tmdb_id: m for m in fetched_movies}
 
                 scores_map = {res["movie_id"]: res["score"] for res in similar_results}
-                cand_vecs: Optional[Dict[int, list]] = None
-                if anti_vector_np is not None:
-                    cand_ids = [tid for tid in target_ids if tid in movie_map]
-                    if cand_ids and float(np.linalg.norm(anti_vector_np)) > 0:
-                        cand_vecs = await qdrant.get_vectors_batch(cand_ids)
-                        cos_by_id = batch_cosine_similarities(cand_vecs, anti_vector_np)
-                        for tid in most_anti_similar(cos_by_id):
-                            scores_map[tid] = scores_map.get(tid, 0) * BYW_ANTI_VECTOR_DEMOTE_FACTOR
+                anti_vec_map = await self._demote_by_anti_vector(
+                    user_id, db, qdrant, [tid for tid in target_ids if tid in movie_map], anti_vector=anti_vector_np
+                )
+                cand_vecs, demoted_tids = anti_vec_map
+                for tid in demoted_tids:
+                    scores_map[tid] = scores_map.get(tid, 0) * BYW_ANTI_VECTOR_DEMOTE_FACTOR
 
                 mmr_candidates = []
                 for res in similar_results:
@@ -683,18 +506,11 @@ class RecommendationEngine:
                     if mid in seen_ids or mid == anchor_movie.tmdb_id or mid not in movie_map:
                         continue
                     movie = movie_map[mid]
-                    mmr_candidates.append({
-                        "movie_id": movie.id,
-                        "tmdb_id": movie.tmdb_id,
-                        "score": scores_map.get(mid, res["score"]),
-                        "movie": movie,
-                    })
+                    mmr_candidates.append({"movie_id": movie.id, "tmdb_id": movie.tmdb_id, "score": scores_map.get(mid, res["score"]), "movie": movie})
                     if len(mmr_candidates) >= 50:
                         break
-
                 if not mmr_candidates:
                     continue
-
                 if distinctive_genres and len(mmr_candidates) >= 5:
                     coherent = [
                         c for c in mmr_candidates
@@ -702,29 +518,12 @@ class RecommendationEngine:
                     ]
                     if len(coherent) >= 5:
                         mmr_candidates = coherent
-
-                mmr_vecs = (
-                    cand_vecs
-                    if cand_vecs is not None and all(c["tmdb_id"] in cand_vecs for c in mmr_candidates)
-                    else None
-                )
-                mmr_results = await self._rerank_with_mmr(
-                    mmr_candidates, 15, 0.8, vectors_by_tmdb=mmr_vecs, pool_limit=pool_limit
-                )
+                mmr_vecs = cand_vecs if cand_vecs is not None and all(c["tmdb_id"] in cand_vecs for c in mmr_candidates) else None
+                mmr_results = await self._rerank_with_mmr(mmr_candidates, 15, 0.8, vectors_by_tmdb=mmr_vecs, pool_limit=pool_limit)
                 score_by_id = {c["movie_id"]: c["score"] for c in mmr_results}
                 items = await hydrate_feed_items(
-                    self,
-                    [c["movie"] for c in mmr_results],
-                    country,
-                    tmdb,
-                    provider_service=provider_service,
-                    contributors_fn=lambda m: [{
-                        "type": "anchor",
-                        "seed_title": anchor_movie.title,
-                        "seed_year": anchor_movie.year,
-                        "seed_rating": float(user_rating.rating or 0),
-                        "similarity": round(score_by_id[m.id], 3),
-                    }],
+                    self, [c["movie"] for c in mmr_results], country, tmdb, provider_service=provider_service,
+                    contributors_fn=lambda m: [{"type": "anchor", "seed_title": anchor_movie.title, "seed_year": anchor_movie.year, "seed_rating": float(user_rating.rating or 0), "similarity": round(score_by_id[m.id], 3)}],
                     seen_ids=seen_ids,
                 )
                 if items:
@@ -733,45 +532,40 @@ class RecommendationEngine:
                     return FeedSection(id="because_you_watched", title=f"Because you watched {anchor_movie.title}", items=items)
 
             span.set_attribute("result_count", 0)
-            return await self._get_genre_fallback_section(
-                user_id, db, tmdb, seen_ids, country, provider_service, include_shorts=include_shorts
-            )
+            return await self._get_genre_fallback_section(user_id, db, tmdb, seen_ids, country, provider_service, include_shorts=include_shorts)
+
+    async def _demote_by_anti_vector(
+        self, user_id: int, db: AsyncSession, qdrant: QdrantService, tmdb_ids: List[int], *, anti_vector=None
+    ) -> tuple[Optional[Dict[int, list]], Set[int]]:
+        """Fetch candidate vectors and return (vectors_map_or_None, demoted_tmdb_ids) against anti-vector."""
+        av = anti_vector if anti_vector is not None else await self._get_anti_vector(user_id, db, qdrant)
+        if av is None or not tmdb_ids:
+            return None, set()
+        anti_np = np.asarray(av)
+        if float(np.linalg.norm(anti_np)) <= 0:
+            return None, set()
+        cand_vecs = await qdrant.get_vectors_batch(tmdb_ids)
+        return cand_vecs, set(most_anti_similar(batch_cosine_similarities(cand_vecs, anti_np)))
 
     async def get_remember_section(
-        self,
-        user_id: int,
-        db: AsyncSession,
-        tmdb: TMDBClient,
-        qdrant: QdrantService,
-        seen_ids: Set[int],
-        country: str,
-        provider_service: ProviderService = None,
-        filters: Dict = None,
-        include_shorts: bool = False,
-        excluded_movie_ids: Optional[Set[int]] = None,
-        precomputed_anti_vector=None,
-        min_vbs: Optional[int] = None,
+        self, user_id: int, db: AsyncSession, tmdb: TMDBClient, qdrant: QdrantService,
+        seen_ids: Set[int], country: str, provider_service: ProviderService = None,
+        filters: Dict = None, include_shorts: bool = False, excluded_movie_ids: Optional[Set[int]] = None,
+        precomputed_anti_vector=None, min_vbs: Optional[int] = None,
     ) -> Optional[FeedSection]:
         """Historical vault row: films matching favorites watched >365d ago without recency decay."""
         if qdrant is None:
             return None
-
         now_utc = datetime.now(timezone.utc)
         # UserRating.watched_date is TIMESTAMP WITHOUT TIME ZONE -> asyncpg requires naive UTC.
         cutoff = (now_utc - timedelta(days=REMEMBER_MIN_AGE_DAYS)).replace(tzinfo=None)
-        rows = (
-            await db.execute(
-                select(UserRating, Movie)
-                .join(Movie, UserRating.movie_id == Movie.id)
-                .where(
-                    UserRating.user_id == user_id,
-                    UserRating.watched_date.is_not(None),
-                    UserRating.watched_date < cutoff,
-                    or_(UserRating.rating >= 4.5, UserRating.is_liked.is_(True)),
-                    or_(Movie.embedding_quality_score >= 0.25, Movie.embedding_quality_score.is_(None)),
-                )
+        rows = (await db.execute(
+            select(UserRating, Movie).join(Movie, UserRating.movie_id == Movie.id).where(
+                UserRating.user_id == user_id, UserRating.watched_date.is_not(None), UserRating.watched_date < cutoff,
+                or_(UserRating.rating >= 4.5, UserRating.is_liked.is_(True)),
+                or_(Movie.embedding_quality_score >= 0.25, Movie.embedding_quality_score.is_(None)),
             )
-        ).all()
+        )).all()
         if not rows:
             return None
 
@@ -841,36 +635,21 @@ class RecommendationEngine:
         if not cand_rows:
             return None
 
-        anti_vec = (
-            precomputed_anti_vector
-            if precomputed_anti_vector is not None
-            else await self._get_anti_vector(user_id, db, qdrant)
+        _, demoted_tids = await self._demote_by_anti_vector(
+            user_id, db, qdrant, [m.tmdb_id for m in cand_rows], anti_vector=precomputed_anti_vector
         )
-        demoted_tids: Set[int] = set()
-        if anti_vec:
-            anti_np = np.array(anti_vec)
-            if float(np.linalg.norm(anti_np)) > 0:
-                cand_vecs = await qdrant.get_vectors_batch([m.tmdb_id for m in cand_rows])
-                cos_by_id = batch_cosine_similarities(cand_vecs, anti_np)
-                demoted_tids = set(most_anti_similar(cos_by_id))
-
-        scored_movies = []
-        for movie in cand_rows:
-            sim, anchor_m, anchor_ur = best_by_tmdb[movie.tmdb_id]
-            adj_score = sim * (BYW_ANTI_VECTOR_DEMOTE_FACTOR if movie.tmdb_id in demoted_tids else 1.0)
-            scored_movies.append((adj_score, sim, movie, anchor_m, anchor_ur))
-        scored_movies.sort(key=lambda row: row[0], reverse=True)
-
-        selected: list[Movie] = []
-        contrib_meta: Dict[int, tuple[float, Movie, UserRating]] = {}
-        seen_directors: Set[str] = set()
-        seen_cand_cols: Set[int] = set()
+        scored_movies = sorted(
+            (
+                (best_by_tmdb[m.tmdb_id][0] * (BYW_ANTI_VECTOR_DEMOTE_FACTOR if m.tmdb_id in demoted_tids else 1.0),
+                 best_by_tmdb[m.tmdb_id][0], m, best_by_tmdb[m.tmdb_id][1], best_by_tmdb[m.tmdb_id][2])
+                for m in cand_rows
+            ),
+            key=lambda row: row[0], reverse=True,
+        )
+        selected, contrib_meta, seen_directors, seen_cand_cols = [], {}, set(), set()
         for _, sim, movie, anchor_m, anchor_ur in scored_movies:
-            dirs = movie.directors or []
-            if any(d in seen_directors for d in dirs):
-                continue
-            cid = getattr(movie, "collection_id", None)
-            if cid is not None and cid in seen_cand_cols:
+            dirs, cid = movie.directors or [], getattr(movie, "collection_id", None)
+            if any(d in seen_directors for d in dirs) or (cid is not None and cid in seen_cand_cols):
                 continue
             seen_directors.update(dirs)
             if cid is not None:
@@ -879,51 +658,25 @@ class RecommendationEngine:
             contrib_meta[movie.tmdb_id] = (sim, anchor_m, anchor_ur)
             if len(selected) >= REMEMBER_LIMIT:
                 break
-
         if not selected:
             return None
-
         items = await hydrate_feed_items(
-            self,
-            selected,
-            country,
-            tmdb,
-            provider_service=provider_service,
-            contributors_fn=lambda m: [{
-                "type": "anchor",
-                "seed_title": contrib_meta[m.tmdb_id][1].title,
-                "seed_year": contrib_meta[m.tmdb_id][1].year,
-                "seed_rating": float(contrib_meta[m.tmdb_id][2].rating or 0),
-                "similarity": round(contrib_meta[m.tmdb_id][0], 3),
-            }],
-            seen_ids=seen_ids,
+            self, selected, country, tmdb, provider_service=provider_service, seen_ids=seen_ids,
+            contributors_fn=lambda m: [{"type": "anchor", "seed_title": contrib_meta[m.tmdb_id][1].title, "seed_year": contrib_meta[m.tmdb_id][1].year, "seed_rating": float(contrib_meta[m.tmdb_id][2].rating or 0), "similarity": round(contrib_meta[m.tmdb_id][0], 3)}],
         )
-        if not items:
-            return None
-        return FeedSection(id="remember", title="From Your Vault", items=items)
+        return FeedSection(id="remember", title="From Your Vault", items=items) if items else None
 
     async def get_niche_picks_section(
-        self,
-        user_id: int,
-        db: AsyncSession,
-        tmdb: TMDBClient,
-        seen_ids: Set[int],
-        country: str,
-        provider_service: ProviderService = None,
-        filters: Dict = None,
-        include_shorts: bool = False,
+        self, user_id: int, db: AsyncSession, tmdb: TMDBClient, seen_ids: Set[int], country: str,
+        provider_service: ProviderService = None, filters: Dict = None, include_shorts: bool = False,
         excluded_movie_ids: Optional[Set[int]] = None,
     ) -> FeedSection:
-        """
-        Global evocative theme recommendations. Rotates through GLOBAL_THEMES.
-        DB-first, genre-strict, quality-gated, with score randomization for variety.
-        """
+        """Global evocative theme recommendations rotating through GLOBAL_THEMES."""
         theme_index = random.randint(0, len(GLOBAL_THEMES) - 1)
         try:
             r = get_shared_redis()
             rotation_key = f"niche_theme_rotation:{FEED_CACHE_VERSION}:{user_id}"
-            raw = await r.get(rotation_key)
-            if raw is not None:
+            if (raw := await r.get(rotation_key)) is not None:
                 theme_index = (int(raw) + 1) % len(GLOBAL_THEMES)
             await r.setex(rotation_key, 60 * 60 * 24 * 7, str(theme_index))
         except Exception as e:
@@ -931,166 +684,81 @@ class RecommendationEngine:
 
         theme = GLOBAL_THEMES[theme_index]
         excluded_ids = excluded_movie_ids if excluded_movie_ids is not None else await get_excluded_movie_ids(db, user_id)
-
         from sqlalchemy.dialects.postgresql import ARRAY
         from sqlalchemy import cast, String
 
-        include_array = cast(theme["include_genres"], ARRAY(String))
-        THEME_CLAUSE_BUILDERS = {
+        clause_builders = {
             "max_year": lambda v: Movie.year <= v,
             "min_runtime": lambda v: Movie.runtime >= v,
             "original_language_not": lambda v: Movie.original_language != v,
             "max_popularity": lambda v: Movie.popularity <= v,
         }
-
-        def _build_theme_query(min_score: int, min_votes: int):
-            q = apply_rail_filters(
-                select(Movie)
-                .where(*movie_quality_gate(include_shorts))
-                .where(Movie.genres.overlap(include_array))
-                .where(Movie.vectorbox_score >= min_score)
-                .where(Movie.vote_count >= min_votes)
-                .where(Movie.vote_average >= 5.0),
-                filters,
-            )
-            if excluded_ids:
-                q = q.where(Movie.id.notin_(excluded_ids))
-            for key, builder in THEME_CLAUSE_BUILDERS.items():
-                if key in theme:
-                    q = q.where(builder(theme[key]))
-            return q
-
-        def _apply_post_filters(rows) -> list:
-            exclude_genres = set(theme.get("exclude_genres", []))
-            require_any = set(theme.get("require_any", []))
-            keep = []
-            for movie in rows:
-                if movie.tmdb_id in seen_ids:
-                    continue
-                if exclude_genres and set(movie.genres or []) & exclude_genres:
-                    continue
-                if require_any and not (set(movie.genres or []) & require_any):
-                    continue
-                keep.append(movie)
-            return keep
-
-        # F-21 dynamic threshold fallback. Fetch the candidate pool ONCE at
-        # the floor thresholds (ordered by VBS desc — top films we'd ever
-        # consider), then raise the gates in Python until we have ≥ 5
-        # survivors or hit the floors. Floors are conservative; below
-        # VBS 50 / vote_count 20 we'd be surfacing low-confidence films,
-        # which beats showing an empty row but should be rare.
-        TARGET_MIN = 5
-        SCORE_FLOOR = 50
-        VOTES_FLOOR = 20
-        SCORE_STEP = 5
-
-        pool_result = await db.execute(
-            _build_theme_query(SCORE_FLOOR, VOTES_FLOOR)
-            # `_build_theme_query` ya excluye los NULL, pero el invariante se deja
-            # visible aqui en vez de a dos saltos de distancia.
-            .order_by(Movie.vectorbox_score.desc().nulls_last())
-            .limit(200)
+        TARGET_MIN, SCORE_FLOOR, VOTES_FLOOR, SCORE_STEP = 5, 50, 20, 5
+        q = apply_rail_filters(
+            select(Movie).where(
+                *movie_quality_gate(include_shorts),
+                Movie.genres.overlap(cast(theme["include_genres"], ARRAY(String))),
+                Movie.vectorbox_score >= SCORE_FLOOR, Movie.vote_count >= VOTES_FLOOR, Movie.vote_average >= 5.0,
+            ),
+            filters,
         )
-        pool = _apply_post_filters(pool_result.scalars().all())
-
-        current_score = theme["min_score"]
-        current_votes = theme["min_votes"]
-        filtered: list = []
+        if excluded_ids:
+            q = q.where(Movie.id.notin_(excluded_ids))
+        for key, builder in clause_builders.items():
+            if key in theme:
+                q = q.where(builder(theme[key]))
+        rows = (await db.execute(q.order_by(Movie.vectorbox_score.desc().nulls_last()).limit(200))).scalars().all()
+        excl_g, req_g = set(theme.get("exclude_genres", [])), set(theme.get("require_any", []))
+        pool = [
+            m for m in rows
+            if m.tmdb_id not in seen_ids
+            and not (excl_g and set(m.genres or []) & excl_g)
+            and (not req_g or bool(set(m.genres or []) & req_g))
+        ]
+        cur_score, cur_votes = theme["min_score"], theme["min_votes"]
         while True:
-            filtered = [
-                m for m in pool
-                if (m.vectorbox_score or 0) >= current_score
-                and (m.vote_count or 0) >= current_votes
-            ]
-            if len(filtered) >= TARGET_MIN:
+            filtered = [m for m in pool if (m.vectorbox_score or 0) >= cur_score and (m.vote_count or 0) >= cur_votes]
+            if len(filtered) >= TARGET_MIN or (cur_score <= SCORE_FLOOR and cur_votes <= VOTES_FLOOR):
                 break
-            if current_score <= SCORE_FLOOR and current_votes <= VOTES_FLOOR:
-                break
-            if current_score > SCORE_FLOOR:
-                current_score = max(SCORE_FLOOR, current_score - SCORE_STEP)
+            if cur_score > SCORE_FLOOR:
+                cur_score = max(SCORE_FLOOR, cur_score - SCORE_STEP)
             else:
-                current_votes = max(VOTES_FLOOR, current_votes // 2)
-        if current_score != theme["min_score"] or current_votes != theme["min_votes"]:
-            logger.info(
-                f"[niche_picks] theme={theme['id']!r} relaxed quality gate: "
-                f"min_score {theme['min_score']}->{current_score}, "
-                f"min_votes {theme['min_votes']}->{current_votes} "
-                f"(needed ≥{TARGET_MIN}, got {len(filtered)})"
-            )
-
+                cur_votes = max(VOTES_FLOOR, cur_votes // 2)
+        if cur_score != theme["min_score"] or cur_votes != theme["min_votes"]:
+            logger.info(f"[niche_picks] theme={theme['id']!r} relaxed gate: score {theme['min_score']}->{cur_score}, votes {theme['min_votes']}->{cur_votes} (got {len(filtered)})")
         if not filtered:
             return FeedSection(id="niche_picks", title=theme["title"], items=[])
 
-        # Decade prior: survival bias inflates pre-1975 VBS averages; smooth with user's liked-decade share.
-        decadas = await db.execute(
-            select(Movie.year)
-            .join(UserRating, UserRating.movie_id == Movie.id)
-            .where(UserRating.user_id == user_id)
-            .where(or_(UserRating.rating >= 4.0, UserRating.is_liked.is_(True)))
-            .where(Movie.year.isnot(None))
-        )
-        años = decadas.scalars().all()
-        cuota: dict[int, float] = {}
-        if años:
-            cont = Counter((y // 10) * 10 for y in años)
-            cuota = {d: c / len(años) for d, c in cont.items()}
-
-        def _peso_decada(movie) -> float:
-            if not movie.year or not cuota:
-                return 1.0
-            return (cuota.get((movie.year // 10) * 10, 0.0) + NICHE_ERA_ALPHA) / (1 + NICHE_ERA_ALPHA)
-
-        scored = [
-            (movie, (movie.vectorbox_score or 0) * _peso_decada(movie) * random.uniform(0.7, 1.3))
-            for movie in filtered
-        ]
-        scored.sort(key=lambda x: x[1], reverse=True)
-        selected = [movie for movie, _ in scored[:20] if movie.tmdb_id not in seen_ids]
+        años = (await db.execute(
+            select(Movie.year).join(UserRating, UserRating.movie_id == Movie.id)
+            .where(UserRating.user_id == user_id, or_(UserRating.rating >= 4.0, UserRating.is_liked.is_(True)), Movie.year.isnot(None))
+        )).scalars().all()
+        cuota = {d: c / len(años) for d, c in Counter((y // 10) * 10 for y in años).items()} if años else {}
+        decade_w = lambda m: ((cuota.get((m.year // 10) * 10, 0.0) + NICHE_ERA_ALPHA) / (1 + NICHE_ERA_ALPHA)) if (m.year and cuota) else 1.0
+        scored = sorted(((m, (m.vectorbox_score or 0) * decade_w(m) * random.uniform(0.7, 1.3)) for m in filtered), key=lambda x: x[1], reverse=True)
+        selected = [m for m, _ in scored[:20] if m.tmdb_id not in seen_ids]
         items = await hydrate_feed_items(
-            self, selected, country, tmdb,
-            provider_service=provider_service,
+            self, selected, country, tmdb, provider_service=provider_service, seen_ids=seen_ids,
             contributors_fn=lambda _: [{"type": "cluster", "cluster_name": theme["title"], "label": "Curated thematic pick"}],
-            seen_ids=seen_ids,
         )
-
-        return FeedSection(
-            id="niche_picks",
-            title=theme["title"],
-            items=items
-        )
+        return FeedSection(id="niche_picks", title=theme["title"], items=items)
 
 
     async def get_hidden_gems_section(
-        self,
-        user_id: int,
-        db: AsyncSession,
-        tmdb: TMDBClient,
-        seen_ids: Set[int],
-        country: str,
-        provider_service: ProviderService = None,
-        filters: Dict = None,
-        pool_limit: int = None,
-        include_shorts: bool = False,
-        excluded_movie_ids: Optional[Set[int]] = None,
-        user_center_vector=None,
+        self, user_id: int, db: AsyncSession, tmdb: TMDBClient, seen_ids: Set[int],
+        country: str, provider_service: ProviderService = None, filters: Dict = None,
+        pool_limit: int = None, include_shorts: bool = False,
+        excluded_movie_ids: Optional[Set[int]] = None, user_center_vector=None,
     ) -> FeedSection:
-        """Signal C: Hidden Gems — Score-to-Hype Filtering"""
+        """Signal C: Hidden Gems — Score-to-Hype Filtering."""
         with _tracer.start_as_current_span("trident.signal_c.hidden_gems") as span:
             span.set_attribute("user_id", user_id)
             span.set_attribute("country", country)
-            # Step 1: Get dynamic thresholds based on user's movie count
-            user_count_result = await db.execute(
-                select(func.count(UserRating.id))
-                .where(UserRating.user_id == user_id, UserRating.is_watched.is_(True))
-            )
-            user_movie_count = user_count_result.scalar() or 0
+            user_movie_count = (await db.execute(
+                select(func.count(UserRating.id)).where(UserRating.user_id == user_id, UserRating.is_watched.is_(True))
+            )).scalar() or 0
             thresholds = _get_signal_c_thresholds(user_movie_count)
-            logger.info(f"[Signal C] User {user_id} has {user_movie_count} movies, using thresholds: {thresholds}")
-
             excluded_internal_ids = excluded_movie_ids if excluded_movie_ids is not None else await get_excluded_movie_ids(db, user_id)
-
-            # Step 2a: the user's taste center, needed BEFORE the candidate query.
             global_center = user_center_vector if user_center_vector is not None else await self._user_center_vector(user_id, db)
 
             # Order the candidate pool by affinity to user's taste center so quality doesn't surface an identical canon.
@@ -1174,112 +842,46 @@ class RecommendationEngine:
             if affinity_scores and mmr_candidates:
                 candidate_vectors_map = await self.qdrant.get_vectors_batch([c["tmdb_id"] for c in mmr_candidates])
 
-            mmr_results = await self._rerank_with_mmr(
-                mmr_candidates, 10, 0.8,
-                vectors_by_tmdb=candidate_vectors_map,
-                pool_limit=pool_limit,
-            )
-
+            mmr_results = await self._rerank_with_mmr(mmr_candidates, 10, 0.8, vectors_by_tmdb=candidate_vectors_map, pool_limit=pool_limit)
             items = await hydrate_feed_items(
-                self,
-                [cand["movie"] for cand in mmr_results],
-                country,
-                tmdb,
-                provider_service=provider_service,
+                self, [cand["movie"] for cand in mmr_results], country, tmdb, provider_service=provider_service, seen_ids=seen_ids,
                 contributors_fn=lambda _: [{"type": "crowd", "label": "Critically acclaimed, under the radar"}],
-                seen_ids=seen_ids,
             )
-            
             span.set_attribute("result_count", len(items))
-            return FeedSection(
-                id="hidden_gems",
-                title="Hidden Gems",
-                items=items
-            )
+            return FeedSection(id="hidden_gems", title="Hidden Gems", items=items)
 
     async def get_available_now_section(
-        self,
-        user_id: int,
-        db: AsyncSession,
-        tmdb: TMDBClient,
-        seen_ids: Set[int],
-        country: str,
-        streaming_providers: List[int]
+        self, user_id: int, db: AsyncSession, tmdb: TMDBClient, seen_ids: Set[int], country: str, streaming_providers: List[int]
     ) -> FeedSection:
-        """Available on Your Services"""
-        items = []
-        orden: List[float] = []   # calidad por item, en paralelo a `items`
-        watchlist_result = await db.execute(
-            select(Movie)
-            .join(UserRating, Movie.id == UserRating.movie_id)
-            .where(
-                UserRating.user_id == user_id,
-                UserRating.is_watchlist.is_(True),
-                UserRating.is_watched.is_(False)
-            )
-            # This row ranks by quality, so the cap keeps the BEST 200 (playbook B12).
-            # Unordered, Postgres chose which 200 of u212's 606 pending films to look at.
-            .order_by(Movie.vectorbox_score.desc().nullslast())
-            .limit(200)
-        )
-        watchlist_movies = watchlist_result.scalars().all()
-        
+        """Available on Your Services."""
+        items, orden = [], []
+        watchlist_movies = (await db.execute(
+            select(Movie).join(UserRating, Movie.id == UserRating.movie_id)
+            .where(UserRating.user_id == user_id, UserRating.is_watchlist.is_(True), UserRating.is_watched.is_(False))
+            .order_by(Movie.vectorbox_score.desc().nullslast()).limit(200)
+        )).scalars().all()
         if streaming_providers:
-            provider_service = ProviderService(db, tmdb)
-            movie_ids = [m.id for m in watchlist_movies if m.tmdb_id not in seen_ids]
-            providers_map = await provider_service.get_providers_batch(movie_ids, country)
-            
+            providers_map = await ProviderService(db, tmdb).get_providers_batch([m.id for m in watchlist_movies if m.tmdb_id not in seen_ids], country)
             for movie in watchlist_movies:
                 if movie.tmdb_id in seen_ids:
                     continue
-                available_providers = []
-                movie_providers = providers_map.get(movie.id, [])
-                for p in movie_providers:
-                    if p["provider_id"] in streaming_providers:
-                        available_providers.append(p["provider_name"])
-                
-                if available_providers:
-                    vb = movie.vectorbox_score
-                    va = movie.vote_average
-                    if not vb and not va:
-                        continue
-                    calidad = min(99, vb) if vb and vb > 0 else 0.0
-                    orden.append(calidad)
-                    items.append(await self.create_feed_item(
-                        movie, None, country, tmdb,
-                        streaming_providers=available_providers,
-                        contributors=[{"type": "watchlist", "label": "In your watchlist"}],
-                    ))
-                    seen_ids.add(movie.tmdb_id)
-
+                available = [p["provider_name"] for p in providers_map.get(movie.id, []) if p["provider_id"] in streaming_providers]
+                if not available or (not movie.vectorbox_score and not movie.vote_average):
+                    continue
+                orden.append(min(99, movie.vectorbox_score) if movie.vectorbox_score and movie.vectorbox_score > 0 else 0.0)
+                items.append(await self.create_feed_item(
+                    movie, None, country, tmdb, streaming_providers=available,
+                    contributors=[{"type": "watchlist", "label": "In your watchlist"}],
+                ))
+                seen_ids.add(movie.tmdb_id)
         items = [it for _, it in sorted(zip(orden, items), key=lambda p: -p[0])][:20]
-
-        return FeedSection(
-            id="available_now",
-            title="Available on Your Services",
-            items=items
-        )
+        return FeedSection(id="available_now", title="Available on Your Services", items=items)
 
     async def _random_discovery_section(
-        self,
-        user_id: int,
-        db: AsyncSession,
-        tmdb: TMDBClient,
-        seen_ids: Set[int],
-        country: str,
-        *,
-        provider_service: ProviderService = None,
-        filters: Dict = None,
-        include_shorts: bool = False,
-        excluded_movie_ids: Optional[Set[int]] = None,
-        section_id: str,
-        title: str,
-        clauses: list,
-        fetch_limit: int,
-        contrib_type: str,
-        contrib_label: str,
-        cache_scope: str = "",
-        pool_size: int = 400,
+        self, user_id: int, db: AsyncSession, tmdb: TMDBClient, seen_ids: Set[int], country: str, *,
+        provider_service: ProviderService = None, filters: Dict = None, include_shorts: bool = False,
+        excluded_movie_ids: Optional[Set[int]] = None, section_id: str, title: str, clauses: list,
+        fetch_limit: int, contrib_type: str, contrib_label: str, cache_scope: str = "", pool_size: int = 400,
     ) -> Optional[FeedSection]:
         """Shared Redis-sampled discovery section builder (avoids ORDER BY random())."""
         excluded_internal_ids = excluded_movie_ids if excluded_movie_ids is not None else await get_excluded_movie_ids(db, user_id)
@@ -1311,20 +913,11 @@ class RecommendationEngine:
         return FeedSection(id=section_id, title=title, items=items)
 
     async def get_wildcard_section(
-        self,
-        user_id: int,
-        db: AsyncSession,
-        tmdb: TMDBClient,
-        seen_ids: Set[int],
-        country: str,
-        provider_service: ProviderService = None,
-        filters: Dict = None,
-        include_shorts: bool = False,
-        excluded_movie_ids: Optional[Set[int]] = None,
-        genre_preferences=None,
+        self, user_id: int, db: AsyncSession, tmdb: TMDBClient, seen_ids: Set[int], country: str,
+        provider_service: ProviderService = None, filters: Dict = None, include_shorts: bool = False,
+        excluded_movie_ids: Optional[Set[int]] = None, genre_preferences=None,
     ) -> Optional[FeedSection]:
-        """Wildcard Section: Outside Your Comfort Zone (excludes top-3 rating-weighted genres)."""
-        from services.clustering_service import ClusteringService, guarded_rewatch_bonus
+        """Outside Your Comfort Zone (excludes top-3 rating-weighted genres)."""
         prefs = genre_preferences if genre_preferences is not None else await ClusteringService.get_user_genre_preferences(user_id, db)
         excluded_genres = [g for g, _ in prefs[:3]]
         if not excluded_genres:
@@ -1332,142 +925,68 @@ class RecommendationEngine:
         return await self._random_discovery_section(
             user_id, db, tmdb, seen_ids, country,
             provider_service=provider_service, filters=filters, include_shorts=include_shorts,
-            excluded_movie_ids=excluded_movie_ids,
-            section_id="wildcard", title="Outside Your Comfort Zone",
-            clauses=[
-                Movie.vectorbox_score >= 60,
-                Movie.vote_average > 7.0,
-                Movie.vote_count > 100,
-                ~Movie.genres.overlap(excluded_genres),
-            ],
+            excluded_movie_ids=excluded_movie_ids, section_id="wildcard", title="Outside Your Comfort Zone",
+            clauses=[Movie.vectorbox_score >= 60, Movie.vote_average > 7.0, Movie.vote_count > 100, ~Movie.genres.overlap(excluded_genres)],
             fetch_limit=50, contrib_type="vibe", contrib_label="Outside your comfort zone",
-            cache_scope=",".join(sorted(excluded_genres)),
-            pool_size=1500,
+            cache_scope=",".join(sorted(excluded_genres)), pool_size=1500,
         )
 
     async def get_random_recommendations_section(
-        self,
-        user_id: int,
-        db: AsyncSession,
-        tmdb: TMDBClient,
-        seen_ids: Set[int],
-        country: str,
-        provider_service: ProviderService = None,
-        filters: Dict = None,
-        include_shorts: bool = False,
+        self, user_id: int, db: AsyncSession, tmdb: TMDBClient, seen_ids: Set[int], country: str,
+        provider_service: ProviderService = None, filters: Dict = None, include_shorts: bool = False,
         excluded_movie_ids: Optional[Set[int]] = None,
     ) -> Optional[FeedSection]:
         """Random Picks."""
         return await self._random_discovery_section(
             user_id, db, tmdb, seen_ids, country,
             provider_service=provider_service, filters=filters, include_shorts=include_shorts,
-            excluded_movie_ids=excluded_movie_ids,
-            section_id="random_picks", title="Random Picks",
+            excluded_movie_ids=excluded_movie_ids, section_id="random_picks", title="Random Picks",
             clauses=[Movie.vectorbox_score.between(1, 99)],
             fetch_limit=30, contrib_type="crowd", contrib_label="High quality discovery",
         )
 
     async def get_popular_on_letterboxd_section(
-        self,
-        user_id: int,
-        db: AsyncSession,
-        tmdb: TMDBClient,
-        country: str,
-        provider_service: ProviderService = None,
-        include_shorts: bool = False,
+        self, user_id: int, db: AsyncSession, tmdb: TMDBClient, country: str,
+        provider_service: ProviderService = None, include_shorts: bool = False,
         excluded_tmdb_ids: Optional[Set[int]] = None,
     ) -> Optional[FeedSection]:
-        """Popular on Letterboxd"""
+        """Popular on Letterboxd (keeps entries without rating; drops explicit < 2.5)."""
         trending_service = TrendingService(db)
         try:
             popular_items = await trending_service.get_popular_movie_items()
         finally:
             await trending_service.close()
-
         if not popular_items:
             return None
-
-        # Soft curation: drop films with an explicitly-low Letterboxd rating
-        # (< 2.5). When `letterboxd_rating` is None (legacy cache shape — the
-        # Trakt fallback that also produced None was deleted 2026-08-18) we keep
-        # the film: absent is not low.
-        LB_RATING_FLOOR = 2.5
-        filtered_items = [
-            it for it in popular_items
-            if it.get("letterboxd_rating") is None or it["letterboxd_rating"] >= LB_RATING_FLOOR
-        ]
+        filtered_items = [it for it in popular_items if it.get("letterboxd_rating") is None or it["letterboxd_rating"] >= 2.5]
         popular_ids = [it["tmdb_id"] for it in filtered_items]
-        # The scraped Popular-Chart rating lives on the cache item, NOT the
-        # Movie.letterboxd_rating column (nothing writes that column). Surface
-        # it from here; None (Trakt fallback) → card shows the year instead.
         rating_by_tmdb = {it["tmdb_id"]: it.get("letterboxd_rating") for it in filtered_items}
-
         if not popular_ids:
             return None
-
-        result = await db.execute(
-            select(Movie)
-            .where(Movie.tmdb_id.in_(popular_ids))
-            .where(*movie_quality_gate(include_shorts))
-        )
-        fetched_movies = result.scalars().all()
+        fetched_movies = (await db.execute(select(Movie).where(Movie.tmdb_id.in_(popular_ids), *movie_quality_gate(include_shorts)))).scalars().all()
         movies_map = {m.tmdb_id: m for m in fetched_movies}
-
         excl_ids = excluded_tmdb_ids if excluded_tmdb_ids is not None else await get_excluded_tmdb_ids(db, user_id)
-
-        items = await hydrate_feed_items(
-            self,
-            [movies_map[tid] for tid in popular_ids if tid not in excl_ids and tid in movies_map],
-            country,
-            tmdb,
-            provider_service=provider_service,
-        )
+        items = await hydrate_feed_items(self, [movies_map[tid] for tid in popular_ids if tid not in excl_ids and tid in movies_map], country, tmdb, provider_service=provider_service)
         for item in items:
-            scraped_lb = rating_by_tmdb.get(item.id)
-            if scraped_lb:
+            if scraped_lb := rating_by_tmdb.get(item.id):
                 item.letterboxd_rating = scraped_lb
-                
-        if not items:
-            return None
-            
-        return FeedSection(
-            id="popular_letterboxd",
-            title="Popular on Letterboxd This Week",
-            items=items
-        )
+        return FeedSection(id="popular_letterboxd", title="Popular on Letterboxd This Week", items=items) if items else None
 
     async def _user_center_vector(self, user_id: int, db: AsyncSession):
-        """Mean of the user's cluster medoids — their taste centre.
-
-        Medoids are real films, so this centre sits far from the catalogue mean
-        and does not drag the neighbourhood into hub territory the way a mean of
-        a whole library does. Returns None for a user with no clusters yet.
-        """
-        clusters = (await db.execute(
-            select(UserCluster).where(UserCluster.user_id == user_id)
-        )).scalars().all()
+        """Mean of the user's cluster medoids (avoids catalogue-mean hub drag)."""
+        clusters = (await db.execute(select(UserCluster).where(UserCluster.user_id == user_id))).scalars().all()
         medoid_ids = [c.medoid_movie_id for c in clusters if c.medoid_movie_id]
         if not medoid_ids:
             return None
-        medoid_tmdb_ids = (await db.execute(
-            select(Movie.tmdb_id).where(Movie.id.in_(medoid_ids))
-        )).scalars().all()
+        medoid_tmdb_ids = (await db.execute(select(Movie.tmdb_id).where(Movie.id.in_(medoid_ids)))).scalars().all()
         vectors_map = await self.qdrant.get_vectors_batch(medoid_tmdb_ids)
-        if not vectors_map:
-            return None
-        return np.mean([np.asarray(v) for v in vectors_map.values() if v is not None], axis=0)
+        return np.mean([np.asarray(v) for v in vectors_map.values() if v is not None], axis=0) if vectors_map else None
 
     async def get_leaving_soon_section(
-        self,
-        db: AsyncSession,
-        tmdb: TMDBClient,
-        seen_ids: Set[int],
-        country: str,
-        provider_service: ProviderService = None,
-        filters: Dict = None,
-        include_shorts: bool = False,
+        self, db: AsyncSession, tmdb: TMDBClient, seen_ids: Set[int], country: str,
+        provider_service: ProviderService = None, filters: Dict = None, include_shorts: bool = False,
     ) -> Optional[FeedSection]:
-        """Expiring titles from user's chosen services (requires selected provider_ids so 'leaving' means truly losing access)."""
+        """Expiring titles from user's chosen services (confirmed in TMDB availability)."""
         from models.database import StreamingChange
         from services.streaming_availability_client import nombre_servicio, SERVICE_TO_TMDB_PROVIDER
         from services.recommendation_service import MIN_QUALITY_SCORE
@@ -1475,133 +994,76 @@ class RecommendationEngine:
         pedidos = set((filters or {}).get("provider_ids") or [])
         if not pedidos:
             return None
-
         ahora = datetime.now(timezone.utc)
         proximas = (
             select(Movie, StreamingChange.service, StreamingChange.effective_at, MovieAvailability.providers)
             .join(StreamingChange, StreamingChange.tmdb_id == Movie.tmdb_id)
-            .outerjoin(
-                MovieAvailability,
-                (MovieAvailability.movie_id == Movie.id)
-                & (MovieAvailability.country_code == (country or "ES").upper()),
+            .outerjoin(MovieAvailability, (MovieAvailability.movie_id == Movie.id) & (MovieAvailability.country_code == (country or "ES").upper()))
+            .where(
+                StreamingChange.change_type == "expiring", StreamingChange.country_code == (country or "ES").lower(),
+                StreamingChange.effective_at > ahora, *movie_quality_gate(include_shorts),
+                Movie.vectorbox_score >= MIN_QUALITY_SCORE, Movie.tmdb_id.notin_(seen_ids) if seen_ids else True,
+                StreamingChange.service.in_([s for s, pid in SERVICE_TO_TMDB_PROVIDER.items() if pid in pedidos]),
             )
-            .where(StreamingChange.change_type == "expiring")
-            .where(StreamingChange.country_code == (country or "ES").lower())
-            .where(StreamingChange.effective_at > ahora)
-            .where(*movie_quality_gate(include_shorts))
-            .where(Movie.vectorbox_score >= MIN_QUALITY_SCORE)
-            .where(Movie.tmdb_id.notin_(seen_ids) if seen_ids else True)
-            .where(StreamingChange.service.in_([s for s, pid in SERVICE_TO_TMDB_PROVIDER.items() if pid in pedidos]))
             .order_by(StreamingChange.effective_at.asc())
         )
-        # Skip provider_ids in apply_rail_filters: MovieAvailability is already outer-joined above and EXISTS would auto-correlate.
+        # Skip provider_ids in apply_rail_filters: MovieAvailability is already outer-joined above.
         otros_filtros = {k: v for k, v in (filters or {}).items() if k != "provider_ids"}
         filas = (await db.execute(apply_rail_filters(proximas, otros_filtros or None))).all()
-
-        vistas: Set[int] = set()
-        unicas = []
+        vistas, unicas = set(), []
         for movie, service, effective_at, provs in filas:
             if movie.tmdb_id in vistas:
                 continue
-            que_deja = SERVICE_TO_TMDB_PROVIDER.get(service)
-            en_tmdb = {p.get("provider_id") for p in (provs or [])}
-            # Require TMDB confirmation of the leaving provider (filters out Prime Channels false positives) and ensure not on another user service.
+            que_deja, en_tmdb = SERVICE_TO_TMDB_PROVIDER.get(service), {p.get("provider_id") for p in (provs or [])}
             if que_deja not in en_tmdb or (en_tmdb & pedidos) - {que_deja}:
                 continue
             vistas.add(movie.tmdb_id)
             unicas.append((movie, service, effective_at))
-
-        # Keep at least one entry per service before dropping to score-ordered tail.
         urgentes = [c for c in unicas if c[2].date() <= ahora.date() + timedelta(days=7)]
-        resto = sorted((c for c in unicas if c[2].date() > ahora.date() + timedelta(days=7)),
-                       key=lambda c: c[0].vectorbox_score or 0, reverse=True)
+        resto = sorted((c for c in unicas if c[2].date() > ahora.date() + timedelta(days=7)), key=lambda c: c[0].vectorbox_score or 0, reverse=True)
         candidatas = (urgentes + resto)[:12]
         if not candidatas:
             return None
-
-        meta_by_id = {m.id: (service, effective_at) for m, service, effective_at in candidatas}
+        meta_by_id = {m.id: (svc, eff) for m, svc, eff in candidatas}
 
         def _leaving_contrib(movie):
             service, effective_at = meta_by_id[movie.id]
             dias = (effective_at.date() - ahora.date()).days
             cuando = "Leaves today" if dias <= 0 else ("Leaves tomorrow" if dias == 1 else f"{dias} days left")
             svc_label = nombre_servicio(service)
-            return [{
-                "type": "leaving_soon",
-                "label": f"Leaving {svc_label}",
-                "release_badge": f"{svc_label.upper()} · " + ("TODAY" if dias <= 0 else f"{dias}D"),
-                "release_note": f"{cuando} · {effective_at.strftime('%d %b')}",
-            }]
+            return [{"type": "leaving_soon", "label": f"Leaving {svc_label}", "release_badge": f"{svc_label.upper()} · " + ("TODAY" if dias <= 0 else f"{dias}D"), "release_note": f"{cuando} · {effective_at.strftime('%d %b')}"}]
 
-        items = await hydrate_feed_items(
-            self, [m for m, _, _ in candidatas], country, tmdb,
-            provider_service=provider_service,
-            contributors_fn=_leaving_contrib,
-        )
+        items = await hydrate_feed_items(self, [m for m, _, _ in candidatas], country, tmdb, provider_service=provider_service, contributors_fn=_leaving_contrib)
         return FeedSection(id="leaving_soon", title="Leaving Your Services", items=items)
 
     async def get_upcoming_section(
-        self,
-        user_id: int,
-        db: AsyncSession,
-        tmdb: TMDBClient,
-        seen_ids: Set[int],
-        country: str,
-        provider_service: ProviderService = None,
-        user_center_vector=None,
-        genre_preferences=None,
+        self, user_id: int, db: AsyncSession, tmdb: TMDBClient, seen_ids: Set[int], country: str,
+        provider_service: ProviderService = None, user_center_vector=None, genre_preferences=None,
     ) -> FeedSection:
-        """
-        Upcoming movies personalized to user taste.
-        Shows is_upcoming=True movies filtered by user's dominant genres from clusters.
-        """
-        from datetime import date
+        """Upcoming movies personalized to the user's dominant genres and taste center."""
         from sqlalchemy.dialects.postgresql import ARRAY
         from sqlalchemy import cast, String
-        today = date.today()
-
-        from services.clustering_service import ClusteringService, guarded_rewatch_bonus
+        today, cc = date.today(), (country or "ES").upper()
         prefs = genre_preferences if genre_preferences is not None else await ClusteringService.get_user_genre_preferences(user_id, db)
         user_genres = [g for g, _ in prefs[:5]]
-
-        cc = (country or "ES").upper()
-        query = (
-            select(Movie)
-            .where(Movie.is_upcoming.is_(True))
-            .where(Movie.is_adult.is_(False))
-            .where(Movie.is_excluded.is_(False))
-            .where(Movie.tmdb_id.notin_(seen_ids))
-            .where(Movie.year.isnot(None))
+        query = select(Movie).where(
+            Movie.is_upcoming.is_(True), Movie.is_adult.is_(False),
+            Movie.is_excluded.is_(False), Movie.tmdb_id.notin_(seen_ids), Movie.year.isnot(None),
         )
-
         if user_genres:
-            genre_array = cast(user_genres, ARRAY(String))
-            query = query.where(Movie.genres.overlap(genre_array))
-
+            query = query.where(Movie.genres.overlap(cast(user_genres, ARRAY(String))))
         candidates = (await db.execute(query.order_by(desc(Movie.popularity)))).scalars().all()
 
         def _local_release(m):
-            if cc == "ES":
-                return m.release_date_es
-            if cc == "US":
-                return m.release_date_us
+            if cc == "ES": return m.release_date_es
+            if cc == "US": return m.release_date_us
             raw = (getattr(m, "release_dates", None) or {}).get(cc)
-            if not raw:
-                return None
-            if isinstance(raw, date):
-                return raw
-            try:
-                return date.fromisoformat(str(raw)[:10])
-            except (ValueError, TypeError):
-                return None
+            return raw if isinstance(raw, date) else parse_iso_date(str(raw)[:10] if raw else None)
 
-        def _release(m):
-            return _local_release(m) or m.release_date_ww
+        _release = lambda m: _local_release(m) or m.release_date_ww
         candidates = [m for m in candidates if not (_release(m) and _release(m) < today)]
-
-        dated = sorted([m for m in candidates if _release(m)], key=_release)
-        con_fecha_local = sorted([m for m in candidates if _local_release(m)], key=_local_release)
-        headlines = con_fecha_local[:RADAR_HEADLINES]
+        dated = sorted((m for m in candidates if _release(m)), key=_release)
+        headlines = sorted((m for m in candidates if _local_release(m)), key=_local_release)[:RADAR_HEADLINES]
         if len(headlines) < RADAR_HEADLINES:
             ya = {m.tmdb_id for m in headlines}
             headlines += [m for m in dated if m.tmdb_id not in ya][: RADAR_HEADLINES - len(headlines)]
@@ -1609,20 +1071,13 @@ class RecommendationEngine:
         tail = [m for m in candidates if m.tmdb_id not in headline_ids]
         if tail:
             center = user_center_vector if user_center_vector is not None else await self._user_center_vector(user_id, db)
-            if center is not None:
-                vecs = await self.qdrant.get_vectors_batch([m.tmdb_id for m in tail])
-                if vecs:
-                    sims_by_tmdb = batch_cosine_similarities(vecs, center)
-                    tail = sorted(
-                        tail,
-                        key=lambda m: sims_by_tmdb.get(m.tmdb_id, -1.0),
-                        reverse=True,
-                    )
+            if center is not None and (vecs := await self.qdrant.get_vectors_batch([m.tmdb_id for m in tail])):
+                sims = batch_cosine_similarities(vecs, center)
+                tail = sorted(tail, key=lambda m: sims.get(m.tmdb_id, -1.0), reverse=True)
         candidates = [m for m in (headlines + tail)[:20] if m.tmdb_id not in seen_ids]
 
         def _upcoming_contrib(movie):
-            local_date, us_date = _local_release(movie), movie.release_date_us
-            release_note = None
+            local_date, us_date, release_note = _local_release(movie), movie.release_date_us, None
             if local_date and local_date > today:
                 release_badge = f"{cc} · {local_date.strftime('%d %b').upper()}"
                 if cc != "US" and us_date and us_date <= today:
@@ -1630,23 +1085,10 @@ class RecommendationEngine:
             elif us_date and us_date > today:
                 release_badge = f"WW · {us_date.strftime('%d %b').upper()}"
             elif us_date and us_date <= today and not local_date:
-                release_badge = f"OUT · NO {cc} DATE"
-                release_note = f"Available in original · Not confirmed for {cc}"
+                release_badge, release_note = f"OUT · NO {cc} DATE", f"Available in original · Not confirmed for {cc}"
             else:
                 release_badge = "COMING SOON"
-            return [{
-                "type": "upcoming",
-                "label": "Coming soon",
-                "release_badge": release_badge,
-                "release_note": release_note,
-            }]
+            return [{"type": "upcoming", "label": "Coming soon", "release_badge": release_badge, "release_note": release_note}]
 
-        items = await hydrate_feed_items(
-            self, candidates, country, tmdb,
-            provider_service=provider_service,
-            contributors_fn=_upcoming_contrib,
-            seen_ids=seen_ids,
-        )
-        if not items:
-            return FeedSection(id="upcoming", title="Coming Soon", items=[])
-        return FeedSection(id="upcoming", title="On Your Radar", items=items)
+        items = await hydrate_feed_items(self, candidates, country, tmdb, provider_service=provider_service, contributors_fn=_upcoming_contrib, seen_ids=seen_ids)
+        return FeedSection(id="upcoming", title="On Your Radar", items=items) if items else FeedSection(id="upcoming", title="Coming Soon", items=[])

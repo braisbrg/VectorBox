@@ -70,8 +70,7 @@ QUADRANTS: Dict[str, Dict[str, float]] = {
 
 
 def unit(v):
-    """L2 por filas. numpy se importa dentro para que este módulo lo pueda leer
-    quien sólo quiera las anclas (routers, tests de contrato) sin cargar numpy."""
+    """Row-wise L2 norm (lazy numpy import keeps router/contract imports lightweight)."""
     import numpy as np
     return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-12)
 
@@ -84,12 +83,7 @@ def center(vectors, alpha: float = CENTERING_ALPHA):
 
 
 def axis_directions(group_vectors: Dict[str, "object"]) -> Dict[str, "object"]:
-    """{eje: dirección unitaria} a partir de {grupo: vector medio ya centrado}.
-
-    Un eje es polo+ menos polo−; un grupo que falte se omite del polo, y si un
-    polo se queda vacío el eje entero no se emite — mejor sin eje que con un eje
-    que en realidad mide media cosa.
-    """
+    """Compute unit axis direction (`pos - neg`); omits any axis missing a pole."""
     import numpy as np
     out = {}
     for axis, poles in AXES.items():
@@ -102,13 +96,7 @@ def axis_directions(group_vectors: Dict[str, "object"]) -> Dict[str, "object"]:
 
 
 def to_percentile(scores):
-    """Coseno crudo -> 0-100 por rango percentil dentro del catálogo.
-
-    Misma escala que `vectorbox_score`, para que un filtro de rango en Qdrant se
-    escriba igual y el slider de la UI se lea igual. El coseno crudo vive en un
-    ~[-0.6, 0.6] que no significa nada para nadie; el percentil sí ("esta película
-    está en el 10% más denso").
-    """
+    """Map raw cosine projections to 0..100 catalog percentiles."""
     import numpy as np
     s = np.asarray(scores, dtype=np.float64)
     order = s.argsort()

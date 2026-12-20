@@ -23,29 +23,38 @@ logger = logging.getLogger(__name__)
 
 from config import AsyncSessionLocal
 
+def _unit_vec(vec, dtype=np.float32) -> Optional[np.ndarray]:
+    """Return L2-normalized vector, or None for zero/missing inputs."""
+    if vec is None:
+        return None
+    arr = np.asarray(vec, dtype=dtype)
+    nrm = float(np.linalg.norm(arr))
+    return (arr / nrm) if nrm > 0 else None
+
+
+def _nearest_cluster(vec, mean_vec: np.ndarray, proto_vecs: Dict[int, np.ndarray]) -> Optional[int]:
+    u = _unit_vec(vec)
+    if u is None:
+        return None
+    uc = _unit_vec(u - mean_vec)
+    return max(proto_vecs.keys(), key=lambda c: float(uc @ proto_vecs[c])) if uc is not None else None
+
+
 async def _enrich_movie_background(tmdb_id: int):
     """Background-safe enrichment: creates its own DB session. Never re-raises."""
     from services.movie_service import MovieService
-    from models.database import Movie
-    from sqlalchemy import select
     async with AsyncSessionLocal() as session:
         try:
-            result = await session.execute(select(Movie).where(Movie.tmdb_id == tmdb_id))
-            movie = result.scalar_one_or_none()
+            movie = (await session.execute(select(Movie).where(Movie.tmdb_id == tmdb_id))).scalar_one_or_none()
             if movie:
-                movie_service = MovieService(session)
-                await movie_service.enrich_movie(movie)
+                await MovieService(session).enrich_movie(movie)
                 await session.commit()
         except Exception as e:
             logger.error(f"Background enrichment failed for tmdb_id={tmdb_id}: {e}")
 
-# Signal A anchor freshness: how many of the 7 anchor slots are reserved for the
-# newest anchor-eligible watches, and how far back "newest" reaches. Nothing watched
-# in the window → both fall back to the all-time ranking (no regression).
+# Signal A anchor freshness: reserve up to RECENT_ANCHORS slots for newest watches.
 RECENT_ANCHORS = 2
 RECENT_ANCHOR_DAYS = 90
-
-# Long half-life preserves the all-time taste core across the 5 non-fresh slots.
 ANCHOR_HALF_LIFE_DAYS = 1095.0
 
 
@@ -457,41 +466,20 @@ class ClusteringService:
         cluster_size: Optional[int] = None,
         avg_rating: Optional[float] = None,
     ) -> str:
-        """
-        Generate a cinematic cluster label using Groq.
-
-        `sample_films` is a list of dicts with `title`, `year` keys.
-        Falls back to genre-based label on failure.
-
-        The richer context (year span, cluster size, avg rating) helps the LLM
-        decide whether the cluster has a coherent theme worth naming, or whether
-        it's a generic bucket that should get a plain '[Adjective] [Genre]' label
-        — preventing the confabulation we saw with 5-title prompts.
-        """
+        """Generate a cinematic cluster label using Groq; falls back to dominant genres."""
         fallback = ", ".join(dominant_genres[:2]) if dominant_genres else "Cinema"
-
         if groq_client is None or not sample_films:
             return fallback
 
-        # Build a richer prompt: up to 12 films with year, year-range, genres, stats.
-        titles_with_year = [
-            f"{f['title']} ({f.get('year') or '?'})" for f in sample_films[:12]
-        ]
+        titles_with_year = [f"{f['title']} ({f.get('year') or '?'})" for f in sample_films[:12]]
         years = [f["year"] for f in sample_films if f.get("year")]
-        year_range = ""
-        if years:
-            y_min, y_max = min(years), max(years)
-            year_range = f"{y_min}-{y_max}" if y_min != y_max else str(y_min)
-
+        year_range = (f"{min(years)}-{max(years)}" if min(years) != max(years) else str(min(years))) if years else ""
         genres_str = ", ".join(dominant_genres[:5]) if dominant_genres else "Various"
         stats_line = []
-        if cluster_size:
-            stats_line.append(f"{cluster_size} films total")
-        if year_range:
-            stats_line.append(f"year span {year_range}")
-        if avg_rating is not None:
-            stats_line.append(f"avg★ {avg_rating:.2f}")
-        stats_str = " | ".join(stats_line) if stats_line else ""
+        if cluster_size: stats_line.append(f"{cluster_size} films total")
+        if year_range: stats_line.append(f"year span {year_range}")
+        if avg_rating is not None: stats_line.append(f"avg★ {avg_rating:.2f}")
+        stats_str = " | ".join(stats_line)
 
         prompt = (
             f"Representative films in this taste cluster (medoid + core + favorites):\n  - "
@@ -527,23 +515,13 @@ class ClusteringService:
         ]
 
         async def _try_chain():
-            """One cascade pass over the model chain.
-
-            Returns (label, shortest_minute_429_wait). label is None if every
-            model failed; the wait is set only when the failures were recoverable
-            per-minute 429s (not daily limits / hard errors).
-            """
             min_wait = None
             for model_name in _get_model_chain():
                 effort = _REASONING_EFFORT.get(model_name)
-                extra_body = {"reasoning_effort": effort} if effort else None
                 try:
                     response = await groq_client.chat.completions.create(
-                        model=model_name,
-                        messages=messages,
-                        temperature=0.3,
-                        max_tokens=120,  # reasoning headroom even at effort='none'
-                        extra_body=extra_body,
+                        model=model_name, messages=messages, temperature=0.3,
+                        max_tokens=120, extra_body={"reasoning_effort": effort} if effort else None,
                     )
                     label = _strip_think(response.choices[0].message.content or "").strip().rstrip(".!,;:")
                     if label and 1 < len(label) < 60:
@@ -560,64 +538,31 @@ class ClusteringService:
         label, wait = await _try_chain()
         if label:
             return label
-        # Whole chain per-minute rate-limited → wait once (capped — this runs in a
-        # background task, but don't stall a label for minutes) and retry.
         if wait and wait < 30:
-            logger.info(f"Cluster naming: whole chain minute-limited, waiting {wait:.0f}s then retrying")
             await asyncio.sleep(wait + 1)
             label, _ = await _try_chain()
             if label:
                 return label
         logger.warning("LLM cluster label fell back to genres (model chain exhausted)")
         return fallback
-    
+
     async def create_user_clusters(
-        self,
-        user_id: int,
-        db: AsyncSession,
-        use_recency_bias: bool = False,
-        background_tasks = None,
-        groq_client = None
+        self, user_id: int, db: AsyncSession, use_recency_bias: bool = False,
+        background_tasks=None, groq_client=None,
     ) -> List[UserCluster]:
-        """
-        Generate K-Means clusters for a user's taste profile
-        Returns list of UserCluster objects
-        """
-        # Pre-clustering filter: only films that signal real "taste" drive geometry.
-        # Drops ★<3.5 unrated noise (casual viewings) but keeps:
-        #   - rating ≥ 3.5 (positive taste signal)
-        #   - is_liked = True (explicit affinity)
-        #   - watch_count ≥ 2 (rewatches → strong implicit signal even without high rating)
-        # This addresses user 210's "rate-everything" pattern that dragged centroids
-        # toward generic averages. See scripts/experiment_signal_a.py findings.
-        result = await db.execute(
-            select(UserRating, Movie)
-            .join(Movie, UserRating.movie_id == Movie.id)
+        """Generate K-Means clusters for a user's positive taste signals."""
+        ratings_movies = (await db.execute(
+            select(UserRating, Movie).join(Movie, UserRating.movie_id == Movie.id)
             .where(UserRating.user_id == user_id)
-            .where(
-                or_(
-                    UserRating.rating >= 3.5,
-                    UserRating.is_liked.is_(True),
-                    UserRating.watch_count >= 2,
-                )
-            )
-        )
-        ratings_movies = result.all()
-
+            .where(or_(UserRating.rating >= 3.5, UserRating.is_liked.is_(True), UserRating.watch_count >= 2))
+        )).all()
         ratings_movies.sort(key=lambda x: x[1].id)
-
-        if len(ratings_movies) < 10:
-            if len(ratings_movies) < 5:
-                logger.warning(f"User {user_id} has too few rated/liked movies ({len(ratings_movies)}) for clustering")
-                return []
-        
-        # FIX: Never block the feed path with inline enrichment.
-        # Vectors already exist in Qdrant at ingest time — keywords are optional metadata.
-        # Only schedule as background task if context is available.
+        if len(ratings_movies) < 5:
+            logger.warning(f"User {user_id} has too few rated/liked movies ({len(ratings_movies)}) for clustering")
+            return []
         for _, movie in ratings_movies:
             if movie.keywords is None and background_tasks:
                 background_tasks.add_task(_enrich_movie_background, movie.tmdb_id)
-            # If no background_tasks: skip silently. Vector exists, enrichment is cosmetic here.
 
         # Retrieve vectors from Qdrant (batch, no N+1)
         movie_tmdb_ids = [movie.tmdb_id for _, movie in ratings_movies]
@@ -899,49 +844,25 @@ class ClusteringService:
         cluster_by_tmdb: Dict[int, int] = {}
 
         if len(user_clusters) >= 2:
-            raw_elig_vecs = []
-            for tid in eligible_tmdb_ids:
-                v = all_vecs_map.get(tid)
-                if v is not None:
-                    arr = np.asarray(v, dtype=np.float32)
-                    nrm = float(np.linalg.norm(arr))
-                    if nrm > 0:
-                        raw_elig_vecs.append(arr / nrm)
+            raw_elig_vecs = [u for tid in eligible_tmdb_ids if (u := _unit_vec(all_vecs_map.get(tid))) is not None]
             if len(raw_elig_vecs) >= 2:
                 mean_vec = np.vstack(raw_elig_vecs).mean(axis=0)
                 for uc in user_clusters:
-                    uc_proto_vecs = []
-                    for pid in dict.fromkeys([uc.medoid_movie_id, *(uc.sample_movie_ids or [])]):
-                        tid = proto_internal_to_tmdb.get(pid) if pid else None
-                        v = all_vecs_map.get(tid) if tid else None
-                        if v is not None:
-                            arr = np.asarray(v, dtype=np.float32)
-                            nrm = float(np.linalg.norm(arr))
-                            if nrm > 0:
-                                uc_proto_vecs.append(arr / nrm)
-                    if uc_proto_vecs:
-                        pc = np.vstack(uc_proto_vecs).mean(axis=0) - mean_vec
-                        pn = float(np.linalg.norm(pc))
-                        if pn > 0:
-                            proto_vecs[uc.cluster_id] = pc / pn
+                    uc_proto_vecs = [
+                        u for pid in dict.fromkeys([uc.medoid_movie_id, *(uc.sample_movie_ids or [])])
+                        if pid and (tid := proto_internal_to_tmdb.get(pid))
+                        and (u := _unit_vec(all_vecs_map.get(tid))) is not None
+                    ]
+                    if uc_proto_vecs and (pc := _unit_vec(np.vstack(uc_proto_vecs).mean(axis=0) - mean_vec)) is not None:
+                        proto_vecs[uc.cluster_id] = pc
 
             if len(proto_vecs) >= 2 and mean_vec is not None:
                 c_liked: Dict[int, int] = {}
                 c_tot: Dict[int, int] = {}
                 for _, ur, m in scored_rows:
-                    v = all_vecs_map.get(m.tmdb_id)
-                    if v is None:
+                    cid = _nearest_cluster(all_vecs_map.get(m.tmdb_id), mean_vec, proto_vecs)
+                    if cid is None:
                         continue
-                    arr = np.asarray(v, dtype=np.float32)
-                    nrm = float(np.linalg.norm(arr))
-                    if nrm <= 0:
-                        continue
-                    u_c = (arr / nrm) - mean_vec
-                    un = float(np.linalg.norm(u_c))
-                    if un <= 0:
-                        continue
-                    u_c = u_c / un
-                    cid = max(proto_vecs.keys(), key=lambda c: float(u_c @ proto_vecs[c]))
                     cluster_by_tmdb[m.tmdb_id] = cid
                     c_tot[cid] = c_tot.get(cid, 0) + 1
                     if ur.is_liked:
@@ -951,9 +872,7 @@ class ClusteringService:
                         tot = c_tot.get(uc.cluster_id, 0)
                         liked_ratio = (c_liked.get(uc.cluster_id, 0) / tot) if tot else 0.0
                         cluster_importance[uc.cluster_id] = compute_cluster_importance(
-                            uc.movie_count or max(1, tot),
-                            uc.avg_rating or 4.0,
-                            liked_ratio=liked_ratio,
+                            uc.movie_count or max(1, tot), uc.avg_rating or 4.0, liked_ratio=liked_ratio,
                         )
 
         if len(cluster_importance) >= 2 and cluster_by_tmdb:
@@ -1009,19 +928,10 @@ class ClusteringService:
         if len(cluster_importance) >= 2 and mean_vec is not None and ordered_ids:
             head_n = min(len(ordered_ids), max(60, limit * 2))
             cand_vecs = await self.qdrant.get_vectors_batch(ordered_ids[:head_n])
-            cand_cluster_map: Dict[int, int] = {}
-            for mid in ordered_ids[:head_n]:
-                v = cand_vecs.get(mid)
-                if v is None:
-                    continue
-                arr = np.asarray(v, dtype=np.float32)
-                nrm = float(np.linalg.norm(arr))
-                if nrm <= 0:
-                    continue
-                u_c = (arr / nrm) - mean_vec
-                un = float(np.linalg.norm(u_c))
-                if un > 0:
-                    cand_cluster_map[mid] = max(proto_vecs.keys(), key=lambda c: float((u_c / un) @ proto_vecs[c]))
+            cand_cluster_map = {
+                mid: cid for mid in ordered_ids[:head_n]
+                if (cid := _nearest_cluster(cand_vecs.get(mid), mean_vec, proto_vecs)) is not None
+            }
             ordered_ids = apply_proportional_cluster_cap(
                 ordered_ids,
                 cand_cluster_map,
@@ -1098,13 +1008,9 @@ class ClusteringService:
         vec_indices: list[int] = []
         raw_vecs: list[np.ndarray] = []
         for idx, item in enumerate(candidates):
-            vec = vectors_map.get(item["movie_id"])
-            if vec is not None:
-                arr = np.asarray(vec, dtype=np.float32)
-                norm = float(np.linalg.norm(arr))
-                if norm > 0:
-                    vec_indices.append(idx)
-                    raw_vecs.append(arr / norm)
+            if (u := _unit_vec(vectors_map.get(item["movie_id"]))) is not None:
+                vec_indices.append(idx)
+                raw_vecs.append(u)
 
         unit_by_idx: dict[int, int] = {orig_i: row_i for row_i, orig_i in enumerate(vec_indices)}
         unit_mat = np.vstack(raw_vecs) if raw_vecs else None

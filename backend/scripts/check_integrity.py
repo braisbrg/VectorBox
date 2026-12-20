@@ -1,30 +1,4 @@
-"""¿Siguen el payload, los vectores y las URIs de Letterboxd lo que dice su fuente? — 2026-11-03.
-
-Nació de la auditoría del 2026-11-03 (CUADERNO E115–E118). Se encontró:
-  - 1.451 vectores de la receta cruda bajo la marca de enriquecidos;
-  - el payload desfasado de Postgres en siete filtros;
-  - 1.584 puntos con la clave vieja `rating`;
-  - valoraciones apuntando a otra película.
-Nada de eso falló ni avisó: las guardas protegían lo que se escribía después y nadie miraba lo ya
-escrito.
-
-Tres comprobaciones, sin red:
-  uris     cada `letterboxd_uri` contra su fila (`reconcile_letterboxd_movies.audit`).
-  payload  cada punto contra `qdrant_payload(fila)`. Una clave ausente cuyo valor en la fila es
-           vacío no cuenta: ausente y null filtran igual (playbook B1).
-  vectors  el vector denso guardado contra el texto que producción embebería hoy
-           (`embedding_service.embedding_text`), para todas las películas de biblioteca y una
-           muestra del resto. Carga el modelo: unos 8 minutos de CPU con 500 de muestra.
-
-Sale con 1 si queda algo. `--repair` regenera lo derivado desde su fuente: el payload con
-`qdrant_payload` y el vector denso con `update_vectors`, sin tocar el sparse. Las URIs no se
-arreglan aquí: `reconcile_letterboxd_movies.py --fix` actúa sólo en el caso seguro. Tras reparar
-vectores tocan re-cluster, mood y tabla de vecinos (orden de docs/SCRIPTS_GUIDE.md).
-
-    docker compose run --rm --no-deps backend python scripts/check_integrity.py
-    docker compose run --rm --no-deps backend python scripts/check_integrity.py --repair --sample 1000
-    docker compose run --rm --no-deps backend python scripts/check_integrity.py --no-vectors
-"""
+"""Offline audit/repair for Qdrant payloads, dense vectors, and Letterboxd URIs vs Postgres."""
 import argparse
 import asyncio
 import collections

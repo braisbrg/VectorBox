@@ -1,42 +1,12 @@
-"""BM25 sparse vectors — el canal léxico, esta vez bien planteado.
-
-Sustituye al `include_keywords` que había antes. Aquel hacía un OR binario sobre
-keywords del catálogo con un corte de frecuencia al 1%, que era un **IDF
-binario**: `giallo` (6 películas) y `baroque` (3) entraban con el mismo peso, y
-por eso `baroque` metía a Bach en una consulta de giallo. BM25 pesa cada término
-por su rareza en vez de admitirlo o no, que es exactamente la pieza que faltaba.
-
-El IDF NO se calcula aquí: la colección declara `Modifier.IDF`, así que Qdrant lo
-computa en el servidor sobre el corpus real y se mantiene solo cuando el catálogo
-crece. Aquí sólo se produce la saturación por frecuencia de término y la
-normalización por longitud del documento — la otra mitad de la fórmula.
-
-Sin `fastembed` a propósito. Trae onnxruntime entero para, en este caso,
-tokenizar; y la escala aquí son 20k documentos de texto corto. Si se demuestra
-que el stemming es lo que separa el resultado de lo que buscamos, se añade
-entonces y con la medida delante.
-"""
+"""BM25 sparse vectors (IDF computed server-side by Qdrant Modifier.IDF)."""
 from __future__ import annotations
 
-import math
 import re
 import unicodedata
 
-# Parámetros canónicos de BM25. k1 controla cuánto satura repetir un término, b
-# cuánto penaliza que el documento sea largo. Los valores estándar existen porque
-# funcionan en casi todo corpus; tocarlos sin un golden set delante es adivinar.
 K1 = 1.2
 B = 0.75
-
-# Longitud media de documento del catálogo. Se pasa desde fuera al indexar (la
-# calcula el script de migración) y queda fijada en el módulo para que consultar
-# y indexar usen la misma. Un valor por defecto razonable evita que un cálculo
-# olvidado rompa la normalización en silencio.
 DEFAULT_AVG_LEN = 95.4
-
-# Palabras que aparecen en tantas descripciones que no separan nada. La lista es
-# corta a propósito: el IDF del servidor ya hunde a las comunes, así que esto
-# sólo evita gastar dimensiones. Incluye las dos lenguas del producto.
 _STOP = frozenset("""
 a al algo an and any are as at be been both but by can de del did do does el en
 for from had has have he her his how i if in into is it its la las le lo los me
@@ -50,12 +20,7 @@ _WORD = re.compile(r"[a-z0-9]+")
 
 
 def tokenize(text: str) -> list[str]:
-    """Minúsculas, sin acentos, sin puntuación, sin palabras vacías.
-
-    Sin stemming: "robbery" y "robberies" son términos distintos para este
-    tokenizador. Es una limitación real y está medida en el golden set antes de
-    decidir si merece una dependencia.
-    """
+    """Lowercase, accent-folded, stopword-filtered tokens."""
     folded = "".join(
         c for c in unicodedata.normalize("NFKD", text or "")
         if not unicodedata.combining(c)
@@ -64,14 +29,7 @@ def tokenize(text: str) -> list[str]:
 
 
 def term_index(term: str) -> int:
-    """Índice estable para un término.
-
-    Qdrant indexa vectores sparse por entero, así que el término se convierte en
-    uno. Se usa un hash de 32 bits con semilla fija en vez de `hash()` de Python,
-    que está aleatorizado por proceso y produciría un índice distinto en cada
-    arranque — el fallo silencioso perfecto: indexas con unos números y consultas
-    con otros.
-    """
+    """Deterministic 32-bit FNV-1a index (never Python randomized hash())."""
     h = 2166136261
     for ch in term.encode("utf-8"):
         h = ((h ^ ch) * 16777619) & 0xFFFFFFFF
