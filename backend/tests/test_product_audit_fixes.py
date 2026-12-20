@@ -243,3 +243,93 @@ def test_director_library_shape_excludes_rejected_from_best_unseen():
     ]
     out = library_shape(rows, 3.8)
     assert out["best_unseen"]["tmdb_id"] == 2
+
+
+@pytest.mark.asyncio
+async def test_similar_movies_tmdb_fallback_handles_list_and_skips_upcoming_db_rows(monkeypatch):
+    from starlette.requests import Request
+    from routers.similar import get_similar_movies, limiter
+
+    monkeypatch.setattr(limiter, "enabled", False)
+
+    source_movie = SimpleNamespace(
+        id=400, tmdb_id=550, title="Fight Club", overview="Insomniac", genres=["Drama"], cinematic_description=None
+    )
+    upcoming_local = SimpleNamespace(
+        id=402,
+        tmdb_id=8888,
+        title="Unreleased",
+        is_excluded=False,
+        is_adult=False,
+        is_upcoming=True,
+        year=2027,
+        vectorbox_score=80,
+        vote_count=100,
+        poster_path="/u.jpg",
+    )
+    good_local = SimpleNamespace(
+        id=403,
+        tmdb_id=7777,
+        title="Good Local",
+        overview="Ok",
+        poster_path="/g.jpg",
+        year=2022,
+        vote_average=7.8,
+        vectorbox_score=76,
+        imdb_rating=7.7,
+        metacritic_rating=72,
+        title_es=None,
+        overview_es=None,
+        is_excluded=False,
+        is_adult=False,
+        is_upcoming=False,
+        vote_count=500,
+    )
+
+    src_res = MagicMock()
+    src_res.scalar_one_or_none.return_value = source_movie
+    fallback_res = MagicMock()
+    fallback_res.scalars.return_value.all.return_value = [upcoming_local, good_local]
+    id_res = MagicMock()
+    id_res.all.return_value = [SimpleNamespace(id=403, tmdb_id=7777)]
+
+    db = AsyncMock()
+    db.execute = AsyncMock(side_effect=[src_res, fallback_res, id_res])
+
+    qdrant = AsyncMock()
+    qdrant.get_vector = AsyncMock(return_value=[0.1] * 8)
+    qdrant.search_similar = AsyncMock(return_value=[])
+
+    tmdb = AsyncMock()
+    tmdb.get_movie_recommendations = AsyncMock(
+        return_value=[
+            {"id": 8888, "title": "Unreleased", "vote_count": 100, "release_date": "2027-01-01"},
+            {"id": 7777, "title": "Good Local", "vote_count": 500, "release_date": "2022-01-01"},
+        ]
+    )
+
+    class _FakeProviders:
+        def __init__(self, _db, _tmdb):
+            pass
+
+        async def get_providers_batch(self, _ids, _country="ES"):
+            return {}
+
+    bg = MagicMock()
+    req = Request({"type": "http", "method": "GET", "path": "/api/recommendations/similar/550", "headers": []})
+    with patch("routers.similar._fetch_gated_similar_movies", AsyncMock(return_value={})), \
+         patch("routers.similar.ProviderService", _FakeProviders):
+        out = await get_similar_movies(
+            request=req,
+            tmdb_id=550,
+            background_tasks=bg,
+            limit=12,
+            country_code="ES",
+            current_user=None,
+            db=db,
+            tmdb=tmdb,
+            qdrant=qdrant,
+            embedding_service=MagicMock(),
+        )
+    assert [r["movie_id"] for r in out["recommendations"]] == [7777]
+    bg.add_task.assert_not_called()

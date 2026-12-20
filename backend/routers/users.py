@@ -660,7 +660,7 @@ async def update_preferences(
         changed = True
     if body.country_code is not None:
         cc = body.country_code.strip().upper()
-        if not cc.isalpha() or len(cc) != 2:
+        if not cc.isascii() or not cc.isalpha() or len(cc) != 2:
             raise HTTPException(status_code=400, detail="country_code must be a 2-letter ISO code")
         if cc != (user.country_code or "ES"):
             user.country_code = cc

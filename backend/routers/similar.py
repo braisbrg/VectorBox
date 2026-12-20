@@ -211,8 +211,9 @@ async def get_similar_movies(
 
         if len(recommendations) < limit:
             tmdb_recs = await tmdb.get_movie_recommendations(tmdb_id)
-            if tmdb_recs and tmdb_recs.get("results"):
-                tmdb_results = tmdb_recs["results"][: max(limit, 12)]
+            tmdb_list = (tmdb_recs.get("results") if isinstance(tmdb_recs, dict) else tmdb_recs) or []
+            if tmdb_list:
+                tmdb_results = tmdb_list[: max(limit, 12)]
                 existing_movies_map = {
                     m.tmdb_id: m
                     for m in (
@@ -223,7 +224,6 @@ async def get_similar_movies(
                         )
                     ).scalars().all()
                 }
-                _unreleased_statuses = ("Upcoming", "Planned", "In Production", "Post Production", "Rumored")
                 to_ingest_background: List[int] = []
                 for rec in tmdb_results:
                     rec_id = rec["id"]
@@ -235,9 +235,9 @@ async def get_similar_movies(
                         passes_gate = (
                             not bool(local_movie.is_excluded)
                             and not bool(local_movie.is_adult)
+                            and not bool(local_movie.is_upcoming)
+                            and local_movie.year is not None
                             and (local_movie.vectorbox_score or 0) >= 55
-                            and (local_movie.runtime is None or local_movie.runtime <= 0 or local_movie.runtime > 40)
-                            and local_movie.status not in _unreleased_statuses
                             and (local_movie.vote_count or 0) >= MIN_VOTE_COUNT
                             and local_movie.poster_path is not None
                         )

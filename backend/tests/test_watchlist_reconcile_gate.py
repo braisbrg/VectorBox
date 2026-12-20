@@ -161,6 +161,7 @@ async def _run(pages, baseline, caplog):
 
     rss_service = MagicMock()
     rss_service.sync_user_rss = AsyncMock()
+    rss_service.aclose = AsyncMock()
 
     with patch("config.AsyncSessionLocal", lambda: _CM()), \
          patch("redis.asyncio.from_url", return_value=redis), \

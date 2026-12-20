@@ -38,7 +38,7 @@ def db():
         conn.execute(text(
             "CREATE TABLE user_ratings (id INTEGER, user_id INTEGER, movie_id INTEGER, rating REAL,"
             " watched_date TIMESTAMP, created_at TIMESTAMP, is_rejected BOOLEAN, is_watchlist BOOLEAN,"
-            " watchlist_rank INTEGER)"))
+            " watchlist_rank INTEGER, is_liked BOOLEAN DEFAULT 0)"))
         conn.execute(text("CREATE TABLE movies (id INTEGER, tmdb_id INTEGER)"))
     return engine
 
@@ -47,7 +47,7 @@ def _add(engine, movie_id, *, created, rating=None, watched=None, wl_rank=None):
     with engine.begin() as conn:
         conn.execute(text("INSERT INTO movies VALUES (:m, :m)"), {"m": movie_id})
         conn.execute(text(
-            "INSERT INTO user_ratings VALUES (:m, 1, :m, :r, :w, :c, 0, :wl, :rank)"),
+            "INSERT INTO user_ratings VALUES (:m, 1, :m, :r, :w, :c, 0, :wl, :rank, 0)"),
             {"m": movie_id, "r": rating, "w": watched, "c": created,
              "wl": wl_rank is not None, "rank": wl_rank})
 

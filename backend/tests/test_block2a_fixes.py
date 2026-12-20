@@ -141,8 +141,8 @@ async def test_similar_movies_calibrates_scores_uses_none_for_fallback_and_batch
     )
 
     tmdb = AsyncMock()
-    tmdb._make_request = AsyncMock(
-        return_value={"results": [{"id": 9999, "title": "TMDB Pick", "overview": "X", "release_date": "2020-01-01"}]}
+    tmdb.get_movie_recommendations = AsyncMock(
+        return_value=[{"id": 9999, "title": "TMDB Pick", "overview": "X", "release_date": "2020-01-01", "vote_count": 100}]
     )
 
     captured_batch = []

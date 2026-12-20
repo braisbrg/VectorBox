@@ -291,16 +291,25 @@ async def upload_export(
 
         task_store = get_task_store()
         task_id = task_store.generate_task_id()
-        await task_store.create_task(task_id, 100, "Preparing upload...", user_id=user_id)
-
-        zip_meta = {
-            "sha256": sha256_hash,
-            "films_count": len(movies_data),
-            "max_watched_date": zip_max_watched,
-        }
-        background_tasks.add_task(
-            enrich_movies_background, movies_data, user_id, task_id, zip_meta, lock_token
-        )
+        try:
+            await task_store.create_task(task_id, 100, "Preparing upload...", user_id=user_id)
+            zip_meta = {
+                "sha256": sha256_hash,
+                "films_count": len(movies_data),
+                "max_watched_date": zip_max_watched,
+            }
+            background_tasks.add_task(
+                enrich_movies_background, movies_data, user_id, task_id, zip_meta, lock_token
+            )
+        except Exception:
+            if lock_token:
+                try:
+                    await get_shared_redis().eval(
+                        _RELEASE_UPLOAD_LOCK_LUA, 1, f"upload:processing:{user_id}", lock_token
+                    )
+                except Exception:
+                    pass
+            raise
         return {
             "status": "processing",
             "message": f"Processing {len(movies_data)} movies from export",

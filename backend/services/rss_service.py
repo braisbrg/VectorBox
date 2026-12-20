@@ -868,8 +868,9 @@ class RSSService:
         from services.cache_service import get_shared_redis
 
         r = get_shared_redis(os.getenv("REDIS_URL", "redis://redis:6379"))
-        cache_key = f"groupsync:likes_vector:{username}"
-        lock_key = f"groupsync:likes_scraped:{username}"
+        key_user = username.lower()
+        cache_key = f"groupsync:likes_vector:{key_user}"
+        lock_key = f"groupsync:likes_scraped:{key_user}"
         ttl_s = 6 * 60 * 60
 
         try:
