@@ -25,68 +25,32 @@ logger = logging.getLogger(__name__)
 
 
 def rss_watch_count_should_bump(rewatch: bool, incoming_date, existing_date) -> bool:
-    """Decide whether an RSS diary entry should increment watch_count.
-
-    Bump ONLY when Letterboxd flags the entry as a rewatch AND the incoming
-    watched_date is strictly later than the one already stored. This is what
-    keeps the sync idempotent: re-processing the same diary entry on every cron
-    tick must NOT inflate watch_count (the historical Wolf Beach / Eterna bug,
-    fixed 2026-05-10). ZIP uploads remain authoritative — they overwrite
-    watch_count via `excluded`.
-
-    Extracted to a module-level function so the regression test exercises the
-    REAL production rule instead of a hand-copied replica.
-    """
+    """Bump watch_count only on a rewatch with a strictly newer watched_date (idempotent sync)."""
     if not rewatch:
         return False
     if existing_date is None:
         return True
-    if incoming_date is None:
-        return False
-    return incoming_date > existing_date
+    return incoming_date is not None and incoming_date > existing_date
 
 
 def rss_rating_upsert(user_id: int, movie_id: int, item: Dict, rewatch_flag: bool):
-    """The statement that writes one RSS diary entry onto the user's row.
-
-    The feed is the user's latest activity, so an entry decides the film's rating, review
-    and like, but only when it is the LATEST viewing we know of: the feed lists newest
-    first, so a rewatch with a new rating used to be overwritten by the older entry
-    processed right after it, and a stale entry re-read on every sync could undo a
-    newer ZIP. And what an entry lacks erases nothing: on Letterboxd a rewatch logged
-    without stars leaves the film's rating as it was. Module-level so a test can run it.
-    """
+    """Upsert one RSS diary entry; only overwrites rating/like/review when latest viewing, never blanks fields."""
     incoming = insert(UserRating).excluded
-    # SET expressions read the row as it was before this statement.
-    is_latest = or_(UserRating.watched_date.is_(None),
-                    incoming.watched_date >= UserRating.watched_date)
+    is_latest = or_(UserRating.watched_date.is_(None), incoming.watched_date >= UserRating.watched_date)
     return insert(UserRating).values(
-        user_id=user_id,
-        movie_id=movie_id,
-        rating=item.get('rating'),
-        is_watched=True,  # Always True for RSS items
-        is_liked=item.get('is_liked', False),
-        watched_date=item.get('watched_date'),
-        review=item.get('review'),
-        watch_count=1,  # initial value for new rows
-        source="letterboxd",
+        user_id=user_id, movie_id=movie_id, rating=item.get('rating'),
+        is_watched=True, is_liked=item.get('is_liked', False),
+        watched_date=item.get('watched_date'), review=item.get('review'),
+        watch_count=1, source="letterboxd",
     ).on_conflict_do_update(
         index_elements=["user_id", "movie_id"],
         set_={
-            "rating": case((is_latest, func.coalesce(incoming.rating, UserRating.rating)),
-                           else_=UserRating.rating),
+            "rating": case((is_latest, func.coalesce(incoming.rating, UserRating.rating)), else_=UserRating.rating),
             "is_watched": True,
             "is_liked": case((is_latest, incoming.is_liked), else_=UserRating.is_liked),
-            # GREATEST skips NULLs in Postgres: no date keeps the stored one, and of
-            # two real dates the later viewing stays.
             "watched_date": func.greatest(incoming.watched_date, UserRating.watched_date),
-            "review": case((is_latest, func.coalesce(incoming.review, UserRating.review)),
-                           else_=UserRating.review),
-            "watch_count": (
-                func.coalesce(UserRating.watch_count, 1) + 1
-                if rewatch_flag
-                else func.coalesce(UserRating.watch_count, 1)
-            ),
+            "review": case((is_latest, func.coalesce(incoming.review, UserRating.review)), else_=UserRating.review),
+            "watch_count": func.coalesce(UserRating.watch_count, 1) + (1 if rewatch_flag else 0),
             "source": "letterboxd",
         },
     )
@@ -101,26 +65,49 @@ class RSSService:
         embedding_service: EmbeddingService = None,
         omdb: OMDbClient = None,
     ):
-        from services.upload_pipeline import create_async_llm_client
-
         self.db = db
         self.tmdb = tmdb
         self.omdb = omdb
         self.qdrant = qdrant
         self.embedding_service = embedding_service
-        self.groq_client = create_async_llm_client()
-        self.movie_service = MovieService(db, tmdb=self.tmdb, groq_client=self.groq_client)
+        self._groq_client = None
+        self._groq_client_init = False
+        self._movie_service = None
+
+    @property
+    def groq_client(self):
+        if not self._groq_client_init:
+            from services.upload_pipeline import create_async_llm_client
+
+            self._groq_client = create_async_llm_client()
+            self._groq_client_init = True
+        return self._groq_client
+
+    @groq_client.setter
+    def groq_client(self, value) -> None:
+        self._groq_client = value
+        self._groq_client_init = True
+
+    @property
+    def movie_service(self) -> MovieService:
+        if self._movie_service is None:
+            self._movie_service = MovieService(self.db, tmdb=self.tmdb, groq_client=self.groq_client)
+        return self._movie_service
+
+    @movie_service.setter
+    def movie_service(self, value) -> None:
+        self._movie_service = value
 
     async def aclose(self) -> None:
         """Close owned HTTP/LLM clients so request handlers never leak connections."""
-        if self.movie_service is not None:
+        if self._movie_service is not None:
             try:
-                await self.movie_service.close()
+                await self._movie_service.close()
             except Exception:
                 pass
-        if self.groq_client is not None:
+        if self._groq_client is not None:
             try:
-                await self.groq_client.close()
+                await self._groq_client.close()
             except Exception:
                 pass
 
@@ -132,11 +119,7 @@ class RSSService:
         url = f"https://letterboxd.com/{username}/rss/"
         logger.info(f"Fetching RSS feed for {username}: {url}")
 
-        # REL-1: fetch the feed via a timed httpx client instead of letting
-        # feedparser.parse(url) do its own *unbounded, blocking* urllib fetch
-        # (global socket timeout None → can hang the worker forever). Parse the
-        # downloaded bytes in an executor so the (CPU-ish) XML parse also stays
-        # off the event loop.
+        # Timed httpx fetch + executor parse (feedparser URL fetch blocks without timeout).
         try:
             async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
                 resp = await client.get(url, headers={"User-Agent": "VectorBox/1.0 (+rss-sync)"})
@@ -356,13 +339,6 @@ class RSSService:
                     )
                     existing_rating = existing_rating_result.scalar_one_or_none()
 
-                # watch_count bump rule (idempotent):
-                #   - Only when RSS flags this entry as a rewatch (<letterboxd:rewatch>Yes</...>).
-                #   - AND the incoming watched_date is strictly later than the existing one.
-                # Both conditions together prevent the historical bug where Wolf Beach,
-                # Eterna, etc. ended up with watch_count=3 simply because the RSS sync
-                # re-processed the same diary entry on every cron tick. ZIP uploads
-                # remain authoritative — they overwrite watch_count via excluded.
                 incoming_date = item.get('watched_date')
                 existing_date = existing_rating.watched_date if existing_rating else None
                 rewatch_flag = rss_watch_count_should_bump(
@@ -384,13 +360,6 @@ class RSSService:
                     await self.db.rollback()
                     logger.error(f"DB commit failed syncing rss item: {e}")
                     raise
-
-                try:
-                    await self.db.commit()
-                except Exception as e:
-                    await self.db.rollback()
-                    logger.error(f"DB commit failed syncing rss item: {e}")
-                    raise
             except Exception as e:
                 logger.error(f"Error processing item {item.get('title')}: {e}")
                 stats["errors"] += 1
@@ -406,7 +375,11 @@ class RSSService:
 
         user = db_user
         if user is None and (sources or {}).get(username) != "letterboxd":
-            user = (await self.db.execute(select(User).where(User.username == username))).scalar_one_or_none()
+            user = (
+                await self.db.execute(
+                    select(User).where(User.username == username, User.is_anonymous.is_(False))
+                )
+            ).scalar_one_or_none()
 
         if user:
             loved_ids = list((await self.db.execute(
@@ -496,7 +469,11 @@ class RSSService:
         db_lookup_names = [u for u in usernames if (sources or {}).get(u) != "letterboxd"]
         db_users: Dict[str, User] = {}
         if db_lookup_names:
-            rows = (await self.db.execute(select(User).where(User.username.in_(db_lookup_names)))).scalars().all()
+            rows = (
+                await self.db.execute(
+                    select(User).where(User.username.in_(db_lookup_names), User.is_anonymous.is_(False))
+                )
+            ).scalars().all()
             db_users = {u.username: u for u in rows}
 
         profiles: Dict[str, Optional[Dict]] = {}
@@ -524,7 +501,12 @@ class RSSService:
                 member_statuses[username] = status
             if profile["loved"] or profile["vector"] is not None:
                 valid_members += 1
-            member_seeds.append({"username": username, "loved": profile["loved"], "user_id": profile["user_id"]})
+            member_seeds.append({
+                "username": username,
+                "loved": profile["loved"],
+                "user_id": profile["user_id"],
+                "watchlist": profile["watchlist"],
+            })
             watchlist_candidates.update(profile["watchlist"])
             for wid in profile["watchlist"]:
                 watchlist_counts[wid] = watchlist_counts.get(wid, 0) + 1
@@ -602,9 +584,6 @@ class RSSService:
         scored_results.sort(key=lambda x: x["score"], reverse=True)
         return scored_results[:limit]
 
-    # How many directors/keywords per member reach the candidate query. See the
-    # comment at the capping site: uncapped it selects three quarters of the
-    # catalogue and costs 4x the time.
     ATTR_CAP = 30
 
     async def _fused_group_recommendations(
@@ -613,45 +592,27 @@ class RSSService:
         limit: int = 50, session_filters: Optional[Dict] = None,
         focus: Optional[str] = None,
     ) -> Optional[List[Dict]]:
-        """Rank by fusing one list per member. Returns None when the precomputed
-        neighbour table is absent, which hands the caller back to the centroid path.
-
-        Two Postgres queries regardless of group size, one MGET for every seed's
-        neighbours (1.5 ms for 350) and one small vector fetch for the display
-        score. Nothing here queries Qdrant per film — that is the whole point.
-        """
+        """Fuse per-member ranked lists via Redis neighbour table (returns None to fall back to centroid)."""
         import json as _json
         import os as _os
-
         from services.cache_service import get_shared_redis
         from services import group_fusion
 
-        NEIGHBOUR_KEY = "knn:v1:{}"      # written by scripts/build_neighbor_table.py
-        META_KEY = "knn:v1:meta"
-
+        NEIGHBOUR_KEY, META_KEY = "knn:v1:{}", "knn:v1:meta"
         seeds = [m for m in member_seeds if m.get("loved")]
         if len(seeds) < 2:
             return None
-
         redis = get_shared_redis(_os.getenv("REDIS_URL", "redis://redis:6379"))
         if not await redis.get(META_KEY):
-            logger.warning(
-                "[group-fusion] neighbour table missing — falling back to the centroid path. "
-                "Run scripts/build_neighbor_table.py"
-            )
+            logger.warning("[group-fusion] neighbour table missing — falling back to centroid")
             return None
         wanted = sorted({t for m in seeds for t in m["loved"]})
         raw = await redis.mget([NEIGHBOUR_KEY.format(t) for t in wanted])
         neighbours = {t: _json.loads(v) for t, v in zip(wanted, raw) if v}
         if not neighbours:
-            logger.warning("[group-fusion] no neighbours resolved for %d seeds — falling back", len(wanted))
             return None
 
-        # Structured lists: directors and keywords this member loves repeatedly.
-        # Two queries total: what their films are made of, then what else shares it.
-        rows = (await self.db.execute(
-            select(Movie.tmdb_id, Movie.directors, Movie.keywords).where(Movie.tmdb_id.in_(wanted))
-        )).all()
+        rows = (await self.db.execute(select(Movie.tmdb_id, Movie.directors, Movie.keywords).where(Movie.tmdb_id.in_(wanted)))).all()
         by_film = {r[0]: (r[1] or [], r[2] or []) for r in rows}
         per_member_attrs, all_dirs, all_keys = [], set(), set()
         for m in seeds:
@@ -660,14 +621,9 @@ class RSSService:
                 d, k = by_film.get(t, ([], []))
                 for x in d: dcount[x] = dcount.get(x, 0) + 1
                 for x in k: kcount[x] = kcount.get(x, 0) + 1
-            # Only the strongest attributes. Uncapped, a 300-film library yields
-            # 485 "recurring" keywords that between them touch 15.326 of the
-            # 20.418 films — that is not a structured signal, it is the catalogue.
-            # It also cost 407 ms in Postgres; the cap brings it to 111 ms.
-            dirs = dict(sorted(((x, c) for x, c in dcount.items() if c >= 2),
-                               key=lambda kv: -kv[1])[:self.ATTR_CAP])
-            keys = dict(sorted(((x, c) for x, c in kcount.items() if c >= 3),
-                               key=lambda kv: -kv[1])[:self.ATTR_CAP])
+            # Cap attributes per member so frequent keywords don't scan the full catalogue.
+            dirs = dict(sorted(((x, c) for x, c in dcount.items() if c >= 2), key=lambda kv: -kv[1])[:self.ATTR_CAP])
+            keys = dict(sorted(((x, c) for x, c in kcount.items() if c >= 3), key=lambda kv: -kv[1])[:self.ATTR_CAP])
             per_member_attrs.append((dirs, keys))
             all_dirs |= set(dirs); all_keys |= set(keys)
 
@@ -692,13 +648,15 @@ class RSSService:
                 strength = sum(keys.get(x, 0) for x in (k or []))
                 if strength:
                     key_hits[tid] = strength
-            watchlist = []
-            if m.get("user_id"):
-                watchlist = list((await self.db.execute(
-                    select(Movie.tmdb_id).join(UserRating, Movie.id == UserRating.movie_id).where(
-                        UserRating.user_id == m["user_id"], UserRating.is_watchlist.is_(True)
-                    )
-                )).scalars().all())
+            watchlist = m.get("watchlist")
+            if watchlist is None:
+                watchlist = []
+                if m.get("user_id"):
+                    watchlist = list((await self.db.execute(
+                        select(Movie.tmdb_id).join(UserRating, Movie.id == UserRating.movie_id).where(
+                            UserRating.user_id == m["user_id"], UserRating.is_watchlist.is_(True)
+                        )
+                    )).scalars().all())
             per_member_lists.append(group_fusion.member_lists(
                 neighbours=neighbours,
                 loved=m["loved"],

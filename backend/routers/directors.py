@@ -47,14 +47,7 @@ def is_director(needle: str):
 
 
 def director_shape(rows: list, name: str = "") -> dict:
-    """Reparto recurrente, géneros, periodo y Q media de una filmografía.
-
-    `rows` es [(cast, genres, year, vectorbox_score), ...] de TODAS sus películas,
-    no de la página: un reparto recurrente calculado sobre las 50 más populares
-    diría que Scorsese usa a DiCaprio más que a De Niro.
-
-    Puro, para poder comprobarlo sin base de datos.
-    """
+    """Recurring cast (>=2, excluding self), top genres, span, and avg Q across full filmography."""
     actors: dict = {}
     genres: dict = {}
     years: list = []
@@ -69,14 +62,7 @@ def director_shape(rows: list, name: str = "") -> dict:
         if score is not None:
             scores.append(score)
     return {
-        # Uno solo no es recurrencia: sale a partir de dos películas juntos. Y el
-        # propio director se cae — sale acreditado en sus documentales y "Scorsese
-        # colabora repetidamente con Scorsese" no le dice nada a nadie.
-        "recurring_cast": [
-            {"name": a, "films": n}
-            for a, n in sorted(actors.items(), key=lambda kv: -kv[1])
-            if n >= 2 and a != name
-        ][:8],
+        "recurring_cast": [{"name": a, "films": n} for a, n in sorted(actors.items(), key=lambda kv: -kv[1]) if n >= 2 and a != name][:8],
         "genres": [{"name": g, "films": n} for g, n in sorted(genres.items(), key=lambda kv: -kv[1])[:5]],
         "span": {"from": min(years), "to": max(years)} if years else None,
         "avg_score": round(sum(scores) / len(scores), 1) if scores else None,
@@ -97,13 +83,7 @@ def _is_truly_upcoming(row) -> bool:
 
 
 def library_shape(rows: list, global_avg: Optional[float]) -> dict:
-    """Tu relación con esta filmografía: vistas, cómo la puntúas y qué te falta.
-
-    `rows` es [(tmdb_id, title, year, poster_path, score, rating, is_watched,
-    is_watchlist, is_upcoming, ...optional release dates/votes/runtime/is_liked)].
-
-    Puro, para poder comprobarlo sin base de datos.
-    """
+    """Per-user stats (seen, rated, avg, best unseen, film_states) for a director's filmography."""
     seen = [r for r in rows if r[6]]
     ratings = [r[5] for r in seen if r[5] is not None]
     avg = round(sum(ratings) / len(ratings), 2) if ratings else None

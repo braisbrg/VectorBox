@@ -29,7 +29,6 @@ from services.provider_service import ProviderService, es_ruido
 from services.recommendation_engine import runtime_at_most
 from services.cache_service import get_shared_redis, scan_and_delete
 from services.user_library import get_excluded_movie_ids, get_movie_by_tmdb_or_404, hydrate_feed_items
-from routers.users import GEM_IMDB_VOTES, GEM_TMDB_VOTES
 from dependencies import get_tmdb_client, get_qdrant_service, get_current_user, get_current_or_anonymous_user, get_embedding_service, get_redis
 from limiter import limiter
 from models.schemas import TokenResponse
@@ -148,7 +147,6 @@ async def get_feed(
     country_code: str = Query("ES", pattern=r"^[A-Za-z]{2}$"),
     streaming_providers: str = "",
     force_refresh: bool = False,
-    db: AsyncSession = Depends(get_db),
     tmdb: TMDBClient = Depends(get_tmdb_client),
     qdrant: QdrantService = Depends(get_qdrant_service),
     embedding: EmbeddingService = Depends(get_embedding_service),
@@ -199,6 +197,13 @@ def _parse_provider_ids(raw: str | None) -> list[int]:
     return out
 
 
+def _watchlist_where(user_id: int, include_watched: bool = False) -> list:
+    clauses = [UserRating.user_id == user_id, UserRating.is_watchlist.is_(True)]
+    if not include_watched:
+        clauses.append(UserRating.is_watched.is_(False))
+    return clauses
+
+
 @router.get("/watchlist/random")
 @limiter.limit("30/minute")
 async def watchlist_roulette(
@@ -210,39 +215,14 @@ async def watchlist_roulette(
     qdrant: QdrantService = Depends(get_qdrant_service),
     embedding: EmbeddingService = Depends(get_embedding_service),
 ):
-    """Una película al azar de la watchlist. La respuesta a "tengo 200 pendientes".
-
-    Sin filtros a propósito: si hubiera que elegir género, década y plataforma antes
-    de pulsar, sería la pantalla que ya existe. Lo que resuelve esto es justamente no
-    tener que decidir, así que la única condición es la de la pantalla por defecto —
-    en la watchlist y sin ver.
-
-    `ORDER BY random()` sobre cientos de filas ya filtradas por el índice de
-    `(user_id, movie_id)`: no hay nada que optimizar aquí, y contar primero para
-    sortear un OFFSET son dos viajes en vez de uno.
-
-    Devuelve un FeedItem, la misma forma que sirve `/watchlist`, para que el
-    inspector lo abra sin un camino aparte — dos formas para lo mismo es como se
-    pierde un campo.
-    """
-    stmt = (
-        select(Movie)
-        .join(UserRating, Movie.id == UserRating.movie_id)
-        .where(
-            UserRating.user_id == current_user.user_id,
-            UserRating.is_watchlist.is_(True),
-            UserRating.is_watched.is_(False),
-        )
-        .order_by(func.random())
-        .limit(1)
-    )
-    movie = (await db.execute(stmt)).scalars().first()
+    """Pick one random unwatched film from the user's watchlist as a FeedItem."""
+    movie = (await db.execute(
+        select(Movie).join(UserRating, Movie.id == UserRating.movie_id)
+        .where(*_watchlist_where(current_user.user_id)).order_by(func.random()).limit(1)
+    )).scalars().first()
     if not movie:
         raise HTTPException(status_code=404, detail="Watchlist is empty")
-
-    feed_service = FeedService(qdrant=qdrant, embedding_service=embedding)
-    provider_service = ProviderService(db, tmdb)
-    items = await hydrate_feed_items(feed_service.engine, [movie], country_code, tmdb, provider_service=provider_service)
+    items = await hydrate_feed_items(FeedService(qdrant=qdrant, embedding_service=embedding).engine, [movie], country_code, tmdb, provider_service=ProviderService(db, tmdb))
     return items[0]
 
 
@@ -256,47 +236,22 @@ async def get_watchlist_index(
     db: AsyncSession = Depends(get_db),
 ):
     """Lightweight watchlist index from Postgres only (zero TMDB calls) for instant client search."""
-    cc = country_code.upper()
-    watch_filters = [
-        UserRating.user_id == current_user.user_id,
-        UserRating.is_watchlist.is_(True),
-    ]
-    if not include_watched:
-        watch_filters.append(UserRating.is_watched.is_(False))
-
-    stmt = (
+    rows = (await db.execute(
         select(Movie, UserRating.is_watched, MovieAvailability.providers)
         .join(UserRating, Movie.id == UserRating.movie_id)
-        .outerjoin(
-            MovieAvailability,
-            (MovieAvailability.movie_id == Movie.id) & (MovieAvailability.country_code == cc),
-        )
-        .where(*watch_filters)
-        .order_by(UserRating.watchlist_rank.asc().nulls_last(), Movie.id.desc())
-        .limit(2000)
-    )
-    rows = (await db.execute(stmt)).all()
+        .outerjoin(MovieAvailability, (MovieAvailability.movie_id == Movie.id) & (MovieAvailability.country_code == country_code.upper()))
+        .where(*_watchlist_where(current_user.user_id, include_watched))
+        .order_by(UserRating.watchlist_rank.asc().nulls_last(), Movie.id.desc()).limit(2000)
+    )).all()
     items = []
     for m, is_watched, provs in rows:
-        clean_provs = [
-            p for p in (provs or [])
-            if p.get("provider_name") and not es_ruido(p.get("provider_name"))
-        ]
+        clean_provs = [p for p in (provs or []) if p.get("provider_name") and not es_ruido(p.get("provider_name"))]
         items.append({
-            "id": m.tmdb_id,
-            "title": m.title,
-            "title_es": m.title_es,
-            "year": m.year,
-            "runtime": m.runtime,
-            "genres": m.genres or [],
-            "directors": m.directors or [],
-            "poster_url": m.poster_path,
-            "vectorbox_score": m.vectorbox_score,
-            "streaming_providers": [p["provider_name"] for p in clean_provs],
+            "id": m.tmdb_id, "title": m.title, "title_es": m.title_es, "year": m.year, "runtime": m.runtime,
+            "genres": m.genres or [], "directors": m.directors or [], "poster_url": m.poster_path,
+            "vectorbox_score": m.vectorbox_score, "streaming_providers": [p["provider_name"] for p in clean_provs],
             "streaming_provider_ids": [p["provider_id"] for p in clean_provs if p.get("provider_id") is not None],
-            "is_watched": bool(is_watched),
-            "overview": m.overview,
-            "overview_es": m.overview_es,
+            "is_watched": bool(is_watched), "overview": m.overview, "overview_es": m.overview_es,
         })
     return {"items": items}
 
@@ -317,48 +272,23 @@ async def get_watchlist(
     genres: Optional[str] = None,
     min_rating: Optional[float] = None,
     streaming_providers: Optional[str] = None,
-    # Ver ya vistas que siguen en la lista. Por defecto NO: la watchlist es "lo
-    # que quiero ver", y una película ya vista ahí necesita explicación.
-    #
-    # Pero el estado es legítimo —"ya la vi, quiero revisitarla"— y el modelo lo
-    # soporta: `mark_watched` hace `set_={"is_watched": True}` y NO limpia
-    # `is_watchlist`, así que la combinación se crea sola. Hoy hay 8 filas así de
-    # 1.114 en watchlists; estaban invisibles y no había forma de llegar a ellas.
     include_watched: bool = False,
     db: AsyncSession = Depends(get_db),
     tmdb: TMDBClient = Depends(get_tmdb_client),
     qdrant: QdrantService = Depends(get_qdrant_service),
     embedding: EmbeddingService = Depends(get_embedding_service)
 ):
-    """
-    Get filtered watchlist items for grid view.
-    """
-    user_id = current_user.user_id
-    
+    """Get filtered watchlist items for grid view."""
     feed_service = FeedService(qdrant=qdrant, embedding_service=embedding)
-
-    watch_filters = [
-        UserRating.user_id == user_id,
-        UserRating.is_watchlist.is_(True),
-    ]
-    if not include_watched:
-        watch_filters.append(UserRating.is_watched.is_(False))
-
+    watch_filters = _watchlist_where(current_user.user_id, include_watched)
     stmt = select(Movie).join(UserRating, Movie.id == UserRating.movie_id).where(*watch_filters)
-
-    # Push scalar filters to DB
     if runtime_min: stmt = stmt.where(Movie.runtime >= runtime_min)
     if runtime_max: stmt = stmt.where(runtime_at_most(runtime_max))
     if year_min: stmt = stmt.where(Movie.year >= year_min)
     if year_max: stmt = stmt.where(Movie.year <= year_max)
     if min_rating: stmt = stmt.where(Movie.vectorbox_score >= min_rating)
-
-    # Push genre filter to DB using PostgreSQL array overlap
     if genres:
-        genre_list = [g.strip() for g in genres.split(",")]
-        stmt = stmt.where(Movie.genres.overlap(genre_list))
-
-    # Push sort to DB (date_added uses Letterboxd watchlist_rank, nulls_last)
+        stmt = stmt.where(Movie.genres.overlap([g.strip() for g in genres.split(",")]))
     if sort_by == "date_added":
         stmt = stmt.order_by(UserRating.watchlist_rank.asc().nulls_last(), Movie.id.desc())
     elif sort_by == "title":
@@ -367,51 +297,20 @@ async def get_watchlist(
         stmt = stmt.order_by(Movie.vectorbox_score.desc().nulls_last())
 
     provider_service = ProviderService(db, tmdb)
-    provider_ids = _parse_provider_ids(streaming_providers)
+    if provider_ids := _parse_provider_ids(streaming_providers):
+        from services.recommendation_engine import available_on
+        stmt = stmt.where(available_on(provider_ids, (country_code or "ES").upper()))
 
-    if provider_ids:
-        candidates = (await db.execute(stmt)).scalars().all()
-        providers_map = await provider_service.get_providers_batch([m.id for m in candidates], country_code)
-        available = [
-            m for m in candidates
-            if any(p["provider_id"] in provider_ids for p in providers_map.get(m.id, []))
-        ]
-        total_items = len(available)
-        paginated_movies = available[(page - 1) * limit : page * limit]
-    else:
-        total_items = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
-        paginated_movies = (await db.execute(stmt.limit(limit).offset((page - 1) * limit))).scalars().all()
-        providers_map = await provider_service.get_providers_batch([m.id for m in paginated_movies], country_code)
-
-    final_items = await hydrate_feed_items(
-        feed_service.engine, paginated_movies, country_code, tmdb,
-        provider_service=provider_service, providers_map=providers_map,
-    )
-
-    # Whole-queue aggregates for the ACID hero strip (independent of filters).
-    stats_row = (
-        await db.execute(
-            select(
-                func.coalesce(func.sum(Movie.runtime), 0),
-                func.count(),
-                func.count().filter(Movie.is_upcoming.is_(True)),
-            )
-            .select_from(Movie)
-            .join(UserRating, Movie.id == UserRating.movie_id)
-            # Los MISMOS filtros que la consulta de arriba: duplicar la condición
-            # a mano es cómo las estadísticas acaban contando una lista distinta
-            # de la que se enseña.
-            .where(*watch_filters)
-        )
-    ).first()
-    stats = {
-        "total_runtime_min": int(stats_row[0] or 0),
-        "total_films": int(stats_row[1] or 0),
-        "upcoming": int(stats_row[2] or 0),
-    }
-
+    total_items = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
+    paginated_movies = (await db.execute(stmt.limit(limit).offset((page - 1) * limit))).scalars().all()
+    providers_map = await provider_service.get_providers_batch([m.id for m in paginated_movies], country_code)
+    final_items = await hydrate_feed_items(feed_service.engine, paginated_movies, country_code, tmdb, provider_service=provider_service, providers_map=providers_map)
+    stats_row = (await db.execute(
+        select(func.coalesce(func.sum(Movie.runtime), 0), func.count(), func.count().filter(Movie.is_upcoming.is_(True)))
+        .select_from(Movie).join(UserRating, Movie.id == UserRating.movie_id).where(*watch_filters)
+    )).first()
+    stats = {"total_runtime_min": int(stats_row[0] or 0), "total_films": int(stats_row[1] or 0), "upcoming": int(stats_row[2] or 0)}
     return {"items": final_items, "total": total_items, "page": page, "limit": limit, "stats": stats}
-
 
 
 @router.get("/random-row", response_model=FeedSection)
@@ -426,53 +325,28 @@ async def get_random_row(
     qdrant: QdrantService = Depends(get_qdrant_service),
     embedding: EmbeddingService = Depends(get_embedding_service)
 ):
-    """
-    Get a fresh set of random recommendations (Reroll functionality).
-    """
+    """Get a fresh set of random recommendations (Reroll functionality)."""
     user_id = current_user.user_id
-    
     feed_service = FeedService(qdrant=qdrant, embedding_service=embedding)
     try:
         if scope == "watchlist":
-            stmt = (
-                select(Movie)
-                .join(UserRating, Movie.id == UserRating.movie_id)
-                .where(
-                    UserRating.user_id == user_id,
-                    UserRating.is_watchlist.is_(True),
-                    UserRating.is_watched.is_(False)
-                )
-            )
-            result = await db.execute(stmt)
-            watchlist_movies = result.scalars().all()
-            
-            if not watchlist_movies:
+            wl_ids = (await db.execute(select(Movie.id).join(UserRating, Movie.id == UserRating.movie_id).where(*_watchlist_where(user_id)))).scalars().all()
+            if not wl_ids:
                 raise HTTPException(status_code=404, detail="Watchlist empty")
-                
-            random_movies = list(watchlist_movies)
-            random.shuffle(random_movies)
-            selected_movies = random_movies[:10]
-            provider_service = ProviderService(db, tmdb)
-            items = await hydrate_feed_items(
-                feed_service.engine, selected_movies, country_code, tmdb,
-                provider_service=provider_service,
-            )
-                 
-            return FeedSection(
-                id="random_watchlist",
-                title="Shuffle: From Your Watchlist",
-                type="watchlist_random",
-                items=items
-            )
-        else:
-            from services.feed_service import get_cached_feed_tmdb_ids
-            seen_ids = await get_cached_feed_tmdb_ids(user_id)
-            section = await feed_service.get_wildcard_section(user_id, db, tmdb, seen_ids, country_code)
-            if not section:
-                section = await feed_service.get_random_recommendations_section(user_id, db, tmdb, seen_ids, country_code)
-            if not section:
-                raise HTTPException(status_code=404, detail="Could not generate wildcard recommendations")
-            return section
+            picked_ids = random.sample(list(wl_ids), min(10, len(wl_ids)))
+            selected = (await db.execute(select(Movie).where(Movie.id.in_(picked_ids)))).scalars().all()
+            items = await hydrate_feed_items(feed_service.engine, selected, country_code, tmdb, provider_service=ProviderService(db, tmdb))
+            return FeedSection(id="random_watchlist", title="Shuffle: From Your Watchlist", type="watchlist_random", items=items)
+        from services.feed_service import get_cached_feed_tmdb_ids
+        seen_ids = await get_cached_feed_tmdb_ids(user_id)
+        prov_svc = ProviderService(db, tmdb)
+        section = (
+            await feed_service.get_wildcard_section(user_id, db, tmdb, seen_ids, country_code, provider_service=prov_svc)
+            or await feed_service.get_random_recommendations_section(user_id, db, tmdb, seen_ids, country_code, provider_service=prov_svc)
+        )
+        if not section:
+            raise HTTPException(status_code=404, detail="Could not generate wildcard recommendations")
+        return section
     except HTTPException:
         raise
     except Exception as e:
@@ -491,62 +365,29 @@ async def get_hidden_gems_row(
     qdrant: QdrantService = Depends(get_qdrant_service),
     embedding: EmbeddingService = Depends(get_embedding_service)
 ):
-    """
-    Get a fresh set of hidden gems (Reroll functionality).
-    """
+    """Get a fresh set of hidden gems (Reroll functionality)."""
     user_id = current_user.user_id
     feed_service = FeedService(qdrant=qdrant, embedding_service=embedding)
     try:
-        from sqlalchemy import or_
         from services.feed_service import get_cached_feed_tmdb_ids
         from services.recommendation_engine import SIGNAL_C_MAX_VOTES, movie_quality_gate, _get_signal_c_thresholds
-
-        # 1. Same dynamic quality bar as the feed's hidden_gems row (rich
-        #    profiles => VBS >= 70) — a reroll must never LOWER the bar.
-        user_movie_count = (
-            await db.execute(
-                select(func.count(UserRating.id))
-                .where(UserRating.user_id == user_id, UserRating.is_watched.is_(True))
-            )
-        ).scalar() or 0
+        user_movie_count = (await db.execute(select(func.count(UserRating.id)).where(UserRating.user_id == user_id, UserRating.is_watched.is_(True)))).scalar() or 0
         thresholds = _get_signal_c_thresholds(user_movie_count)
-
         excluded_internal_ids = await get_excluded_movie_ids(db, user_id)
-
-        # 2. A reroll must bring NEW films: exclude everything the user's
-        #    current (cached) feed is already showing, across ALL sections.
         feed_tmdb_ids = await get_cached_feed_tmdb_ids(user_id)
-
-        pool_stmt = (
-            select(Movie)
-            .where(*movie_quality_gate())
-            .where(Movie.has_enriched_embedding.is_(True))
-            .where(Movie.vectorbox_score >= thresholds["min_score"])
-            .where(Movie.imdb_vote_count <= SIGNAL_C_MAX_VOTES)
-            .where(Movie.vote_count >= thresholds["min_votes"])
-            .where(Movie.id.notin_(excluded_internal_ids) if excluded_internal_ids else True)
-            .where(Movie.tmdb_id.notin_(feed_tmdb_ids) if feed_tmdb_ids else True)
-            .order_by(desc(Movie.vectorbox_score))
-            .limit(200)
-        )
-        pool = (await db.execute(pool_stmt)).scalars().all()
+        pool = (await db.execute(
+            select(Movie).where(
+                *movie_quality_gate(), Movie.has_enriched_embedding.is_(True),
+                Movie.vectorbox_score >= thresholds["min_score"], Movie.imdb_vote_count <= SIGNAL_C_MAX_VOTES,
+                Movie.vote_count >= thresholds["min_votes"],
+                Movie.id.notin_(excluded_internal_ids) if excluded_internal_ids else True,
+                Movie.tmdb_id.notin_(feed_tmdb_ids) if feed_tmdb_ids else True,
+            ).order_by(desc(Movie.vectorbox_score)).limit(200)
+        )).scalars().all()
         if not pool:
             raise HTTPException(status_code=404, detail="No hidden gems found")
-
-        # 3. Random sample = variety on every reroll; the pool is already
-        #    quality-gated, so any sample is a valid gems row.
-        valid_movies = random.sample(pool, min(10, len(pool)))
-        provider_service = ProviderService(db, tmdb)
-        items = await hydrate_feed_items(
-            feed_service.engine, valid_movies, country_code, tmdb,
-            provider_service=provider_service,
-        )
-
-        return FeedSection(
-            id="hidden_gems",
-            title="Hidden Gems",
-            items=items
-        )
+        items = await hydrate_feed_items(feed_service.engine, random.sample(pool, min(10, len(pool))), country_code, tmdb, provider_service=ProviderService(db, tmdb))
+        return FeedSection(id="hidden_gems", title="Hidden Gems", items=items)
     except HTTPException:
         raise
     except Exception as e:
@@ -667,9 +508,7 @@ async def mark_watched(
 
 
 def _web_watches_query(user_id: int, *, ascending: bool):
-    """Films the user marked watched on VectorBox (sentinel: `is_watched=true
-    AND watch_count=0`) — set by `mark_watched` when the source is the web,
-    not a Letterboxd ZIP import."""
+    """Films marked watched on VectorBox (watch_count=0 or source='app')."""
     order = UserRating.created_at.asc() if ascending else UserRating.created_at.desc()
     return (
         select(
@@ -709,17 +548,9 @@ async def list_web_watches(
 
 
 def _csv_safe(value) -> str:
-    """Defuse CSV/spreadsheet formula injection.
-
-    Excel/Numbers/LibreOffice treat any cell starting with `=`, `+`, `-`,
-    `@`, `\t`, or `\r` as a formula. A movie title like
-    `=HYPERLINK("https://evil","ok")` would execute on open. Prefix the
-    cell with a single quote — Excel renders it as text, never as a formula.
-    """
+    """Prefix leading formula chars with `'` to block spreadsheet formula injection."""
     s = "" if value is None else str(value)
-    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
-        return "'" + s
-    return s
+    return ("'" + s) if (s and s[0] in ("=", "+", "-", "@", "\t", "\r")) else s
 
 
 @router.get("/movies/watched-on-web.csv")
@@ -727,18 +558,7 @@ async def export_web_watches_csv(
     current_user: TokenResponse = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """F-22: Letterboxd-import-compatible CSV of the user's web-marked
-    watches. Columns: Letterboxd URI (preferred), Title, Year.
-    See https://letterboxd.com/about/importing-data/. Title+Year is the
-    fallback match when URI is missing.
-
-    No WatchedDate, on purpose. The only date we hold is `created_at`, the day the
-    row was made here, not the day the film was seen, and Letterboxd logs every
-    dated row as a diary entry. Until 2026-11-21 it was written: one user had 47
-    web watches all made on 2026-08-10, so the export would have put 47 diary
-    entries on that day, and the next ZIP import would have read them back as real
-    `watched_date`s, feeding every recency signal. Without the column Letterboxd
-    marks them watched and leaves the diary alone."""
+    """Export web-marked watches as Letterboxd CSV (omits WatchedDate since created_at != watch date)."""
     import csv
     import io
     from fastapi.responses import StreamingResponse
@@ -785,7 +605,6 @@ async def reroll_cluster(
         await r.setex(rotation_key, 60 * 60 * 24 * 7, str(next_index))
 
         deleted += await scan_and_delete(r, f"section:{FEED_CACHE_VERSION}:{user_id}:niche_picks:*")
-        await scan_and_delete(r, f"feed:{FEED_CACHE_VERSION}:{user_id}:*")
         logger.info(
             f"Niche theme reroll user {user_id}: theme → {next_index} "
             f"({GLOBAL_THEMES[next_index]['title']}), deleted {deleted} niche_picks keys"

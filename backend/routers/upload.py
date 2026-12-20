@@ -18,7 +18,7 @@ from dependencies import (
 from limiter import limiter
 from models.database import User, UserRating, ZipUpload
 from models.schemas import CSVUploadResponse, TokenResponse
-from services.cache_service import get_shared_redis, invalidate_user_cache
+from services.cache_service import acquire_lock, get_shared_redis, invalidate_user_cache, release_lock
 from services.clustering_service import ClusteringService
 from services.data_processor import DataProcessor
 from services.import_reconcile import stale_movie_ids, untouched_rows
@@ -56,10 +56,7 @@ async def _enrich_user_movies_background(user_id: int) -> None:
     )
 
 
-_RELEASE_UPLOAD_LOCK_LUA = (
-    "if redis.call('get', KEYS[1]) == ARGV[1] "
-    "then return redis.call('del', KEYS[1]) else return 0 end"
-)
+_LOCAL_UPLOAD_LOCKS: set[int] = set()
 
 
 async def enrich_movies_background(
@@ -97,7 +94,13 @@ async def enrich_movies_background(
                             task_id, int((i / total_movies) * 80), f"Processing Batch {chunk_idx}/{total_chunks}"
                         )
 
-                    results = await asyncio.gather(*[process_single_movie(m, tmdb_client, groq_client=None) for m in chunk])
+                    sem = asyncio.Semaphore(6)
+
+                    async def _bounded_process(m):
+                        async with sem:
+                            return await process_single_movie(m, tmdb_client, groq_client=None)
+
+                    results = await asyncio.gather(*[_bounded_process(m) for m in chunk])
                     movies_to_vectorize_ids = []
                     for movie_data, (movie_id, needs_vector) in zip(chunk, results):
                         if not movie_id:
@@ -191,13 +194,9 @@ async def enrich_movies_background(
             except Exception as progress_err:
                 logger.warning(f"Failed to record upload error state for task {task_id}: {progress_err}")
     finally:
+        _LOCAL_UPLOAD_LOCKS.discard(user_id)
         if lock_token:
-            try:
-                await get_shared_redis().eval(
-                    _RELEASE_UPLOAD_LOCK_LUA, 1, f"upload:processing:{user_id}", lock_token
-                )
-            except Exception:
-                pass
+            await release_lock(get_shared_redis(), f"upload:processing:{user_id}", lock_token)
 
 
 @router.post("/export", response_model=CSVUploadResponse)
@@ -273,9 +272,9 @@ async def upload_export(
                 )
 
         lock_token = uuid.uuid4().hex
+        using_local_lock = False
         try:
-            r = get_shared_redis()
-            acquired = bool(await r.set(f"upload:processing:{user_id}", lock_token, nx=True, ex=1800))
+            acquired = await acquire_lock(get_shared_redis(), f"upload:processing:{user_id}", lock_token, ex=1800)
             if not acquired:
                 raise HTTPException(
                     status_code=409,
@@ -288,6 +287,16 @@ async def upload_export(
             raise
         except Exception:
             lock_token = None
+            if user_id in _LOCAL_UPLOAD_LOCKS:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "reason": "upload_in_progress",
+                        "message": "An export upload is already being processed.",
+                    },
+                )
+            _LOCAL_UPLOAD_LOCKS.add(user_id)
+            using_local_lock = True
 
         task_store = get_task_store()
         task_id = task_store.generate_task_id()
@@ -302,13 +311,10 @@ async def upload_export(
                 enrich_movies_background, movies_data, user_id, task_id, zip_meta, lock_token
             )
         except Exception:
+            if using_local_lock:
+                _LOCAL_UPLOAD_LOCKS.discard(user_id)
             if lock_token:
-                try:
-                    await get_shared_redis().eval(
-                        _RELEASE_UPLOAD_LOCK_LUA, 1, f"upload:processing:{user_id}", lock_token
-                    )
-                except Exception:
-                    pass
+                await release_lock(get_shared_redis(), f"upload:processing:{user_id}", lock_token)
             raise
         return {
             "status": "processing",

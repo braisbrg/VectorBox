@@ -90,6 +90,7 @@ services:
       - QDRANT_URL=http://qdrant:6333
       - TMDB_API_KEY=${TMDB_API_KEY}
       - TMDB_READ_TOKEN=${TMDB_READ_TOKEN}
+      - ENVIRONMENT=${ENVIRONMENT:-development}
       - DEFAULT_COUNTRY=ES
       - GROQ_API_KEY=${GROQ_API_KEY:-}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}

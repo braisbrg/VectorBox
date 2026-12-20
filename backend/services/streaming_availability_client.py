@@ -1,16 +1,4 @@
-"""Cliente de Streaming Availability (MovieOfTheNight) — vía DIRECTA.
-
-Base `https://api.movieofthenight.com/v4` y cabecera `X-Api-Key`. **No es la de RapidAPI**,
-que usa otra URL (`streaming-availability.p.rapidapi.com`, sin `/v4`) y otra cabecera
-(`X-RapidAPI-Key`). La clave del proyecto se sacó del panel de MovieOfTheNight, así que es
-la directa; por eso la variable se llama `MOVIEOFTHENIGHT_API_KEY` y no `RAPIDAPI_KEY`,
-que nombraría al mercado y no al proveedor.
-
-**La cuota es de 1000 peticiones al MES**, así que este cliente no se llama nunca desde el
-camino de un request de usuario: sólo desde la pasada diaria del orquestador. Cada respuesta
-trae `X-Quota-Granted/Used/Reset`, o sea que el consumo se MIDE y no se estima — se registra
-en cada llamada para que agotar la cuota sea visible antes de que pase, no después.
-"""
+"""MovieOfTheNight Streaming Availability direct API client (1000 req/mo, off-request only)."""
 from __future__ import annotations
 
 import logging
@@ -24,36 +12,14 @@ logger = logging.getLogger(__name__)
 
 BASE_URL = "https://api.movieofthenight.com/v4"
 
-# Servicios de la API ↔ IDs de proveedor de TMDB, que es lo que guarda `StreamingProvider`.
-# Mapa explícito y corto a propósito: la API devuelve sus propios ids (`netflix`, `prime`)
-# y nosotros guardamos números de TMDB, así que sin esto no se puede cruzar con lo que el
-# usuario ha elegido. Los 11 disponibles en ES, verificados contra /countries/es el
-# 2026-08-11. Si aparece uno nuevo, el que falte simplemente no se cruza — no rompe nada.
+# Direct MovieOfTheNight service IDs -> TMDB provider IDs (ES catalog).
 SERVICE_TO_TMDB_PROVIDER: Dict[str, int] = {
-    "netflix": 8,
-    "prime": 119,
-    "disney": 337,
-    "hbo": 1899,        # HBO Max
-    "apple": 350,       # Apple TV+
-    "mubi": 11,
-    "skyshowtime": 1773,
-    "crunchyroll": 283,
-    "plutotv": 300,
-    "curiosity": 190,
-    "zee5": 232,
+    "netflix": 8, "prime": 119, "disney": 337, "hbo": 1899, "apple": 350, "mubi": 11,
+    "skyshowtime": 1773, "crunchyroll": 283, "plutotv": 300, "curiosity": 190, "zee5": 232,
 }
-
-# Para pintar el nombre en la ficha. Sólo los que `.title()` escribe mal — los otros
-# cuatro (netflix, mubi, crunchyroll, curiosity) salen bien solos y no hace falta
-# repetirlos aquí para que luego se desincronicen.
 SERVICE_DISPLAY_NAME: Dict[str, str] = {
-    "prime": "Prime Video",
-    "disney": "Disney+",
-    "hbo": "HBO Max",
-    "apple": "Apple TV+",
-    "skyshowtime": "SkyShowtime",
-    "plutotv": "Pluto TV",
-    "zee5": "ZEE5",
+    "prime": "Prime Video", "disney": "Disney+", "hbo": "HBO Max", "apple": "Apple TV+",
+    "skyshowtime": "SkyShowtime", "plutotv": "Pluto TV", "zee5": "ZEE5",
 }
 
 
@@ -61,9 +27,6 @@ def nombre_servicio(service_id: Optional[str]) -> str:
     return SERVICE_DISPLAY_NAME.get(service_id or "", (service_id or "").title())
 
 
-# Sólo la suscripción cuenta como "está en tus servicios": que una película se pueda
-# ALQUILAR en Prime no es que la tengas incluida, y mezclarlo llenaría las filas de
-# títulos que en realidad hay que pagar aparte.
 SUBSCRIPTION_TYPES = {"subscription", "addon"}
 
 

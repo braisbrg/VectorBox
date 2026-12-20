@@ -9,6 +9,7 @@ blocking direct header spoofing from untrusted callers.
 import ipaddress
 import logging
 import os
+import sys
 from typing import Optional
 
 from slowapi import Limiter
@@ -19,8 +20,8 @@ logger = logging.getLogger(__name__)
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379")
 
-_ENVIRONMENT = os.getenv("ENVIRONMENT", "development")
-_IS_PRODUCTION = _ENVIRONMENT == "production"
+_ENVIRONMENT = os.getenv("ENVIRONMENT", "development" if "pytest" in sys.modules else "production").strip().lower()
+_IS_PRODUCTION = _ENVIRONMENT not in ("development", "test")
 _IS_TESTING = os.getenv("TESTING_MODE", "False").lower() in ("true", "1", "yes")
 
 # Only allow the limiter to be disabled in development. config.py raises a

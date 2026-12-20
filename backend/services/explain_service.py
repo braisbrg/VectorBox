@@ -6,6 +6,7 @@ from fastapi import HTTPException
 import numpy as np
 from sqlalchemy import desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from models.database import Movie, User, UserCluster, UserRating
 from services.cache_service import get_shared_redis
@@ -20,18 +21,9 @@ ANTI_VECTOR_WARNING_THRESHOLD = 0.72
 def why_library_query(user_id: int, tmdb_id: int):
     """Rated and liked films used to explain why a film was recommended, capped at 400."""
     return (
-        select(UserRating, Movie)
-        .join(Movie, Movie.id == UserRating.movie_id)
-        .where(
-            UserRating.user_id == user_id,
-            or_(UserRating.rating.isnot(None), UserRating.is_liked.is_(True)),
-            Movie.tmdb_id != tmdb_id,
-        )
-        .order_by(
-            desc(func.coalesce(UserRating.rating, 4.5)),
-            desc(UserRating.watched_date).nullslast(),
-            UserRating.id,
-        )
+        select(UserRating, Movie).join(Movie, Movie.id == UserRating.movie_id)
+        .where(UserRating.user_id == user_id, or_(UserRating.rating.isnot(None), UserRating.is_liked.is_(True)), Movie.tmdb_id != tmdb_id)
+        .order_by(desc(func.coalesce(UserRating.rating, 4.5)), desc(UserRating.watched_date).nullslast(), UserRating.id)
         .limit(400)
     )
 
@@ -39,30 +31,14 @@ def why_library_query(user_id: int, tmdb_id: int):
 def space_queries(user_id: int):
     """Capped queries for the taste map: rated/liked library (450) and watchlist (150)."""
     rated_q = (
-        select(UserRating, Movie)
-        .join(Movie, Movie.id == UserRating.movie_id)
-        .where(
-            UserRating.user_id == user_id,
-            or_(UserRating.rating.isnot(None), UserRating.is_liked.is_(True)),
-            UserRating.is_rejected.is_(False),
-        )
-        .order_by(
-            desc(UserRating.watched_date).nullslast(),
-            desc(func.coalesce(UserRating.rating, 4.5)),
-            UserRating.id,
-        )
+        select(UserRating, Movie).join(Movie, Movie.id == UserRating.movie_id)
+        .where(UserRating.user_id == user_id, or_(UserRating.rating.isnot(None), UserRating.is_liked.is_(True)), UserRating.is_rejected.is_(False))
+        .order_by(desc(UserRating.watched_date).nullslast(), desc(func.coalesce(UserRating.rating, 4.5)), UserRating.id)
         .limit(450)
     )
     watch_q = (
-        select(UserRating, Movie)
-        .join(Movie, Movie.id == UserRating.movie_id)
-        .where(
-            UserRating.user_id == user_id,
-            UserRating.rating.is_(None),
-            UserRating.is_liked.is_(False),
-            UserRating.is_watchlist.is_(True),
-            UserRating.is_rejected.is_(False),
-        )
+        select(UserRating, Movie).join(Movie, Movie.id == UserRating.movie_id)
+        .where(UserRating.user_id == user_id, UserRating.rating.is_(None), UserRating.is_liked.is_(False), UserRating.is_watchlist.is_(True), UserRating.is_rejected.is_(False))
         .order_by(UserRating.watchlist_rank.asc().nulls_last(), UserRating.id)
         .limit(150)
     )
@@ -87,8 +63,11 @@ async def _read_cached_trident_signals(user_id: int, movie_id: int) -> dict[str,
         target_key = str(movie_id)
         for signal_name in ("vibe", "auteur", "crowd"):
             pattern = f"signal_cache:{user_id}:{signal_name}:*"
-            async for key in r.scan_iter(match=pattern, count=20):
-                raw = await r.get(key)
+            keys = [k async for k in r.scan_iter(match=pattern, count=20)]
+            if not keys:
+                continue
+            values = await r.mget(keys) if hasattr(r, "mget") else [await r.get(k) for k in keys]
+            for raw in values:
                 if not raw:
                     continue
                 try:
@@ -240,7 +219,7 @@ async def build_why_explanation(
     if target_vec is not None and clusters:
         medoid_ids = [c.medoid_movie_id for c in clusters if c.medoid_movie_id]
         if medoid_ids:
-            medoid_movies = (await db.execute(select(Movie).where(Movie.id.in_(medoid_ids)))).scalars().all()
+            medoid_movies = (await db.execute(select(Movie).options(load_only(Movie.id, Movie.tmdb_id)).where(Movie.id.in_(medoid_ids)))).scalars().all()
             medoid_tmdb = {m.id: m.tmdb_id for m in medoid_movies}
             medoid_vecs = await qdrant.get_vectors_batch(list(medoid_tmdb.values()))
             t = np.asarray(target_vec, dtype=np.float32)
@@ -325,52 +304,23 @@ async def build_why_explanation(
     quality_breakdown = {
         "vbs": movie.vectorbox_score,
         "min_vbs": effective_min_vbs,
-        "passes_min_vbs": (
-            (movie.vectorbox_score >= effective_min_vbs) if movie.vectorbox_score is not None else False
-        ),
+        "passes_min_vbs": (movie.vectorbox_score >= effective_min_vbs) if movie.vectorbox_score is not None else False,
         "sources": {
-            "letterboxd": {
-                "rating": movie.letterboxd_rating,
-                "votes": movie.letterboxd_vote_count,
-                "weight": 0.40,
-            },
-            "imdb": {
-                "rating": movie.imdb_rating,
-                "votes": movie.imdb_vote_count,
-                "weight": 0.25,
-            },
-            "metacritic": {
-                "rating": movie.metacritic_rating,
-                "weight": 0.20,
-            },
-            "tmdb": {
-                "rating": movie.vote_average,
-                "votes": movie.vote_count,
-                "weight": 0.15,
-            },
+            "letterboxd": {"rating": movie.letterboxd_rating, "votes": movie.letterboxd_vote_count, "weight": 0.40},
+            "imdb": {"rating": movie.imdb_rating, "votes": movie.imdb_vote_count, "weight": 0.25},
+            "metacritic": {"rating": movie.metacritic_rating, "weight": 0.20},
+            "tmdb": {"rating": movie.vote_average, "votes": movie.vote_count, "weight": 0.15},
         },
     }
 
     rank_info = await get_cached_rank(user_id, tmdb_id)
     return {
-        "tmdb_id": movie.tmdb_id,
-        "title": movie.title,
-        "year": movie.year,
-        "runtime": movie.runtime,
-        "director": director,
-        "q": movie.vectorbox_score,
-        "poster_url": movie.poster_path,
-        "trident": trident,
-        "signals_present": signals_present,
-        "quality_breakdown": quality_breakdown,
-        "anti_vector_warning": anti_vector_warning,
-        "anchors": anchors,
-        "neighbors": neighbors,
-        "cluster": cluster_out,
-        "auteur": auteur_out,
-        "gem": gem_out,
-        "rank": rank_info[0] if rank_info else None,
-        "rank_pool": rank_info[1] if rank_info else None,
+        "tmdb_id": movie.tmdb_id, "title": movie.title, "year": movie.year, "runtime": movie.runtime,
+        "director": director, "q": movie.vectorbox_score, "poster_url": movie.poster_path,
+        "trident": trident, "signals_present": signals_present, "quality_breakdown": quality_breakdown,
+        "anti_vector_warning": anti_vector_warning, "anchors": anchors, "neighbors": neighbors,
+        "cluster": cluster_out, "auteur": auteur_out, "gem": gem_out,
+        "rank": rank_info[0] if rank_info else None, "rank_pool": rank_info[1] if rank_info else None,
     }
 
 
@@ -404,7 +354,7 @@ async def build_vector_space(user_id: int, db: AsyncSession, qdrant: QdrantServi
     medoid_ids = [c.medoid_movie_id for c in clusters if c.medoid_movie_id]
     medoid_tmdb: Dict[int, int] = {}
     if medoid_ids:
-        medoid_movies = (await db.execute(select(Movie).where(Movie.id.in_(medoid_ids)))).scalars().all()
+        medoid_movies = (await db.execute(select(Movie).options(load_only(Movie.id, Movie.tmdb_id)).where(Movie.id.in_(medoid_ids)))).scalars().all()
         medoid_tmdb = {m.id: m.tmdb_id for m in medoid_movies}
     medoid_vecs = await qdrant.get_vectors_batch(list(medoid_tmdb.values())) if medoid_tmdb else {}
 

@@ -1,17 +1,4 @@
-"""What a finished import may remove from a user's library.
-
-A ZIP import prunes the rows the export no longer has, and a full watchlist scrape takes
-off the list what Letterboxd no longer lists. Both did it with one rule, "everything this
-pass did not touch", which also removed:
-
-  - films the source still names but that found no match THIS time (a blocked Letterboxd
-    page, a TMDB tie): one bad lookup deleted a rating the user never touched;
-  - in the scrape, films the user added to the watchlist from the app, which Letterboxd
-    never had.
-
-Rows written from the app carry watch_count 0 (the web-origin mark) and are never
-candidates. Found 2026-11-10.
-"""
+"""Import prune rules: preserves app rows (watch_count=0) and unresolved source entries."""
 from sqlalchemy import func, select
 
 from models.database import Movie, UserRating

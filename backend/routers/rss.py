@@ -34,9 +34,7 @@ _FUZZY_YEAR_TOLERANCE = int(os.getenv("WATCHLIST_FUZZY_YEAR_TOLERANCE", "1"))
 
 
 def _normalise_for_title_match(text: str) -> str:
-    """Lowercase, strip non-alphanumerics. Used for fuzzy title comparison
-    so 'It's a Wonderful Life' matches 'Its a Wonderful Life' and en/em
-    dashes don't sabotage the ratio."""
+    """Lowercase and strip non-alphanumerics for fuzzy title matching."""
     return "".join(ch.lower() for ch in (text or "") if ch.isalnum() or ch.isspace()).strip()
 
 
@@ -115,33 +113,15 @@ class SyncResponse(BaseModel):
     stats: Dict[str, int]
     message: str
 
-# These are VectorBox usernames OR Letterboxd handles, so this is deliberately
-# looser than LETTERBOXD_USERNAME_RE in users.py — VB usernames are seeded from
-# an email prefix and legitimately contain '.', '+', '-'. What it DOES block is
-# every URL-structural character ('/', '?', '#', '%', ':', '\', whitespace,
-# control chars), because each value is interpolated into
-# f"https://letterboxd.com/{username}/rss/" in rss_service.fetch_user_rss.
-# The host is fixed before the injection point so this was never SSRF, but
-# an unconstrained field aimed at a URL builder is a loaded gun.
 _GROUP_HANDLE = constr(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9._+\-]+$")
 
 
 class GroupVibeRequest(BaseModel):
     usernames: conlist(_GROUP_HANDLE, min_length=2, max_length=8)
-    # B-34: per-profile source override — {"username": "letterboxd"} forces the
-    # RSS path even when a VectorBox account with that name exists. Anything
-    # else (or absent) keeps the auto-detection (DB user preferred).
     sources: Optional[Dict[str, str]] = None
-    # "tonight favours X": base scoring on this member's similarity instead of
-    # the group max (None = balanced).
     focus: Optional[_GROUP_HANDLE] = None
-    # Session filters ("we only have 90 min and filmin+hbo"): runtime cap in
-    # minutes and/or provider names (case-insensitive match on TMDB names).
     max_runtime: Optional[int] = None
     providers: Optional[List[str]] = None
-    # Los mismos dos controles que ya existen en el feed y en la watchlist: rango de
-    # años y suelo de VBS. Acotados como allí — un año fuera de rango o un Q>100 no
-    # es una petición, es un error, y vale más un 422 que una lista vacía sin motivo.
     year_min: Optional[int] = Field(None, ge=1800, le=2100)
     year_max: Optional[int] = Field(None, ge=1800, le=2100)
     country_code: constr(min_length=2, max_length=2, pattern=r"^[A-Za-z]{2}$") = "ES"
@@ -169,47 +149,14 @@ async def _invalidate_feed_cache(user_id: int) -> None:
     await invalidate_user_cache(user_id)
 
 def _watchlist_settled(last_lb_count: "int | None", lb_total: "int | None") -> bool:
-    """May the scrape early-exit at the already-synced boundary, or must it run
-    the full list for the removal reconcile?
-
-    Letterboxd's own watchlist total (`data-num-entries`, free on page 1) vs the
-    same number stored from the previous sync. Only ever LB-total vs LB-total, so
-    our resolvable/irresolvable offset (series etc. we can't map to a TMDB movie)
-    never enters the maths. Below the baseline → something left → full scrape.
-
-    Decidable after page 1, which is the point: the answer cannot change later in
-    the loop, so there is no mid-scrape flag to carry.
-
-    ponytail: a removal MASKED by an equal addition keeps the total flat and reads
-    as settled. That is the weekly `force_reconcile`'s job — it always was, for the
-    irresolvable-masked case. Counting additions here to catch the resolvable half
-    a few days earlier is what forced this gate to live at the boundary instead of
-    at page 1; if same-sync masked-removal detection ever matters, the exit is to
-    add `+ additions` back and re-introduce the flag.
-
-    Degradation: no total (page-1 parse failed) → allow the stop (plain incremental,
-    weekly net covers removals). No baseline (first sync / Redis-evicted) → full
-    scrape, which reconciles and re-establishes the baseline.
-    """
+    """Allow early-exit on page 1 when Letterboxd's total did not drop below the baseline."""
     if lb_total is None:
         return True
     return last_lb_count is not None and lb_total >= last_lb_count
 
 
 def _scrape_was_complete(films_seen: int, lb_total: "int | None") -> bool:
-    """Did the scrape actually reach the end of the list?
-
-    `_scrape_listing_page` returns an empty page both at the real end of the list and
-    on a 429/403/timeout the retries never cleared, and the loop breaks on either. So
-    without this check a mid-list block looks like a finished full scrape, and the
-    reconcile below demotes every row past the failure point. `films_seen` counts
-    every film Letterboxd showed us, resolvable or not, so it is comparable to
-    lb_total (measured live 2026-08-11: 603 == 603 over braisbg's 22 pages).
-
-    `>=` not `==`: a film removed mid-scrape leaves us one short, and skipping a
-    reconcile is free (the next sync runs it) while a wrong one loses data. No total
-    → nothing to check against, allow it.
-    """
+    """Guard removal reconcile against mid-scrape blocks (empty page vs full traversal)."""
     return lb_total is None or films_seen >= lb_total
 
 
@@ -289,10 +236,9 @@ async def _resolve_watchlist_tmdb_id(item: dict, scraper: ScraperService, tmdb: 
     return tmdb_id
 
 
-_RELEASE_LOCK_LUA = (
-    "if redis.call('get', KEYS[1]) == ARGV[1] "
-    "then return redis.call('del', KEYS[1]) else return 0 end"
-)
+from services.cache_service import acquire_lock, release_lock
+
+_LOCAL_SYNC_LOCKS: set[int] = set()
 
 
 async def _run_sync_background(
@@ -411,13 +357,11 @@ async def _run_sync_background(
             if rss_service is not None:
                 await rss_service.aclose()
             try:
-                r = get_shared_redis()
                 if lock_token:
-                    await r.eval(_RELEASE_LOCK_LUA, 1, f"rss:syncing:{user_id}", lock_token)
-                else:
-                    await r.delete(f"rss:syncing:{user_id}")
+                    await release_lock(get_shared_redis(), f"rss:syncing:{user_id}", lock_token)
             except Exception:
                 pass
+            _LOCAL_SYNC_LOCKS.discard(user_id)
 
 
 @router.get("/sync-status")
@@ -460,26 +404,32 @@ async def sync_user_data(
         raise HTTPException(status_code=403, detail="Cannot sync another user's Letterboxd account")
     letterboxd_profile = user.letterboxd_username
 
-    # Weekly SAFETY NET for removals: claim a once-per-week slot with an atomic
-    # SET NX EX. Normally a removal is caught on the very next sync (see
-    # _watchlist_settled: lb_total short of baseline+additions) even when an equal
-    # addition keeps the raw total flat — this weekly forced full scrape is only
-    # the backstop for the rare irresolvable-masked case.
+    # Weekly safety-net full scrape catches removals masked by equal additions.
     from services.cache_service import get_shared_redis
+    if user.id in _LOCAL_SYNC_LOCKS:
+        return {
+            "status": "already_running",
+            "stats": {},
+            "message": f"Sync already in progress for {letterboxd_profile}",
+        }
     force_reconcile = False
-    lock_token = uuid.uuid4().hex
+    lock_token: str | None = uuid.uuid4().hex
     try:
         r = get_shared_redis()
-        if not await r.set(f"rss:syncing:{user.id}", lock_token, nx=True, ex=600):
+        if not await acquire_lock(r, f"rss:syncing:{user.id}", lock_token, ex=600):
             return {
                 "status": "already_running",
                 "stats": {},
                 "message": f"Sync already in progress for {letterboxd_profile}",
             }
-        force_reconcile = bool(await r.set(f"rss:reconcile:{user.id}", "1", nx=True, ex=604800))
+        try:
+            force_reconcile = bool(await r.set(f"rss:reconcile:{user.id}", "1", nx=True, ex=604800))
+        except Exception:
+            force_reconcile = False
     except Exception:
         lock_token = None
 
+    _LOCAL_SYNC_LOCKS.add(user.id)
     background_tasks.add_task(
         _run_sync_background, user.id, letterboxd_profile, tmdb, force_reconcile, lock_token
     )
@@ -493,9 +443,6 @@ async def sync_user_data(
 @router.post("/group/vibe")
 @limiter.limit("10/minute")
 async def get_group_recommendations(
-    # slowapi requires the starlette Request to be the param NAMED `request` —
-    # naming the pydantic body `request` made the limiter wrapper 500 on every
-    # call ("parameter `request` must be an instance of starlette.requests.Request").
     request: Request,
     payload: GroupVibeRequest,
     db: AsyncSession = Depends(get_db),
@@ -503,14 +450,7 @@ async def get_group_recommendations(
     qdrant: QdrantService = Depends(get_qdrant_service),
     current_user: TokenResponse = Depends(get_current_user)
 ):
-    """
-    Get recommendations based on the 'Group Vibe' (centroid of multiple users).
-
-    H-2 RELAXED (user decision 2026-07-04): any signed-in user can run a group —
-    Letterboxd profiles/watchlists are public anyway, and the old
-    requester-must-be-a-member check just 403'd anyone typing a Letterboxd
-    handle. Auth (Depends) + the 10/min rate limit stay.
-    """
+    """Group Vibe recommendations for any signed-in user (auth + 10/min rate limit)."""
     rss_service = RSSService(db, tmdb=tmdb, qdrant=qdrant)
     try:
         # Get Hybrid Recommendations
@@ -537,30 +477,38 @@ async def get_group_recommendations(
     finally:
         await rss_service.aclose()
 
-    # Member summaries (DB members get real counts; the rest are RSS guests).
+    # Member summaries (batch lookup; registered accounts only, guests via RSS).
+    db_lookup_names = [u for u in payload.usernames if (payload.sources or {}).get(u) != "letterboxd"]
+    db_users_by_name: Dict[str, User] = {}
+    rating_counts_by_uid: Dict[int, int] = {}
+    if db_lookup_names:
+        user_rows = (
+            await db.execute(
+                select(User).where(User.username.in_(db_lookup_names), User.is_anonymous.is_(False))
+            )
+        ).scalars().all()
+        db_users_by_name = {u.username: u for u in user_rows}
+        if user_rows:
+            count_rows = (
+                await db.execute(
+                    select(UserRating.user_id, func.count())
+                    .where(UserRating.user_id.in_([u.id for u in user_rows]), UserRating.rating.isnot(None))
+                    .group_by(UserRating.user_id)
+                )
+            ).all()
+            rating_counts_by_uid = {uid: int(cnt) for uid, cnt in count_rows}
+
     members = []
     db_member_ids: Dict[str, int] = {}
     for username in payload.usernames:
-        member = None
-        if (payload.sources or {}).get(username) != "letterboxd":
-            member = (
-                await db.execute(select(User).where(User.username == username))
-            ).scalar_one_or_none()
+        member = db_users_by_name.get(username)
         m_status = member_statuses.get(username, "unavailable")
         if member:
             db_member_ids[username] = member.id
-            films = (
-                await db.execute(
-                    select(func.count()).select_from(UserRating).where(
-                        UserRating.user_id == member.id,
-                        UserRating.rating.isnot(None),
-                    )
-                )
-            ).scalar_one()
             members.append({
                 "username": username,
                 "source": "vectorbox",
-                "films": int(films),
+                "films": rating_counts_by_uid.get(member.id, 0),
                 "status": m_status,
             })
         else:
@@ -586,6 +534,10 @@ async def get_group_recommendations(
 
     # Inline ingest only for the small set of misses (cap to 5 to bound latency)
     missing = [res['tmdb_id'] for res in scored_results[:20] if res['tmdb_id'] not in movie_map][:5]
+    if missing:
+        from services.cache_service import consume_ingest_budget
+        if not await consume_ingest_budget(current_user.user_id, count=len(missing)):
+            missing = []
     if missing:
         from services.movie_service import MovieService
         movie_svc = MovieService(db, tmdb=tmdb)

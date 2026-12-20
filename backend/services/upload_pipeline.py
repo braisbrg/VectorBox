@@ -112,7 +112,8 @@ async def _letterboxd_tmdb_id(uri: str):
     async with _LETTERBOXD_LOCK:
         if _letterboxd is None:
             _letterboxd = ScraperService()
-        return await _letterboxd.resolve_film_url(uri)
+        scraper = _letterboxd
+    return await scraper.resolve_film_url(uri)
 
 
 async def resolve_tmdb_id(title, year, letterboxd_uri, tmdb_client, letterboxd_lookup=_letterboxd_tmdb_id):
@@ -226,6 +227,7 @@ async def enrich_user_movies_background(
                     .where(Movie.has_enriched_embedding.is_(False))
                     .where(Movie.vectorbox_score.isnot(None))
                     .distinct()
+                    .limit(50)
                 )
             ).scalars().all()
 

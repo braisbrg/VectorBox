@@ -1,16 +1,4 @@
-"""
-Onboarding Router — Guest carousel flow + tag preferences.
-
-Public endpoints:
-    GET  /movies       — 15 diverse films for the onboarding carousel (optional auth)
-    POST /init-session — Create/resume anonymous user with httponly cookie
-
-Auth-required endpoints (Clerk JWT OR vb_anon_session cookie):
-    POST /rate          — Save a single carousel rating to DB
-    DELETE /rate/{id}   — Undo a carousel rating
-    POST /tags          — Save tag preferences (Settings UI)
-    GET  /status        — Onboarding completion status
-"""
+"""Onboarding router — guest carousel flow and tag preferences."""
 import logging
 import random
 import uuid
@@ -49,43 +37,14 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-# ---------------------------------------------------------------------------
-# Constants
-# ---------------------------------------------------------------------------
-
-# 5 genre poles — one movie per pole guarantees visual + genre diversity
-# in the first 5 slots of the carousel. Each pole carries optional
-# `genres` (ARRAY-overlap filter) and `filters` (column-level constraints).
 GENRE_POLES = {
-    "arthouse": {
-        "filters": {"max_popularity": 15, "min_vote_count": 5000},
-        "description": "Art house / slow cinema",
-    },
-    "blockbuster": {
-        "genres": ["Action", "Adventure"],
-        "filters": {"min_popularity": 50, "min_vote_count": 10000},
-        "description": "Mainstream blockbusters",
-    },
-    "horror": {
-        "genres": ["Horror"],
-        "filters": {"min_vote_count": 5000},
-        "description": "Horror films",
-    },
-    "sci_fi": {
-        "genres": ["Science Fiction"],
-        "filters": {"min_vote_count": 5000},
-        "description": "Science fiction",
-    },
-    "intl": {
-        "filters": {"original_language_not_en": True, "min_vote_count": 8000},
-        "description": "International / non-English cinema",
-    },
+    "arthouse": {"filters": {"max_popularity": 15, "min_vote_count": 5000}},
+    "blockbuster": {"genres": ["Action", "Adventure"], "filters": {"min_popularity": 50, "min_vote_count": 10000}},
+    "horror": {"genres": ["Horror"], "filters": {"min_vote_count": 5000}},
+    "sci_fi": {"genres": ["Science Fiction"], "filters": {"min_vote_count": 5000}},
+    "intl": {"filters": {"original_language_not_en": True, "min_vote_count": 8000}},
 }
 
-# Tag → SQL filter mapping. Aligned with product spec.
-# When a tag is AVOIDED, `exclude_genres` (or `include_genres` as fallback) drives
-# the WHERE-NOT clause. Tags with empty configs are stored in prefs but produce
-# no SQL constraint (kept for future expansion / non-genre signal).
 TAG_FILTERS = {
     "Jumpscares": {"include_genres": ["Horror"]},
     "Gore": {"include_genres": ["Horror"]},
@@ -99,7 +58,6 @@ TAG_FILTERS = {
     "Contenido familiar": {"include_genres": ["Family"]},
     "Cine de superhéroes": {"exclude_keywords": ["superhero", "marvel", "dc comics"]},
 }
-
 TAG_WHITELIST = set(TAG_FILTERS.keys())
 
 # ---------------------------------------------------------------------------
@@ -129,12 +87,7 @@ class OnboardingMovie(BaseModel):
 
 
 def _apply_diversity_filters(candidates: List[Movie], limit: int) -> List[Movie]:
-    """
-    Apply diversity caps:
-    - Max 2 per genre per window of 5
-    - Max 2 per decade per window of 5
-    Returns up to `limit` diverse movies.
-    """
+    """Apply diversity caps: max 2 per genre and max 2 per decade across candidates."""
     selected = []
     genre_counts: Dict[str, int] = {}
     decade_counts: Dict[int, int] = {}
@@ -164,10 +117,7 @@ def _apply_diversity_filters(candidates: List[Movie], limit: int) -> List[Movie]
 # ---------------------------------------------------------------------------
 
 SIGNAL_TO_RATING = {
-    # 4-signal cold-start scale. "positive" (liked) → 4.0: strong-but-sub-maximal
-    # (a quick tap shouldn't hit the _director_weight ≥4.5 ceiling of 2.0).
-    # "favorite" → 5.0 + is_liked: the max weight is EARNED only by an explicit
-    # favorite (deliberate 5★), not a generic positive. Forward-only.
+    # 4-signal cold-start scale: "positive" -> 4.0; only explicit "favorite" hits 5.0 + is_liked.
     "favorite": 5.0,
     "positive": 4.0,
     "neutral": 3.0,
@@ -192,12 +142,7 @@ def _movie_to_dict(movie: Movie) -> dict:
 
 
 def _apply_tag_exclude_filters(query, avoided_tags: List[str]):
-    """Translate avoided tag keys into WHERE-NOT clauses.
-
-    For each avoided tag, prefer `exclude_genres`; fall back to `include_genres`
-    (semantically: "the genre this tag *labels* — exclude it"). Also respects
-    column-level filters such as `max_runtime`, `min_popularity`, and `exclude_keywords`.
-    """
+    """Translate avoided tags into WHERE-NOT SQL clauses."""
     from services.recommendation_engine import runtime_at_most
 
     logger.info(f"[Onboarding] Applying tag filters. Avoided: {avoided_tags}")
@@ -314,7 +259,7 @@ async def get_onboarding_movies(
                 raise HTTPException(status_code=400, detail="Invalid exclude_ids parameter")
 
         candidates = await _query_onboarding_pool(
-            db, set(shown_ids) | rated_movie_ids, avoided_tags_list, 100, desc(Movie.popularity)
+            db, set(shown_ids) | rated_movie_ids, avoided_tags_list, 100, desc(Movie.popularity).nullslast()
         )
         return [_movie_to_dict(m) for m in _apply_diversity_filters(candidates, limit=15)]
 
@@ -340,17 +285,10 @@ async def get_onboarding_movies(
 @limiter.limit("30/minute")
 async def search_onboarding_movies(
     request: Request,
-    q: str,
+    q: str = Query(..., min_length=1, max_length=140),
     db: AsyncSession = Depends(get_db),
 ):
-    """
-    Public DB-only title search backing the onboarding search modal.
-    Returns up to 8 quality-gated films matching the query.
-
-    Folded like the autocomplete (no accents, no punctuation) and over the three
-    titles: a plain ILIKE on `title` answered "amelie" with nothing (the film is
-    "Amélie") and never knew a film by its Spanish name (2026-11-22).
-    """
+    """Public DB-only accent/punctuation-folded title search for the onboarding modal."""
     needle = _normalize_needle(q)
     if len(needle) < 2:
         return []
@@ -383,66 +321,33 @@ async def init_session(
     current_user: Optional[TokenResponse] = Depends(get_optional_current_user),
     redis=Depends(get_redis),
 ):
-    """
-    Idempotent session initializer for guest users.
-    If a valid vb_anon_session cookie is present, return the existing user.
-    Otherwise, create a new anonymous user and set the cookie.
-    """
-    # If the request is ALREADY authenticated (Clerk), never create an anon
-    # user. Both /explore and /onboarding ("Rate more films") call this on
-    # mount, so without this guard every page-open by a signed-in user minted a
-    # junk `guest_…` row + anon cookie. Return their real identity instead; the
-    # caller re-queries /status for the authoritative rating count.
+    """Idempotent guest session initializer (no-op for Clerk-authenticated users)."""
     if current_user is not None:
         return {"user_id": current_user.user_id, "is_anonymous": False, "ratings_count": 0}
 
     if anon_user is not None:
-        # Existing anonymous session — refresh last_active_at, and re-sign the
-        # cookie: its 30 days ran from the FIRST visit, so a guest still rating
-        # on day 31 silently became a new, empty guest (and a claim then found
-        # nothing to move). Now they run from the last visit (2026-11-22).
+        # Re-sign cookie on each active visit so the 30-day window slides forward.
         anon_user.last_active_at = datetime.now(timezone.utc)
         await db.commit()
         _set_anon_cookie(response, anon_user.id)
         return {"user_id": anon_user.id, "is_anonymous": True, "ratings_count": anon_user.onboarding_ratings_count}
 
-    # Create new anonymous user
-    guest_suffix = uuid.uuid4().hex[:8]
-    user = User(
-        username=f"guest_{guest_suffix}",
-        is_anonymous=True,
-        last_active_at=datetime.now(timezone.utc),
-    )
+    user = User(username=f"guest_{uuid.uuid4().hex[:8]}", is_anonymous=True, last_active_at=datetime.now(timezone.utc))
     db.add(user)
     await db.commit()
     await db.refresh(user)
-
-    # `landing.cta.profile` del embudo, y AQUÍ y no al entrar en la función: este
-    # endpoint lo llaman `/explore` y `/onboarding` al montar, y también quien ya
-    # tiene sesión (hay guarda arriba para eso). Contar cada llamada sería contar
-    # montajes de página. Un invitado NUEVO sí es la conversión.
+    # Count only newly minted guest sessions (not page mounts or authed users).
     await metrics.bump(redis, "landing.cta.profile")
-
     _set_anon_cookie(response, user.id)
-
     logger.info(f"[init-session] Created anonymous user id={user.id} username={user.username}")
     return {"user_id": user.id, "is_anonymous": True, "ratings_count": 0}
 
 
 def _set_anon_cookie(response: Response, user_id: int) -> None:
-    """Sign and set the guest cookie. SameSite=Strict — this cookie is only ever
-    read by same-site XHRs from the onboarding flow; there's no legitimate
-    cross-site navigation that needs to attach it, so Strict eliminates the
-    cross-origin POST CSRF surface that Lax leaves open on top-level navigation.
-    `auth._clear_anon_cookie` must keep the same attributes to overwrite it."""
+    """Sign and set SameSite=Strict guest cookie (must match auth._clear_anon_cookie)."""
     response.set_cookie(
-        key=ANON_COOKIE_NAME,
-        value=sign_anon_session(user_id),
-        httponly=True,
-        samesite="strict",
-        secure=IS_PRODUCTION,
-        max_age=ANON_SESSION_MAX_AGE,
-        path="/",
+        key=ANON_COOKIE_NAME, value=sign_anon_session(user_id), httponly=True,
+        samesite="strict", secure=IS_PRODUCTION, max_age=ANON_SESSION_MAX_AGE, path="/",
     )
 
 
@@ -475,60 +380,30 @@ async def rate_movie(
     rating_value = SIGNAL_TO_RATING[body.signal]
     movie = await get_movie_by_tmdb_or_404(db, body.tmdb_id, detail=f"Movie tmdb_id={body.tmdb_id} not found in DB")
 
-    # Upsert rating (idempotent — re-rating the same movie updates it).
-    # CONC-1: atomic INSERT ... ON CONFLICT so two concurrent rates of the same
-    # film can't both pass a "not exists" check and then collide on the
-    # uq idx_user_movie unique index (which previously surfaced as a 500).
-    # "favorite" → explicit like (Letterboxd's like ≡ 5★ favorite).
+    # watch_count=0 marks web-origin rows; atomic upsert avoids races; xmax=0 detects fresh inserts.
     is_favorite = body.signal == "favorite"
-    # watch_count=0 marks these as WEB-WATCHES (seen via our carousel, not yet on
-    # Letterboxd) so they flow into the watched-on-web list + CSV export (which
-    # exports watched-only, no rating — our SIGNAL_TO_RATING is an inference, not
-    # the user's real star). Self-cleans: a later ZIP import bumps watch_count≥1.
     upsert = (
         pg_insert(UserRating)
         .values(
-            user_id=user_id,
-            movie_id=movie.id,
-            rating=rating_value,
-            is_watched=True,
-            is_liked=is_favorite,
-            watch_count=0,
-            source="app",
+            user_id=user_id, movie_id=movie.id, rating=rating_value,
+            is_watched=True, is_liked=is_favorite, watch_count=0, source="app",
         )
         .on_conflict_do_update(
             index_elements=[UserRating.user_id, UserRating.movie_id],
-            # OR-preserve is_liked so re-rating a Letterboxd-liked film as merely
-            # "liked" (not favorite) doesn't strip its existing like. Don't touch
-            # watch_count on conflict (keep an imported film's real count).
             set_={"rating": rating_value, "is_watched": True, "is_liked": or_(UserRating.is_liked, is_favorite)},
         )
-        # `xmax = 0` is true for a freshly INSERTed row, false for an UPDATEd
-        # one — lets us tell a new rating from a re-rate atomically (used below
-        # to gate the clustering trigger) without a separate existence SELECT.
         .returning(literal_column("(xmax = 0)"))
     )
     was_new_rating = (await db.execute(upsert)).scalar_one()
     await db.flush()
 
-    # Update denormalized counter. CONC-2: derive the count from the DB *after*
-    # the upsert is flushed (the COUNT already reflects this rating), instead of
-    # the old stale "(pre-insert count) + 1", which lost increments under
-    # concurrent rates.
-    user_result = await db.execute(select(User).where(User.id == user_id))
-    user = user_result.scalar_one_or_none()
+    user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
     if user:
         new_count = await count_real_onboarding_ratings(db, user_id)
         user.onboarding_ratings_count = new_count
         if new_count >= ONBOARDING_THRESHOLD:
             user.onboarding_completed = True
-
     await db.commit()
-
-    # Invalidate the user's feed cache so the next /feed render reflects this
-    # rating. mark_watched and reject_movie already do this; rate was the only
-    # mutation path missing it — which is why guests who rated films via the
-    # carousel and returned to /explore kept seeing the pre-rating sections.
     background_tasks.add_task(_invalidate_after_rate, user_id)
 
     # Trigger clustering when enough ratings accumulate
@@ -563,14 +438,8 @@ async def _invalidate_after_rate(uid: int) -> None:
 
 
 async def remove_carousel_rating(db: AsyncSession, user_id: int, tmdb_id: int) -> int:
-    """Undo one carousel rating. Returns the user's row count afterwards.
-
-    Only a row the carousel wrote goes (`watch_count = 0`): an undo never removes a
-    film that came from Letterboxd. The counter follows the rows, but a finished
-    onboarding is never reopened. Until 2026-11-21 undo only moved the card back on
-    screen: the server kept the row, so a guest who tapped "loved it" by mistake,
-    undid and then chose "haven't seen" kept a watched 5★ like on a film never seen.
-    """
+    """Undo one carousel rating (only deletes watch_count=0 app rows)."""
+    # Only remove carousel-written rows (watch_count=0); never delete Letterboxd imports.
     movie_id = select(Movie.id).where(Movie.tmdb_id == tmdb_id).scalar_subquery()
     await db.execute(
         delete(UserRating).where(
@@ -614,11 +483,7 @@ async def save_tags(
     db: AsyncSession = Depends(get_db),
     current_user: TokenResponse = Depends(get_current_or_anonymous_user),
 ):
-    """Save content tag preferences. Used by Settings UI (authed) and the
-    guest /onboarding/tags page (anon cookie). Storing server-side for guests
-    is what makes the tag_preferences copy in claim-anonymous reliable —
-    previously guests-only-in-localStorage created an AuthBridge-timing race
-    after Clerk signup."""
+    """Save content tag preferences (used by Settings UI and guest /onboarding/tags)."""
     # Validate against whitelist
     unknown_avoided = set(body.avoided) - TAG_WHITELIST
     if unknown_avoided:

@@ -18,32 +18,17 @@ from models.schemas import UserResponse, TokenResponse, LinkLetterboxdRequest, U
 from services.mood_axes import HI as MOOD_HI, LO as MOOD_LO
 from services.onboarding_service import real_onboarding_rating_clause
 from services.user_library import get_movie_by_tmdb_or_404, get_user_or_404
+from utils.countries import normalize_country_code
 from utils.scoring import GEM_IMDB_VOTES, GEM_TMDB_VOTES
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-# Letterboxd usernames are 2–15 chars, lowercase letters/numbers/underscore.
-# Source: signup form rejects anything else. Validate strictly so we don't
-# end up making requests for `..`, `foo/bar`, `?q=`, or other path-injection
-# shapes — bounded to letterboxd.com so not SSRF, but still wrong-looking.
 LETTERBOXD_USERNAME_RE = re.compile(r"^[a-z0-9_]{2,15}$")
 
 
 def trident_legs(loved: list, loved_director_counts: dict) -> dict:
-    """{vibe, auteur, gems} — a PARTITION of the films you loved, so the three
-    legs sum to 1 and every film lands in exactly one bucket, cheapest signal
-    first: a director you love repeatedly, else an obscure find, else theme.
-    (Note: /why shows live Trident v4 recommendation signals: vibe/auteur/crowd.)
-
-    `loved` is [(directors, imdb_votes, tmdb_votes), ...].
-
-    The old version scaled the auteur share by 3 and clamped it at 1, which
-    saturated at a third of the library — braisbg (34% repeat-director films)
-    and a guest with 35 onboarding ratings both read auteur ≥ 0.5, and gems
-    never left 0.1 for anyone. Re-measured across 9 libraries 2026-07-31:
-    auteur now spans 0.09–0.59, vibe 0.31–0.87, gems 0.00–0.18.
-    """
+    """Partition loved films into {vibe, auteur, gems} (cheapest signal first, sums to 1)."""
     repeat_directors = {d for d, c in loved_director_counts.items() if c >= 2}
     legs = {"vibe": 0, "auteur": 0, "gems": 0}
     for directors, imdb_votes, tmdb_votes in loved:
@@ -64,17 +49,7 @@ async def get_my_profile(
     current_user: TokenResponse = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Aggregates for the ACID /you profile hub (H2 split dossier).
-
-    All values derive from persisted data — no LLM calls on this path:
-      - stats: rated count, cluster count, avg ★, day streak, this-month count
-      - signature: the Redis-cached LLM profile summary (null if not generated)
-      - tier: presentation heuristic over library size
-      - trident: {vibe, auteur, gems} — auteur = share of 4★+ films whose
-        director repeats, gems = share of low-vote-count films, vibe = rest
-      - activity: films per month, last 12 months (sparkline)
-      - top_clusters + recently_rated strips
-    """
+    """Aggregates for the /you profile hub (persisted data only, zero LLM calls)."""
     from datetime import datetime, timedelta, timezone
 
     user_id = current_user.user_id
@@ -176,12 +151,7 @@ async def get_my_profile(
             for d in directors or []:
                 loved_director_counts[d] = loved_director_counts.get(d, 0) + 1
 
-    # Badge sources: the name whose films you rate highest, with Bayesian shrinkage
-    # toward your global mean (same idea as VBS) so a 2-film co-star can't outrank a
-    # genuine favourite. Without it, Anne Hathaway (Interstellar 5★ + Alice 4.5★, 2
-    # films) beat Nolan (7 films @ 4.5) for braisbg — she's incidental to why those
-    # films are loved. Actors need a higher floor (≥3) than directors (≥2): an actor
-    # is far more incidental to a film's appeal than its director. Genres by frequency.
+    # Bayesian shrinkage toward global mean prevents 2-film co-stars from beating true favourites.
     _gmean = avg_rating if avg_rating is not None else 3.5
     def _top_shrunk(m: dict, min_films: int, prior: float = 4.0):
         best, best_score = None, -1.0
@@ -204,11 +174,7 @@ async def get_my_profile(
     tier_n = 1 + (films >= 100) + (films >= 500) + (films >= 1000)
     tier = f"CINEPHILE · TIER {'I' * tier_n if tier_n <= 3 else 'IV'}"
 
-    # "Recently rated" means recently WATCHED, not recently inserted. created_at
-    # never moves on update, so an RSS re-sync that rates a film already in the
-    # library (ZIP import, watchlist row) left it buried under the import batch:
-    # The 47, watched 2026-07-29, sat behind rows created the same May minute.
-    # watched_date first, created_at only for rows that have none (old ZIPs).
+    # Sort by watched_date first (created_at never updates on RSS re-sync).
     recent = (
         await db.execute(
             select(UserRating, Movie)
@@ -286,20 +252,7 @@ RUNTIME_BANDS = ((90, "<90"), (120, "90–120"), (150, "120–150"), (10_000, "1
 
 
 def stats_buckets(rows: list) -> dict:
-    """The /stats payload, bucketed from raw rows.
-
-    `rows` is [(rating, watched_date, watch_count, year, runtime, genres,
-    original_language, directors, title, tmdb_id, imdb_rating, imdb_votes,
-    countries, cast, mood_gravedad, mood_humanidad), ...] — one per watched film.
-
-    Every facet is gated on the field it needs and reports its own denominator,
-    because coverage is NOT uniform (measured over the real catalogue 2026-08-04:
-    imdb_rating 98%, countries 99%, runtime 99% — but watched_date is 100% for
-    Letterboxd imports and 0% for onboarding-only users). A facet that silently
-    averages over whatever happens to be non-null reports a confident wrong number.
-
-    Pure so it can be tested without a database, same as trident_legs above.
-    """
+    """Bucket raw watched-film rows for /me/stats (pure; each facet tracks its own denominator)."""
     # 0.5★ buckets, always all 10 keys so the chart keeps a stable x-axis.
     histogram = {round(0.5 * i, 1): 0 for i in range(1, 11)}
     decades: dict = {}
@@ -403,59 +356,28 @@ def stats_buckets(rows: list) -> dict:
         return [{"name": k, "films": v} for k, v in sorted(m.items(), key=lambda kv: -kv[1])[:n]]
 
     return {
-        "films": len(rows),
-        "rated_films": rated,
-        "liked_films": liked_count,
-        # The diary is partial: ratings.csv rows carry no date, so the per-year
-        # chart covers `dated_films` of `films`. The UI must say so rather than
-        # let a short bar read as a quiet year.
-        "dated_films": dated,
-        # ...and of those, the ones on a plausible viewing day. This — never
-        # dated_films — is what the per-year and weekday charts actually plot.
-        "diary_films": diary_dated,
-        "runtime": {
-            "total_hours": round(total_minutes / 60),
-            "avg_minutes": round(runtime_sum / runtime_films) if runtime_films else 0,
-        },
+        "films": len(rows), "rated_films": rated, "liked_films": liked_count,
+        "dated_films": dated, "diary_films": diary_dated,
+        "runtime": {"total_hours": round(total_minutes / 60), "avg_minutes": round(runtime_sum / runtime_films) if runtime_films else 0},
         "rating_histogram": [{"stars": s, "films": histogram[s]} for s in sorted(histogram)],
         "decades": [{"decade": d, "films": decades[d]} for d in sorted(decades)],
         "per_year": [{"year": y, "films": per_year[y]} for y in sorted(per_year)],
-        "genres": _top(genres, 10),
-        "languages": _top(languages, 8),
-        "countries": _top(countries, 8),
-        "directors": _top(directors, 10),
-        # Movie.cast holds the top-billed 3, so this is "leads you keep seeing",
-        # not full filmographies.
-        "actors": _top(actors, 10),
+        "genres": _top(genres, 10), "languages": _top(languages, 8), "countries": _top(countries, 8),
+        "directors": _top(directors, 10), "actors": _top(actors, 10),
         "runtime_bands": [{"name": label, "films": bands[label]} for _, label in RUNTIME_BANDS],
-        # Only weekdays if there is a diary to read them from — 0 for onboarding users.
         "weekday": [{"day": i, "films": n} for i, n in enumerate(weekday)] if diary_dated else [],
-        # An era you watch a lot is not an era you like — this is the second one.
-        # 3-film floor: a single 5★ would otherwise crown the 1920s.
-        "decade_ratings": [
-            {"decade": d, "avg": round(sum(rs) / len(rs), 2), "films": len(rs)}
-            for d, rs in sorted(decade_ratings.items()) if len(rs) >= 3
-        ],
+        "decade_ratings": [{"decade": d, "avg": round(sum(rs) / len(rs), 2), "films": len(rs)} for d, rs in sorted(decade_ratings.items()) if len(rs) >= 3],
         "obscurity": {
             "median_votes": int(median(votes)) if votes else None,
             "obscure_share": round(sum(1 for v in votes if v < GEM_IMDB_VOTES) / len(votes), 2) if votes else None,
             "films": len(votes),
         },
-        # Where you and the crowd disagree. `films` is the denominator: films
-        # carrying BOTH your rating and an IMDb one, never the whole library.
         "vs_crowd": {
-            "delta": round(sum(d for d, _ in deltas) / len(deltas), 2) if deltas else None,
-            "films": len(deltas),
+            "delta": round(sum(d for d, _ in deltas) / len(deltas), 2) if deltas else None, "films": len(deltas),
             "above": [{**f, "delta": d} for d, f in sorted(deltas, key=lambda x: -x[0])[:5]],
             "below": [{**f, "delta": d} for d, f in sorted(deltas, key=lambda x: x[0])[:5]],
         },
-        "vs_crowd_letterboxd": {
-            "delta": round(sum(d for d, _ in lb_deltas) / len(lb_deltas), 2) if lb_deltas else None,
-            "films": len(lb_deltas),
-        },
-        # Dónde cae tu gusto en los dos ejes. `films` es su propio denominador:
-        # las películas sin mood calculado no cuentan, y los cuatro cuadrantes
-        # dejan fuera la banda muerta del centro.
+        "vs_crowd_letterboxd": {"delta": round(sum(d for d, _ in lb_deltas) / len(lb_deltas), 2) if lb_deltas else None, "films": len(lb_deltas)},
         "mood": {
             "films": len(mood_grav),
             "gravedad": round(sum(mood_grav) / len(mood_grav), 1) if mood_grav else None,
@@ -463,8 +385,7 @@ def stats_buckets(rows: list) -> dict:
             "quadrants": [{"name": k, "films": v} for k, v in mood_cells.items()],
         },
         "rewatches": {
-            "films": len(rewatched),
-            "extra_plays": sum(p - 1 for p, _ in rewatched),
+            "films": len(rewatched), "extra_plays": sum(p - 1 for p, _ in rewatched),
             "top": [{**f, "plays": p} for p, f in sorted(rewatched, key=lambda x: -x[0])[:5]],
         },
     }
@@ -475,17 +396,7 @@ async def get_my_stats(
     current_user: TokenResponse = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Distributions for /stats — what /me/profile does NOT already cover.
-
-    /me/profile owns the headline numbers (count, avg ★, streak, 12-month
-    sparkline, clusters, top director/actor). This owns the shapes: star
-    histogram, release decades, genres, languages, runtime hours, films per
-    calendar year watched.
-
-    Scope is `is_watched` — watchlist-only rows are not films you saw.
-    ponytail: one select + Python bucketing, same pattern as /me/profile above.
-    A library is a few thousand rows; a GROUP BY per facet would be 6 round trips.
-    """
+    """Distributions for /stats (watched rows only, single SELECT + Python bucketing)."""
     rows = (
         await db.execute(
             select(
@@ -624,7 +535,12 @@ async def delete_my_account(
         r = get_shared_redis()
         keys = [f"profile_dirty:{uid}", f"profile_summary_timestamp:{uid}"]
         if lb_handle:
-            keys.extend([f"groupsync:likes_vector:{lb_handle}", f"groupsync:likes_scraped:{lb_handle}"])
+            other_count = await db.scalar(
+                select(func.count(User.id)).where(User.letterboxd_username == lb_handle)
+            )
+            if not other_count:
+                lb_key = lb_handle.lower()
+                keys.extend([f"groupsync:likes_vector:{lb_key}", f"groupsync:likes_scraped:{lb_key}"])
         await r.delete(*keys)
     except Exception as e:
         logger.warning("Failed to clear profile Redis keys for user_id=%s: %s", uid, e)
@@ -659,9 +575,10 @@ async def update_preferences(
         user.min_vbs = body.min_vbs
         changed = True
     if body.country_code is not None:
-        cc = body.country_code.strip().upper()
-        if not cc.isascii() or not cc.isalpha() or len(cc) != 2:
-            raise HTTPException(status_code=400, detail="country_code must be a 2-letter ISO code")
+        try:
+            cc = normalize_country_code(body.country_code, strict=True)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Unsupported country_code")
         if cc != (user.country_code or "ES"):
             user.country_code = cc
             changed = True
@@ -720,7 +637,10 @@ async def link_letterboxd(
             detail="Invalid Letterboxd username — must be 2–15 lowercase letters, digits, or underscores.",
         )
 
-    user = await get_user_or_404(db, user_id)
+    await get_user_or_404(db, user_id)
+    in_tx = getattr(db, "in_transaction", None)
+    if callable(in_tx) and in_tx() is True:
+        await db.rollback()
 
     # Check profile liveness via curl_cffi (Cloudflare returns 403 to plain httpx for all profiles).
     scraper = None
@@ -745,6 +665,7 @@ async def link_letterboxd(
         if scraper is not None:
             await scraper.close()
 
+    user = await get_user_or_404(db, user_id)
     previous_handle = user.letterboxd_username
     user.letterboxd_username = letterboxd_username
     if previous_handle and previous_handle != letterboxd_username:

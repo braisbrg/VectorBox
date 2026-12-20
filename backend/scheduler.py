@@ -36,26 +36,7 @@ def _showcase_host_header() -> dict[str, str]:
     return {"Host": concrete[0]} if concrete else {}
 
 async def warm_showcase_if_cold():
-    """Rellena las filas del showcase que estén FRÍAS. Nada más.
-
-    `GET /search/showcase` devuelve 503 si la fila no está en Redis, y eso es
-    deliberado: el momento en que ese endpoint puede disparar una búsqueda, deja de
-    tener la entrada cerrada que justifica que sea público. Así que la fila tiene que
-    estar caliente ANTES, y hasta ahora eso dependía de que un humano se acordara de
-    tirar `scripts/warm_showcase.py` después de cada deploy. El 2026-08-10 no se
-    acordó nadie: `grief` y `loneliness` servían 503 en producción.
-
-    Sólo lo que falta, y por dos razones. Una, coste: cada fila es un parse más una
-    búsqueda vectorial, y en régimen normal esto son 6 GET a Redis y ni una llamada.
-    Dos, el límite: `/api/search/try` va a 5/minuto por IP y este bucle es el único
-    llamador que se lo trip a sí mismo, de ahí los 13 s entre calentamientos reales
-    (el mismo pacing que el script).
-
-    Una fila degradada no se cachea — `warm_one` rechaza las respuestas con modelos
-    caídos y las de confianza baja — así que si Groq está mal, la fila sigue fría y
-    la próxima pasada lo reintenta. Es lo correcto: mejor 503 que una estantería con
-    respuestas que el catálogo no sabe dar.
-    """
+    """Warm only cold showcase rows in Redis (pacing 13s matches /try 5/min limit)."""
     import httpx
 
     from scripts.warm_showcase import BASE_URL, warm_one
@@ -160,11 +141,7 @@ def start_scheduler():
         id="rss_auto_sync",
         replace_existing=True,
     )
-    # A los 3 minutos del arranque y luego cada 6 h. Los 3 minutos son para que
-    # uvicorn ya escuche y el modelo de embeddings esté caliente: este job se llama
-    # a sí mismo por HTTP. Y el intervalo corto no cuesta nada cuando todo está
-    # caliente, que es el caso el 99% del tiempo — el TTL del showcase es de 7 días,
-    # así que lo que esto cubre de verdad es el deploy con Redis nuevo.
+    # Run 3m after boot (once uvicorn and embeddings are warm), then every 6h.
     scheduler.add_job(
         warm_showcase_if_cold,
         IntervalTrigger(hours=6),

@@ -70,3 +70,60 @@ async def invalidate_user_cache(user_id: int) -> None:
             logger.info(f"Invalidated {deleted_count} feed/signal cache keys for user_id={user_id}")
     except Exception as e:
         logger.error(f"Failed to invalidate cache for user {user_id}: {e}")
+
+
+_RELEASE_LOCK_LUA = (
+    "if redis.call('get', KEYS[1]) == ARGV[1] then "
+    "return redis.call('del', KEYS[1]) else return 0 end"
+)
+
+
+async def acquire_lock(r, key: str, token: str, ex: int) -> bool:
+    """Acquire a Redis lock key with NX+EX semantics."""
+    return bool(await r.set(key, token, nx=True, ex=ex))
+
+
+async def release_lock(r, key: str, token: str) -> bool:
+    """Release a Redis lock only if held by `token`."""
+    try:
+        return bool(await r.eval(_RELEASE_LOCK_LUA, 1, key, token))
+    except Exception as e:
+        logger.debug(f"Releasing lock {key} failed: {e}")
+        return False
+
+
+_INCR_EXPIRE_LUA = (
+    "local cur = tonumber(redis.call('GET', KEYS[1]) or '0') "
+    "local amt = tonumber(ARGV[1]) "
+    "if cur + amt > tonumber(ARGV[3]) then return 0 end "
+    "local v = redis.call('INCRBY', KEYS[1], amt) "
+    "if v == amt or redis.call('TTL', KEYS[1]) == -1 then "
+    "redis.call('EXPIRE', KEYS[1], ARGV[2]) end "
+    "return 1"
+)
+
+
+async def consume_ingest_budget(
+    user_id: int,
+    count: int = 1,
+    *,
+    limit: int = 40,
+    ttl: int = 3600,
+) -> bool:
+    """Enforce a per-user hourly cap on user-triggered catalogue ingestions."""
+    if count <= 0:
+        return True
+    try:
+        r = get_shared_redis()
+        key = f"ingest_budget:{user_id}"
+        if hasattr(r, "eval"):
+            return bool(await r.eval(_INCR_EXPIRE_LUA, 1, key, count, ttl, limit))
+        cur = int(await r.get(key) or 0) if hasattr(r, "get") else 0
+        if cur + count > limit:
+            return False
+        new_val = await r.incrby(key, count)
+        if new_val == count:
+            await r.expire(key, ttl)
+        return int(new_val) <= limit
+    except Exception:
+        return True

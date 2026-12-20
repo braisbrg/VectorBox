@@ -1,9 +1,4 @@
-"""
-Auth router — Clerk-only.
-Legacy PIN/cookie endpoints were removed; Clerk handles sign-in, sign-up, and
-session lifecycle. `/me` remains to hydrate VectorBox user data after Clerk login.
-`/claim-anonymous` promotes a guest cookie session to the authenticated user.
-"""
+"""Auth router — Clerk-only (`/me`, `/claim-anonymous`)."""
 import logging
 from datetime import datetime
 
@@ -32,14 +27,7 @@ router = APIRouter()
 
 
 async def move_guest_rows(db: AsyncSession, guest_id: int, account_id: int) -> int:
-    """Hand the guest's rows to the account. Returns how many rows changed hands.
-
-    A film both have is MERGED: what the account already says stays, and the guest fills
-    what it lacks (a rating, a watched, liked, watchlist or rejected mark). It used to drop
-    the guest's row whole, so a guest who rated or rejected a film the account had only on
-    its watchlist lost that on signing in (2026-11-10). Bulk SQL on purpose: the ORM
-    cascade from User.ratings would otherwise delete the reassigned rows (see the caller).
-    """
+    """Merge guest ratings into account via bulk SQL (avoids ORM delete-orphan cascade)."""
     guest = aliased(UserRating)
     same_film = (guest.user_id == guest_id) & (guest.movie_id == UserRating.movie_id)
     merged_rating = func.coalesce(UserRating.rating, guest.rating)
@@ -146,79 +134,24 @@ async def claim_anonymous(
         _clear_anon_cookie(response)
         return {"status": "ok", "migrated": False, "message": "Same user"}
 
-    # Transfer ratings via BULK SQL — NOT via ORM in-place mutation.
-    #
-    # The User.ratings relationship in models/database.py:39 is configured with
-    # `cascade="all, delete-orphan"`. The previous implementation loaded ratings
-    # into the ORM session and mutated `rating.user_id` directly. That changes
-    # the FK on the row but leaves the rating objects "attached" to anon_user
-    # in SQLAlchemy's identity map. The subsequent `db.delete(anon_user)` then
-    # triggered the cascade and SQLAlchemy issued
-    #   DELETE FROM user_ratings WHERE user_id = <anon_id>
-    # BEFORE flushing the UPDATEs, wiping all the just-reassigned ratings.
-    #
-    # Result: log said "Migrated N" (count was correct) but the new user ended
-    # up with 0 ratings. Bulk SQL bypasses the ORM identity map → cascade has
-    # nothing to cascade to.
-    # `synchronize_session=False` is safe — we delete anon_user immediately after and
-    # don't read its ratings collection again.
-    guest_rows = await db.scalar(
-        select(func.count(UserRating.id)).where(UserRating.user_id == anon_user.id)
-    ) or 0
+    # Bulk SQL avoids ORM delete-orphan cascade wiping reassigned ratings on db.delete(anon_user).
+    guest_rows = await db.scalar(select(func.count(UserRating.id)).where(UserRating.user_id == anon_user.id)) or 0
     migrated_count = await move_guest_rows(db, anon_user.id, registered_user_id)
     account_rows = await db.scalar(
-        select(func.count(UserRating.id)).where(
-            UserRating.user_id == registered_user_id,
-            real_onboarding_rating_clause(),
-        )
+        select(func.count(UserRating.id)).where(UserRating.user_id == registered_user_id, real_onboarding_rating_clause())
     ) or 0
 
-    # Copy tag_preferences from anon → registered if registered has none yet.
-    # Guests now save tags server-side directly to the anon row via the same
-    # POST /api/onboarding/tags endpoint (round 7 — opened to anon sessions),
-    # so anon_user.tag_preferences is the authoritative source. The dead
-    # `not onboarding_completed` gate from the round-4 version is intentionally
-    # dropped — it never fires for fresh signups (count<15 keeps the flag
-    # False) but it can falsely fire for re-used test emails where the row
-    # is adopted via the IntegrityError race.
-    # onboarding_completed / onboarding_ratings_count are recomputed below by
-    # `maybe_complete_onboarding` from the post-merge row count.
-    registered_result = await db.execute(
-        select(User).where(User.id == registered_user_id)
-    )
-    registered_user = registered_result.scalar_one_or_none()
-    if (
-        registered_user
-        and anon_user.tag_preferences
-        and not (registered_user.tag_preferences or {}).get("avoided")
-    ):
+    registered_user = (await db.execute(select(User).where(User.id == registered_user_id))).scalar_one_or_none()
+    if registered_user and anon_user.tag_preferences and not (registered_user.tag_preferences or {}).get("avoided"):
         registered_user.tag_preferences = anon_user.tag_preferences
 
-    # Delete the anonymous user. All its ratings have already been moved or
-    # deleted via the bulk SQL above, so no orphan-cascade fires. The user
-    # row's own CASCADE FKs (clusters, streaming_providers) clean up correctly.
     await db.delete(anon_user)
-    await db.flush()  # ensure delete + tag_pref copy are visible to maybe_complete_onboarding
-
-    # Recompute onboarding counter from the authoritative row count + flip
-    # onboarding_completed when the threshold is met. Single source of truth
-    # for onboarding promotion (`services/onboarding_service.maybe_complete_onboarding`).
+    await db.flush()
     await maybe_complete_onboarding(registered_user_id, db, commit=False)
-
     await db.commit()
-
-    # Clear cookie
     _clear_anon_cookie(response)
-
-    # Swept BEFORE answering: the browser asks for /feed right after this response.
-    # Queued as a background task behind the clustering, the sweep let that first
-    # feed read the account's pre-claim cache, guest films included (2026-11-21).
+    # Sweep cache before responding so the immediate /feed request never sees pre-claim state.
     await _invalidate_user_feed_cache(registered_user_id)
-
-    # The account just inherited ratings; its clusters must include them so BYW /
-    # picked_for_you / cult_actor are not empty or stale. Same 5-row threshold as
-    # the carousel, counted on the account after the merge: `migrated_count` misses
-    # merged rows and every row an existing account already had.
     if guest_rows and account_rows >= 5:
         background_tasks.add_task(_run_post_claim_clustering, registered_user_id, qdrant)
 

@@ -1,52 +1,4 @@
-"""Mide la calidad de la búsqueda contra el golden set — Fase 0, 2026-08-03.
-
-La razón de existir: toda la afinación de esta búsqueda se hizo con constantes
-elegidas sobre paneles de diez o doce casos mirados a ojo. Eso encontró bugs
-reales, pero no distingue una mejora de un cambio de sabor, y dos veces dio por
-buena una conclusión que la cola de los resultados desmentía. Sin un número
-reproducible, cada fase siguiente sería otra vez fe.
-
-    docker compose exec backend python scripts/eval_search.py
-    docker compose exec backend python scripts/eval_search.py --lexical on
-    docker compose exec backend python scripts/eval_search.py --json
-
-Determinista: usa `forced_intent`, así que no llama a Groq y se puede repetir
-tantas veces como haga falta con el mismo resultado. La verificación de la
-Fase 0 es precisamente esa — dos pasadas, los mismos números.
-
-Métricas:
-  nDCG@10   calidad del ORDEN, con relevancia graduada (0/1/2)
-  Recall@20 cuántas de las relevantes conocidas llega a devolver
-  MRR@5     familia de entidad: en qué puesto sale la película correcta
-
-DOS COSAS QUE ESTE BANCO NO PUEDE VER, y las dos han mentido ya:
-
-1. **El catálogo tiene que ser el mismo, y "el mismo" NO es el de Postgres.** Es
-   determinista en un instante dado, no entre instantes: un sync completo ingestó
-   781 películas en una tarde (2026-08-10) y Recall@20 fue bajando 0.738 → 0.734 →
-   0.729 sin que nadie tocara la búsqueda. Lo que importa es la población que pasa
-   la puerta del enriquecimiento, porque `search_similar` filtra
-   `has_enriched_embedding=True`: con Postgres ya congelado en 21.168, el contador
-   de enriquecidas en Qdrant seguía subiendo ~15/minuto mientras el backlog drenaba.
-   Comprueba las DOS:
-       select count(*) from movies where created_at::date = current_date
-       count(has_enriched_embedding=True) en Qdrant, dos veces separadas
-   (En una ventana de 300 s con +22 enriquecidas el banco no se movió, así que la
-   deriva es lenta: para verla hacen falta decenas de minutos, no minutos.)
-
-   **Y compara SIEMPRE por consulta, con `--json`.** Guardar sólo la MEDIA de cada
-   pasada deja un −0.005 imposible de atribuir: con la tabla por consulta se ve al
-   instante que se movió una sola fila (fue `atracos 70s`, Recall 0.696 → 0.652, que
-   son los −0.005 enteros repartidos entre doce). Es la regla de comparar PAREADO
-   de CLAUDE.md aplicada a este banco.
-
-2. **Mide ORDEN, no MAGNITUD.** Aprobó con un 0.874 idéntico un cambio de escala
-   que hundió las filas del showcase de ~85 de media a 60–65. Se creyó que el
-   suelo de confianza del showcase las habría rechazado; no podía — leía una
-   escala con suelo en 60 contra un mínimo de 55, y se borró el 2026-08-11.
-   Cualquier cambio en `utils/scoring.py` necesita ADEMÁS
-   `tests/test_similarity_scale.py` y mirar la salida real de `warm_showcase.py`.
-"""
+"""Deterministic search relevance benchmark against the golden set (nDCG@10, Recall@20, MRR@5)."""
 import argparse
 import asyncio
 import json
@@ -88,9 +40,7 @@ async def eval_descriptive(tmdb, qdrant, emb, verbose):
                 SearchRequest(query=label, forced_intent=intent),
                 None, db, tmdb, qdrant, emb,
             )
-        # La red de seguridad devuelve cine de FUERA de los filtros a propósito y
-        # marcado; es otra función de producto y tiene sus propios tests. Medirla
-        # aquí penalizaría un comportamiento que decidimos querer.
+        # Exclude safety-net items marked outside_filters from ranking quality metrics.
         results = [m for m in (resp.results or []) if not m.get("outside_filters")]
         ids = [m["movie_id"] for m in results]
         got = [graded.get(i, 0) for i in ids]

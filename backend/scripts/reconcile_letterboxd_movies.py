@@ -1,27 +1,4 @@
-"""Comprueba que cada película es la que dice su URI de Letterboxd — 2026-11-03.
-
-La versión anterior buscaba en TMDB cada película por SU PROPIO título y llamaba
-«discrepancia» a que el primer resultado fuera otra. Una fila equivocada ya lleva
-el título de la película equivocada, así que se encontraba a sí misma: no podía
-ver el error que buscaba. Lo que sí veía eran homónimos (dos «Piggy» de 2018), y
-su `--fix` movía las valoraciones al más popular: el mismo error, fabricado. Siete
-falsos positivos acabaron en un fichero de exclusiones a mano.
-
-La verdad que tenemos es la URI, y se comprueba sin red:
-  - `letterboxd.com/tmdb/N`: la fila buena es la de tmdb_id == N. Seguro.
-  - `letterboxd.com/film/<slug>/`: el slug es el título en Letterboxd; si no se
-    parece al de la fila se informa (puede ser un título traducido).
-  - Una misma URI en dos filas: al menos una sobra; se informa.
-  - `boxd.it/...` no dice nada sin red.
-
-`--fix` sólo actúa en el caso seguro: mueve las valoraciones a la fila de
-tmdb_id == N (si existe y el usuario no la tiene ya) y devuelve a la fila
-equivocada su propia URI. Medido el 2026-11-03: 18 filas y 7 valoraciones de 2
-usuarios, todas por el import que tiraba ese N y buscaba por título.
-
-    docker compose run --rm --no-deps backend python scripts/reconcile_letterboxd_movies.py
-    docker compose run --rm --no-deps backend python scripts/reconcile_letterboxd_movies.py --fix
-"""
+"""Audit/fix Movie rows whose Letterboxd URI points to a different TMDB ID (offline)."""
 import argparse
 import asyncio
 import collections
