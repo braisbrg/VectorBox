@@ -5,9 +5,9 @@ import { useCallback } from "react";
 import { useLanguage } from "@/components/language-provider";
 
 /**
- * 15-tag grid for content preferences.
+ * 11-tag grid for onboarding carousel content preferences.
  * Two-state toggle: neutral ↔ avoided.
- * Used by both /onboarding/tags (localStorage) and Settings (API).
+ * Used during onboarding carousel curation (saved to `tag_preferences.avoided`).
  */
 
 // The tag STRING is the API contract — it's stored in `tag_preferences.avoided`
@@ -17,17 +17,13 @@ export const ONBOARDING_TAGS = [
     "Jumpscares",
     "Gore",
     "Terror psicológico",
-    "Contenido adulto",
     "Temáticas oscuras",
     "Ritmo muy lento",
     "Películas +3h",
     "Animación",
     "Documentales",
-    "Mudas / B&N",
     "Musicales",
     "Contenido familiar",
-    "Ciencia ficción dura",
-    "Basadas en hechos reales",
     "Cine de superhéroes",
 ] as const;
 
@@ -37,17 +33,13 @@ const TAG_LABELS: Record<string, { en: string; es: string }> = {
     "Jumpscares": { en: "Jump scares", es: "Sustos" },
     "Gore": { en: "Gore", es: "Gore" },
     "Terror psicológico": { en: "Psychological horror", es: "Terror psicológico" },
-    "Contenido adulto": { en: "Adult content", es: "Contenido adulto" },
     "Temáticas oscuras": { en: "Dark themes", es: "Temáticas oscuras" },
     "Ritmo muy lento": { en: "Very slow pace", es: "Ritmo muy lento" },
     "Películas +3h": { en: "Films over 3h", es: "Películas +3h" },
     "Animación": { en: "Animation", es: "Animación" },
     "Documentales": { en: "Documentaries", es: "Documentales" },
-    "Mudas / B&N": { en: "Silent / B&W", es: "Mudas / B&N" },
     "Musicales": { en: "Musicals", es: "Musicales" },
     "Contenido familiar": { en: "Family content", es: "Contenido familiar" },
-    "Ciencia ficción dura": { en: "Hard sci-fi", es: "Ciencia ficción dura" },
-    "Basadas en hechos reales": { en: "Based on true events", es: "Basadas en hechos reales" },
     "Cine de superhéroes": { en: "Superhero films", es: "Cine de superhéroes" },
 };
 
@@ -130,10 +122,7 @@ export function TagSelector({ value, onChange, compact = false }: TagSelectorPro
                                 ${STATE_STYLES[state]}
                             `}
                         >
-                            {/* La etiqueta ENVUELVE, no se trunca: "basadas en hechos reales"
-                                pide ~195px y la celda da ~180, así que con truncate salía
-                                del botón encima de la vecina (min-width:auto de flex). El
-                                grid iguala la altura de la fila, así que envolver no descuadra. */}
+                            {/* Wrap long labels instead of truncating so neighboring grid buttons never collide. */}
                             <span className="block text-left">{tagLabel(tag, language)}</span>
                         </button>
                     );

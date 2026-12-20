@@ -798,7 +798,7 @@ async def phase_vector_presence(dry_run: bool) -> dict:
 # Phase 8 — popular_refresh (Letterboxd scrape)
 # ---------------------------------------------------------------------------
 
-async def phase_popular_refresh(dry_run: bool) -> dict:
+async def phase_popular_refresh(dry_run: bool, close_redis: bool = True) -> dict:
     """Refresh the 'Popular on Letterboxd' Redis cache (7d TTL survives occasional Cloudflare blocks)."""
     import json as _json
     from services.cache_service import close_shared_redis, get_shared_redis
@@ -825,7 +825,8 @@ async def phase_popular_refresh(dry_run: bool) -> dict:
             stats["cached"] = True
             logger.info(f"[Phase 8] cached {len(items)} items at {POPULAR_IDS_KEY} (with_rating={stats['with_rating']}, TTL 7d)")
         finally:
-            await close_shared_redis()
+            if close_redis:
+                await close_shared_redis()
     finally:
         await scraper.close()
     return stats

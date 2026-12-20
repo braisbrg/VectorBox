@@ -13,9 +13,12 @@ import logging
 from config import get_db
 from dependencies import get_current_user, get_http_client, verify_user_ownership
 from limiter import limiter
-from models.database import User, UserRating, Movie, UserCluster
+from models.database import Movie, StreamingProvider, User, UserCluster, UserRating, ZipUpload
 from models.schemas import UserResponse, TokenResponse, LinkLetterboxdRequest, UserPreferencesRequest
+from services.mood_axes import HI as MOOD_HI, LO as MOOD_LO
+from services.onboarding_service import real_onboarding_rating_clause
 from services.user_library import get_movie_by_tmdb_or_404, get_user_or_404
+from utils.scoring import GEM_IMDB_VOTES, GEM_TMDB_VOTES
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -26,20 +29,12 @@ router = APIRouter()
 # shapes — bounded to letterboxd.com so not SSRF, but still wrong-looking.
 LETTERBOXD_USERNAME_RE = re.compile(r"^[a-z0-9_]{2,15}$")
 
-# Trident thresholds — below this vote count a film counts as an obscure find.
-# ponytail: fixed thresholds, not catalogue percentiles — a percentile costs a
-# second query on every profile load. Revisit if the vote distribution shifts.
-# 2.6% of catalogue rows have no IMDb count and the TMDB fallback is a different
-# scale entirely (measured median imdb/tmdb ratio = 41), so it gets scaled.
-GEM_IMDB_VOTES = 50_000
-GEM_TMDB_VOTES = GEM_IMDB_VOTES // 40
-
 
 def trident_legs(loved: list, loved_director_counts: dict) -> dict:
     """{vibe, auteur, gems} — a PARTITION of the films you loved, so the three
     legs sum to 1 and every film lands in exactly one bucket, cheapest signal
     first: a director you love repeatedly, else an obscure find, else theme.
-    Same three legs /why shows for a single recommendation.
+    (Note: /why shows live Trident v4 recommendation signals: vibe/auteur/crowd.)
 
     `loved` is [(directors, imdb_votes, tmdb_votes), ...].
 
@@ -87,7 +82,7 @@ async def get_my_profile(
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
-    # Core stats in one aggregate.
+    # Core stats in one aggregate (also surface watched_films for parity with /me/stats).
     stats_row = (
         await db.execute(
             select(
@@ -98,6 +93,15 @@ async def get_my_profile(
     ).first()
     films = int(stats_row[0] or 0)
     avg_rating = float(stats_row[1]) if stats_row[1] is not None else None
+    watched_films = int(
+        await db.scalar(
+            select(func.count(UserRating.id)).where(
+                UserRating.user_id == user_id,
+                UserRating.is_watched.is_(True),
+            )
+        )
+        or 0
+    )
 
     clusters = (
         await db.execute(
@@ -138,12 +142,16 @@ async def get_my_profile(
 
     # Trident split from persisted signals (presentation heuristic, sums to 1).
     # Same pass also feeds the taste-card badge sources (top director/actor/genres).
+    # Include unrated likes so users who like without assigning stars still get credit.
     rated_movies = (
         await db.execute(
             select(UserRating.rating, UserRating.is_liked, Movie.directors, Movie.cast,
                    Movie.genres, Movie.imdb_vote_count, Movie.vote_count)
             .join(Movie, Movie.id == UserRating.movie_id)
-            .where(UserRating.user_id == user_id, UserRating.rating.isnot(None))
+            .where(
+                UserRating.user_id == user_id,
+                or_(UserRating.rating.isnot(None), UserRating.is_liked.is_(True)),
+            )
         )
     ).all()
     director_ratings: dict = {}   # name → [ratings], for "highest rated director"
@@ -152,11 +160,15 @@ async def get_my_profile(
     loved: list = []              # (directors, imdb_votes, tmdb_votes) — what the trident partitions
     loved_director_counts: dict = {}
     for rating, is_liked, directors, cast, genres, imdb_votes, tmdb_votes in rated_movies:
-        for d in directors or []:
-            director_ratings.setdefault(d, []).append(rating or 0)
-        for a in cast or []:
-            actor_ratings.setdefault(a, []).append(rating or 0)
-        if (rating or 0) >= 3.5:
+        if rating is not None:
+            for d in directors or []:
+                director_ratings.setdefault(d, []).append(rating)
+            for a in cast or []:
+                actor_ratings.setdefault(a, []).append(rating)
+            if rating >= 3.5:
+                for g in genres or []:
+                    genre_counts[g] = genre_counts.get(g, 0) + 1
+        elif is_liked:
             for g in genres or []:
                 genre_counts[g] = genre_counts.get(g, 0) + 1
         if (rating or 0) >= 4.0 or is_liked:
@@ -208,7 +220,7 @@ async def get_my_profile(
     ).all()
 
     # Defining films for the taste card — your genuinely loved films (≥4★ or liked),
-    # highest first, not merely the most recently rated. Posters need a valid path.
+    # highest first, with NULL ratings sorted last so unrated likes never beat 5★ films.
     defining = (
         await db.execute(
             select(Movie)
@@ -218,7 +230,11 @@ async def get_my_profile(
                 Movie.poster_path.isnot(None),
                 or_(UserRating.rating >= 4.0, UserRating.is_liked.is_(True)),
             )
-            .order_by(desc(UserRating.rating), desc(UserRating.created_at))
+            .order_by(
+                desc(UserRating.rating).nullslast(),
+                desc(UserRating.is_liked),
+                desc(UserRating.watched_date).nullslast(),
+            )
             .limit(6)
         )
     ).scalars().all()
@@ -231,6 +247,7 @@ async def get_my_profile(
         "signature": None,
         "stats": {
             "films": films,
+            "watched_films": watched_films,
             "clusters": len(clusters),
             "avg_rating": round(avg_rating, 1) if avg_rating is not None else None,
             "streak_days": streak,
@@ -303,15 +320,22 @@ def stats_buckets(rows: list) -> dict:
     diary_dated = 0             # dates that survive the burst filter — the honest denominator
     votes: list = []            # imdb vote counts, for the obscurity median
     deltas: list = []           # (your ★×2 − crowd's /10, film) — only where both exist
+    lb_deltas: list = []        # (your ★ − letterboxd ★, film) — optional 18-col tuple
+    liked_count = 0
     rewatched: list = []
 
     mood_cells = {q: 0 for q in ("moving", "dark", "comforting", "popcorn")}
     mood_grav: list = []
     mood_hum: list = []
 
-    for (rating, watched_date, watch_count, year, runtime, movie_genres, lang,
+    for row_tuple in rows:
+        (rating, watched_date, watch_count, year, runtime, movie_genres, lang,
          movie_directors, title, tmdb_id, imdb_rating, imdb_votes, movie_countries,
-         movie_cast, grav, hum) in rows:
+         movie_cast, grav, hum) = row_tuple[:16]
+        is_liked = bool(row_tuple[16]) if len(row_tuple) > 16 else False
+        lb_rating = row_tuple[17] if len(row_tuple) > 17 else None
+        if is_liked:
+            liked_count += 1
         plays = max(watch_count or 1, 1)
         film = {"tmdb_id": tmdb_id, "title": title, "year": year}
         if rating is not None:
@@ -355,6 +379,8 @@ def stats_buckets(rows: list) -> dict:
         # user looks like a harsh critic.
         if rating is not None and imdb_rating is not None:
             deltas.append((round(rating * 2 - imdb_rating, 2), film))
+        if rating is not None and lb_rating is not None:
+            lb_deltas.append((round(rating - lb_rating, 2), film))
         if plays > 1:
             rewatched.append((plays, film))
         # Mood: el centro de masa va sobre TODAS las que tienen ejes; los cuatro
@@ -364,13 +390,13 @@ def stats_buckets(rows: list) -> dict:
         if grav is not None and hum is not None:
             mood_grav.append(grav)
             mood_hum.append(hum)
-            if grav >= 60 and hum >= 60:
+            if grav >= MOOD_HI and hum >= MOOD_HI:
                 mood_cells["moving"] += 1
-            elif grav >= 60 and hum <= 40:
+            elif grav >= MOOD_HI and hum <= MOOD_LO:
                 mood_cells["dark"] += 1
-            elif grav <= 40 and hum >= 60:
+            elif grav <= MOOD_LO and hum >= MOOD_HI:
                 mood_cells["comforting"] += 1
-            elif grav <= 40 and hum <= 40:
+            elif grav <= MOOD_LO and hum <= MOOD_LO:
                 mood_cells["popcorn"] += 1
 
     def _top(m: dict, n: int):
@@ -379,6 +405,7 @@ def stats_buckets(rows: list) -> dict:
     return {
         "films": len(rows),
         "rated_films": rated,
+        "liked_films": liked_count,
         # The diary is partial: ratings.csv rows carry no date, so the per-year
         # chart covers `dated_films` of `films`. The UI must say so rather than
         # let a short bar read as a quiet year.
@@ -422,6 +449,10 @@ def stats_buckets(rows: list) -> dict:
             "above": [{**f, "delta": d} for d, f in sorted(deltas, key=lambda x: -x[0])[:5]],
             "below": [{**f, "delta": d} for d, f in sorted(deltas, key=lambda x: x[0])[:5]],
         },
+        "vs_crowd_letterboxd": {
+            "delta": round(sum(d for d, _ in lb_deltas) / len(lb_deltas), 2) if lb_deltas else None,
+            "films": len(lb_deltas),
+        },
         # Dónde cae tu gusto en los dos ejes. `films` es su propio denominador:
         # las películas sin mood calculado no cuentan, y los cuatro cuadrantes
         # dejan fuera la banda muerta del centro.
@@ -463,6 +494,7 @@ async def get_my_stats(
                 Movie.directors, Movie.title, Movie.tmdb_id, Movie.imdb_rating,
                 Movie.imdb_vote_count, Movie.omdb_countries, Movie.cast,
                 Movie.mood_gravedad, Movie.mood_humanidad,
+                UserRating.is_liked, Movie.letterboxd_rating,
             )
             .join(Movie, Movie.id == UserRating.movie_id)
             .where(UserRating.user_id == current_user.user_id, UserRating.is_watched.is_(True))
@@ -472,18 +504,39 @@ async def get_my_stats(
 
 
 async def _serialize_user(db: AsyncSession, user: User) -> dict:
-    """Build the canonical UserResponse payload with rating-backed `has_data`."""
+    """Build the canonical UserResponse payload with rating-backed `has_data` and prefs."""
     rating_count = await db.scalar(select(func.count(UserRating.id)).where(UserRating.user_id == user.id))
+    provider_rows = (
+        await db.execute(
+            select(StreamingProvider.provider_id).where(
+                StreamingProvider.user_id == user.id,
+                StreamingProvider.is_active.is_(True),
+            )
+        )
+    ).scalars().all()
     return {
         "id": user.id,
         "username": user.username,
-        "country_code": user.country_code,
+        "country_code": user.country_code or "ES",
         "created_at": user.created_at,
         "has_data": (rating_count or 0) > 0,
         "letterboxd_username": user.letterboxd_username,
         "include_shorts": user.include_shorts,
         "min_vbs": user.min_vbs,
+        "streaming_providers": sorted({int(pid) for pid in provider_rows}),
+        "rss_auto_sync": bool(getattr(user, "rss_auto_sync", True)),
     }
+
+
+async def _clear_rss_redis_state(user_id: int) -> None:
+    """Remove per-user RSS sync/reconcile Redis keys."""
+    try:
+        from services.cache_service import get_shared_redis, scan_and_delete
+        r = get_shared_redis()
+        await r.delete(f"rss:wl_lb_count:{user_id}", f"rss:reconcile:{user_id}")
+        await scan_and_delete(r, f"rss:*:{user_id}")
+    except Exception as e:
+        logger.warning("Failed to clear RSS Redis keys for user_id=%s: %s", user_id, e)
 
 
 @router.delete("/me/ratings/{tmdb_id}")
@@ -494,13 +547,88 @@ async def delete_my_rating(
     current_user: TokenResponse = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Un-rate a film — removes the signed-in user's rating for it (idempotent)."""
+    """Un-rate a film without destroying watchlist/watched/liked/review state."""
     movie = await get_movie_by_tmdb_or_404(db, tmdb_id)
-    await db.execute(
-        delete(UserRating).where(UserRating.user_id == current_user.user_id, UserRating.movie_id == movie.id)
-    )
-    await db.commit()
+    row = (
+        await db.execute(
+            select(UserRating).where(
+                UserRating.user_id == current_user.user_id,
+                UserRating.movie_id == movie.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if row is not None:
+        has_other_state = bool(
+            row.is_watchlist
+            or row.is_liked
+            or row.is_watched
+            or row.is_rejected
+            or (row.review and row.review.strip())
+        )
+        if has_other_state:
+            row.rating = None
+        else:
+            await db.delete(row)
+        await db.flush()
+        user = await db.get(User, current_user.user_id)
+        if user is not None:
+            new_count = await db.scalar(
+                select(func.count(UserRating.id)).where(
+                    UserRating.user_id == current_user.user_id,
+                    real_onboarding_rating_clause(),
+                )
+            ) or 0
+            user.onboarding_ratings_count = int(new_count)
+        await db.commit()
+        from services.cache_service import invalidate_user_cache
+        await invalidate_user_cache(current_user.user_id)
     return {"status": "ok", "tmdb_id": tmdb_id}
+
+
+@router.delete("/me/letterboxd")
+@limiter.limit("10/minute")
+async def unlink_letterboxd(
+    request: Request,
+    current_user: TokenResponse = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Unlink the signed-in user's Letterboxd handle and clear RSS sync metadata."""
+    user = await get_user_or_404(db, current_user.user_id)
+    user.letterboxd_username = None
+    await db.execute(delete(ZipUpload).where(ZipUpload.user_id == user.id))
+    await db.commit()
+    await _clear_rss_redis_state(user.id)
+    from services.cache_service import invalidate_user_cache
+    await invalidate_user_cache(user.id)
+    return {"status": "ok", "letterboxd_username": None}
+
+
+@router.delete("/me")
+@limiter.limit("5/hour")
+async def delete_my_account(
+    request: Request,
+    current_user: TokenResponse = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """GDPR self-service deletion: remove user, ratings, clusters, providers, uploads, and Redis state."""
+    uid = current_user.user_id
+    user = await get_user_or_404(db, uid)
+    lb_handle = user.letterboxd_username
+    await db.execute(delete(ZipUpload).where(ZipUpload.user_id == uid))
+    await db.delete(user)
+    await db.commit()
+    from services.cache_service import get_shared_redis, invalidate_user_cache
+    await invalidate_user_cache(uid)
+    await _clear_rss_redis_state(uid)
+    try:
+        r = get_shared_redis()
+        keys = [f"profile_dirty:{uid}", f"profile_summary_timestamp:{uid}"]
+        if lb_handle:
+            keys.extend([f"groupsync:likes_vector:{lb_handle}", f"groupsync:likes_scraped:{lb_handle}"])
+        await r.delete(*keys)
+    except Exception as e:
+        logger.warning("Failed to clear profile Redis keys for user_id=%s: %s", uid, e)
+    return {"status": "deleted", "user_id": uid}
 
 
 @router.get("", response_model=list[UserResponse])
@@ -530,6 +658,44 @@ async def update_preferences(
     if "min_vbs" in body.model_fields_set and body.min_vbs != user.min_vbs:
         user.min_vbs = body.min_vbs
         changed = True
+    if body.country_code is not None:
+        cc = body.country_code.strip().upper()
+        if not cc.isascii() or not cc.isalpha() or len(cc) != 2:
+            raise HTTPException(status_code=400, detail="country_code must be a 2-letter ISO code")
+        if cc != (user.country_code or "ES"):
+            user.country_code = cc
+            changed = True
+    if body.rss_auto_sync is not None and body.rss_auto_sync != getattr(user, "rss_auto_sync", True):
+        user.rss_auto_sync = body.rss_auto_sync
+        changed = True
+    if "streaming_providers" in body.model_fields_set and body.streaming_providers is not None:
+        if len(body.streaming_providers) > 50 or any(
+            (isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0)
+            for pid in body.streaming_providers
+        ):
+            raise HTTPException(status_code=400, detail="streaming_providers must be up to 50 positive integers")
+        wanted_ids = sorted(set(body.streaming_providers))
+        existing_rows = (
+            await db.execute(select(StreamingProvider).where(StreamingProvider.user_id == user.id))
+        ).scalars().all()
+        existing_ids = sorted({int(r.provider_id) for r in existing_rows if r.is_active})
+        cc = (user.country_code or "ES").upper()
+        if wanted_ids != existing_ids:
+            await db.execute(delete(StreamingProvider).where(StreamingProvider.user_id == user.id))
+            for pid in wanted_ids:
+                db.add(StreamingProvider(user_id=user.id, provider_id=pid, country_code=cc, is_active=True))
+            changed = True
+        elif any(r.country_code != cc for r in existing_rows):
+            for r in existing_rows:
+                r.country_code = cc
+            changed = True
+    elif body.country_code is not None and changed:
+        cc = (user.country_code or "ES").upper()
+        existing_rows = (
+            await db.execute(select(StreamingProvider).where(StreamingProvider.user_id == user.id))
+        ).scalars().all()
+        for r in existing_rows:
+            r.country_code = cc
     if changed:
         await db.commit()
         from services.cache_service import invalidate_user_cache
@@ -557,9 +723,11 @@ async def link_letterboxd(
     user = await get_user_or_404(db, user_id)
 
     # Check profile liveness via curl_cffi (Cloudflare returns 403 to plain httpx for all profiles).
+    scraper = None
     try:
         from services.scraper_service import ScraperService
-        html = await ScraperService()._fetch_with_curl_cffi(
+        scraper = ScraperService()
+        html = await scraper._fetch_with_curl_cffi(
             f"https://letterboxd.com/{letterboxd_username}/",
             referer="https://letterboxd.com/",
         )
@@ -573,9 +741,19 @@ async def link_letterboxd(
         raise
     except Exception as e:
         logger.warning(f"Could not validate Letterboxd profile: {e}")
+    finally:
+        if scraper is not None:
+            await scraper.close()
 
+    previous_handle = user.letterboxd_username
     user.letterboxd_username = letterboxd_username
+    if previous_handle and previous_handle != letterboxd_username:
+        await db.execute(delete(ZipUpload).where(ZipUpload.user_id == user.id))
     await db.commit()
+    if previous_handle and previous_handle != letterboxd_username:
+        await _clear_rss_redis_state(user.id)
+        from services.cache_service import invalidate_user_cache
+        await invalidate_user_cache(user.id)
     logger.info(f"User {user.username} linked Letterboxd profile: {letterboxd_username}")
 
     return {

@@ -19,11 +19,11 @@ import pytest
 import services.feed_service as feed_service
 from models.schemas import FeedItem, FeedSection
 
-# Rows whose content depends on the shorts setting. upcoming / leaving_soon / available_now
-# are not here: they list unreleased films, expiring catalogue and the user's own watchlist.
+# Rows whose content depends on the shorts setting. upcoming / available_now
+# are not here: they list unreleased films and the user's own watchlist.
 ROWS_THAT_FILTER_SHORTS = {
     "popular_letterboxd", "picked_for_you", "because_you_watched", "hidden_gems",
-    "niche_picks", "wildcard", "random_picks", "auteur", "cult_actor", "remember",
+    "niche_picks", "wildcard", "auteur", "cult_actor", "remember", "leaving_soon",
 }
 
 
@@ -83,7 +83,6 @@ async def test_every_row_that_filters_shorts_receives_the_users_setting(monkeypa
         ("get_niche_picks_section", "niche_picks"),
         ("get_remember_section", "remember"),
         ("get_wildcard_section", "wildcard"),
-        ("get_random_recommendations_section", "random_picks"),
         ("get_available_now_section", "available_now"),
     ]:
         setattr(svc, method, builder(row_id))

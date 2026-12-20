@@ -268,8 +268,11 @@ def _movie_filter_clauses(filters: Dict = None) -> list:
     if not filters:
         return []
     clauses = _common_movie_clauses(filters)
-    if filters.get("include_tmdb_ids"):
-        clauses.append(Movie.tmdb_id.in_(filters["include_tmdb_ids"]))
+    if "include_tmdb_ids" in filters:
+        if not filters["include_tmdb_ids"]:
+            clauses.append(Movie.id == -1)
+        else:
+            clauses.append(Movie.tmdb_id.in_(filters["include_tmdb_ids"]))
     return clauses
 
 
@@ -632,7 +635,9 @@ class RecommendationEngine:
             scored_candidates = await self._select_byw_anchors(user_id, db)
             if not scored_candidates:
                 span.set_attribute("result_count", 0)
-                return await self._get_genre_fallback_section(user_id, db, tmdb, seen_ids, country, provider_service)
+                return await self._get_genre_fallback_section(
+                    user_id, db, tmdb, seen_ids, country, provider_service, include_shorts=include_shorts
+                )
 
             anti_vector = precomputed_anti_vector if precomputed_anti_vector is not None else await self._get_anti_vector(user_id, db, qdrant)
             anti_vector_np = np.array(anti_vector) if anti_vector else None
@@ -735,7 +740,9 @@ class RecommendationEngine:
                     return FeedSection(id="because_you_watched", title=f"Because you watched {anchor_movie.title}", items=items)
 
             span.set_attribute("result_count", 0)
-            return await self._get_genre_fallback_section(user_id, db, tmdb, seen_ids, country, provider_service)
+            return await self._get_genre_fallback_section(
+                user_id, db, tmdb, seen_ids, country, provider_service, include_shorts=include_shorts
+            )
 
     async def get_remember_section(
         self,
@@ -1102,6 +1109,7 @@ class RecommendationEngine:
                             "min_vectorbox_score": thresholds["min_score"],
                             "min_vote_count": thresholds["min_votes"],
                             **({"exclude_tmdb_ids": list(seen_ids)} if seen_ids else {}),
+                            **({k: v for k, v in (filters or {}).items() if k == "include_tmdb_ids" or k.startswith("mood_")}),
                         },
                     )
                     affinity_ids = [int((h.get("metadata") or {}).get("tmdb_id") or h["movie_id"]) for h in hits]
@@ -1264,6 +1272,7 @@ class RecommendationEngine:
         contrib_type: str,
         contrib_label: str,
         cache_scope: str = "",
+        pool_size: int = 400,
     ) -> Optional[FeedSection]:
         """Shared Redis-sampled discovery section builder (avoids ORDER BY random())."""
         excluded_internal_ids = excluded_movie_ids if excluded_movie_ids is not None else await get_excluded_movie_ids(db, user_id)
@@ -1272,10 +1281,11 @@ class RecommendationEngine:
             filters,
         )
         sig = hashlib.md5(
-            json.dumps({"s": section_id, "c": cache_scope, "f": filters or {}, "sh": include_shorts}, sort_keys=True, default=str).encode()
+            json.dumps({"s": section_id, "c": cache_scope, "f": filters or {}, "sh": include_shorts, "p": pool_size}, sort_keys=True, default=str).encode()
         ).hexdigest()[:12]
         sampled_ids = await _sample_cached_movie_ids(
-            db, base_id_q, f"{section_id}:{sig}", fetch_limit, excluded_internal_ids=excluded_internal_ids
+            db, base_id_q, f"{section_id}:{sig}", fetch_limit,
+            excluded_internal_ids=excluded_internal_ids, pool_size=pool_size,
         )
         if not sampled_ids:
             return None
@@ -1318,13 +1328,14 @@ class RecommendationEngine:
             excluded_movie_ids=excluded_movie_ids,
             section_id="wildcard", title="Outside Your Comfort Zone",
             clauses=[
-                Movie.vectorbox_score >= 45,
+                Movie.vectorbox_score >= 60,
                 Movie.vote_average > 7.0,
                 Movie.vote_count > 100,
                 ~Movie.genres.overlap(excluded_genres),
             ],
             fetch_limit=50, contrib_type="vibe", contrib_label="Outside your comfort zone",
             cache_scope=",".join(sorted(excluded_genres)),
+            pool_size=1500,
         )
 
     async def get_random_recommendations_section(
@@ -1545,15 +1556,14 @@ class RecommendationEngine:
         prefs = genre_preferences if genre_preferences is not None else await ClusteringService.get_user_genre_preferences(user_id, db)
         user_genres = [g for g, _ in prefs[:5]]
 
+        cc = (country or "ES").upper()
         query = (
             select(Movie)
             .where(Movie.is_upcoming.is_(True))
+            .where(Movie.is_adult.is_(False))
+            .where(Movie.is_excluded.is_(False))
             .where(Movie.tmdb_id.notin_(seen_ids))
             .where(Movie.year.isnot(None))
-            # `popularity > 5.0` used to be here. It cut the pool from ~150 to
-            # ~40 of the 186 upcoming films and changed nothing on its own —
-            # ordering by popularity kept the same top 20 either way (measured).
-            # Dropping it is what gives the affinity tail something to pick from.
         )
 
         if user_genres:
@@ -1562,35 +1572,29 @@ class RecommendationEngine:
 
         candidates = (await db.execute(query.order_by(desc(Movie.popularity)))).scalars().all()
 
-        # Drop the ones that already came out. `is_upcoming` is cleared by
-        # phase 1 of the orchestrator (mark_released_upcoming); when that has not
-        # run in a while the flag rots — measured 2026-08-04: 13 of 186 flagged
-        # films were already released, the newest metadata refresh was 9 days old
-        # and the oldest 5 weeks.
+        def _local_release(m):
+            if cc == "ES":
+                return m.release_date_es
+            if cc == "US":
+                return m.release_date_us
+            raw = (getattr(m, "release_dates", None) or {}).get(cc)
+            if not raw:
+                return None
+            if isinstance(raw, date):
+                return raw
+            try:
+                return date.fromisoformat(str(raw)[:10])
+            except (ValueError, TypeError):
+                return None
+
         def _release(m):
-            return m.release_date_es or m.release_date_ww
+            return _local_release(m) or m.release_date_ww
         candidates = [m for m in candidates if not (_release(m) and _release(m) < today)]
 
-        # A radar is two things at once: what is COMING (news, even if it isn't
-        # for you) and what is coming FOR YOU. The head used to be the 3 highest
-        # TMDB popularity, which is neither: that metric decays daily and ours
-        # was 5 weeks stale, one outlier sat 8x above the rest (762.7 vs 95.1),
-        # and the three winners had NO announced release date while Spider-Man,
-        # out in days, ranked fourth. Sort the head by how SOON it lands — the
-        # only thing that puts a film on a radar — and rank the rest by affinity.
-        # Undated films (126 of 186) can't be imminent, so they wait in the tail.
-        # ...y "más próxima" tiene que significar más próxima AQUÍ. Medido 2026-08-11:
-        # ordenando por `_release` (que cae a la fecha mundial) los dos usuarios reales
-        # veían la MISMA cabecera — OK! Madam: Bon Voyage, Batwara 1947, Vishwanath &
-        # Sons: estrenos regionales indios. El filtro de géneros no los para porque van
-        # etiquetados con géneros amplios que solapan con el gusto de cualquiera.
-        # De 199 upcoming, 37 tienen fecha española: de sobra para 3 huecos.
         dated = sorted([m for m in candidates if _release(m)], key=_release)
-        con_fecha_local = sorted([m for m in candidates if m.release_date_es], key=lambda m: m.release_date_es)
+        con_fecha_local = sorted([m for m in candidates if _local_release(m)], key=_local_release)
         headlines = con_fecha_local[:RADAR_HEADLINES]
         if len(headlines) < RADAR_HEADLINES:
-            # Sin suficientes estrenos locales, se rellena con el orden mundial de antes
-            # en vez de dejar huecos: una cabecera corta es peor que una imperfecta.
             ya = {m.tmdb_id for m in headlines}
             headlines += [m for m in dated if m.tmdb_id not in ya][: RADAR_HEADLINES - len(headlines)]
         headline_ids = {m.tmdb_id for m in headlines}
@@ -1609,17 +1613,17 @@ class RecommendationEngine:
         candidates = [m for m in (headlines + tail)[:20] if m.tmdb_id not in seen_ids]
 
         def _upcoming_contrib(movie):
-            es_date, us_date = movie.release_date_es, movie.release_date_us
+            local_date, us_date = _local_release(movie), movie.release_date_us
             release_note = None
-            if es_date and es_date > today:
-                release_badge = f"ES · {es_date.strftime('%d %b').upper()}"
-                if us_date and us_date <= today:
+            if local_date and local_date > today:
+                release_badge = f"{cc} · {local_date.strftime('%d %b').upper()}"
+                if cc != "US" and us_date and us_date <= today:
                     release_note = "Available now in original version"
             elif us_date and us_date > today:
                 release_badge = f"WW · {us_date.strftime('%d %b').upper()}"
-            elif us_date and us_date <= today and not es_date:
-                release_badge = "OUT · NO ES DATE"
-                release_note = "Available in original · Not confirmed for ES"
+            elif us_date and us_date <= today and not local_date:
+                release_badge = f"OUT · NO {cc} DATE"
+                release_note = f"Available in original · Not confirmed for {cc}"
             else:
                 release_badge = "COMING SOON"
             return [{

@@ -54,10 +54,22 @@ export interface UserSession {
 export interface VectorboxUser {
     id: number;
     username: string;
+    country_code?: string;
     created_at?: string;
     has_data?: boolean;
     letterboxd_username?: string;
     include_shorts?: boolean;
+    min_vbs?: number | null;
+    streaming_providers?: number[];
+    rss_auto_sync?: boolean;
+}
+
+export interface UserPreferencesPatch {
+    include_shorts?: boolean;
+    min_vbs?: number | null;
+    country_code?: string;
+    streaming_providers?: number[];
+    rss_auto_sync?: boolean;
 }
 
 // v1.1: Task progress tracking
@@ -105,7 +117,7 @@ export interface FeedSection {
     items: FeedItem[];
 }
 // API Functions
-export const uploadExportZIP = async (file: File): Promise<{
+export const uploadExportZIP = async (file: File, force: boolean = false): Promise<{
     status: string;
     message: string;
     movies_processed: number;
@@ -117,6 +129,7 @@ export const uploadExportZIP = async (file: File): Promise<{
     formData.append("file", file);
 
     const response = await api.post(`/api/upload/export`, formData, {
+        params: force ? { force: true } : undefined,
         headers: {
             "Content-Type": "multipart/form-data",
         },
@@ -134,6 +147,7 @@ export interface GroupMember {
     username: string;
     source: "vectorbox" | "letterboxd";
     films: number | null;
+    status?: "ok" | "unavailable" | "low_data";
 }
 
 export interface GroupRecommendation {
@@ -171,6 +185,7 @@ export interface GroupVibeOptions {
     /** Los mismos dos del feed y la watchlist: desde qué año, y suelo de VBS. */
     yearMin?: number | null;
     minScore?: number | null;
+    countryCode?: string;
 }
 
 export const getGroupVibe = (usernames: string[], opts: GroupVibeOptions = {}): Promise<GroupVibeResponse> =>
@@ -182,6 +197,7 @@ export const getGroupVibe = (usernames: string[], opts: GroupVibeOptions = {}): 
         providers: opts.providers?.length ? opts.providers : undefined,
         year_min: opts.yearMin || undefined,
         min_score: opts.minScore || undefined,
+        country_code: (opts.countryCode || "ES").toUpperCase(),
     });
 
 export const syncRSS = (username: string): Promise<{
@@ -224,16 +240,27 @@ export const linkLetterboxd = (
 ): Promise<{ message: string; letterboxd_username: string }> =>
     patchJson(`/api/users/${userId}/link-letterboxd`, { letterboxd_username: letterboxdUsername });
 
+export const updatePreferences = (patch: UserPreferencesPatch): Promise<VectorboxUser> =>
+    patchJson("/api/users/me/preferences", patch);
+
+export const unlinkLetterboxd = (): Promise<{ status: string; letterboxd_username: null }> =>
+    deleteJson("/api/users/me/letterboxd");
+
+export const deleteAccount = (): Promise<{ status: string; user_id: number }> =>
+    deleteJson("/api/users/me");
+
 export const getFeed = (
     scope: "global" | "watchlist" = "global",
     countryCode: string = "ES",
-    streamingProviders: number[] = []
+    streamingProviders: number[] = [],
+    forceRefresh: boolean = false
 ): Promise<FeedResponse> =>
     getJson("/api/recommendations/feed", {
         params: {
             scope,
             country_code: countryCode,
             ...(streamingProviders.length ? { streaming_providers: streamingProviders.join(",") } : {}),
+            ...(forceRefresh ? { force_refresh: true } : {}),
         },
     });
 
@@ -348,6 +375,18 @@ export interface WhyNeighbor {
     poster_url?: string | null;
 }
 
+export interface WhyQualityBreakdown {
+    vbs: number | null;
+    min_vbs: number;
+    passes_min_vbs: boolean;
+    sources: {
+        letterboxd: { rating: number | null; votes: number | null; weight: number };
+        imdb: { rating: number | null; votes: number | null; weight: number };
+        metacritic: { rating: number | null; weight: number };
+        tmdb: { rating: number | null; votes: number | null; weight: number };
+    };
+}
+
 export interface WhyBreakdown {
     tmdb_id: number;
     title: string;
@@ -356,7 +395,10 @@ export interface WhyBreakdown {
     director?: string | null;
     q?: number | null;
     poster_url?: string | null;
-    trident: { vibe: number; auteur: number; gems: number };
+    trident: { vibe: number; auteur: number; crowd: number };
+    signals_present?: { vibe: boolean; auteur: boolean; crowd: boolean };
+    quality_breakdown?: WhyQualityBreakdown;
+    anti_vector_warning?: { cosine: number; closest_title: string; closest_tmdb_id: number } | null;
     anchors: WhyAnchor[];
     neighbors: WhyNeighbor[];
     cluster?: { id: number; name: string; movie_count: number; avg_rating: number } | null;
@@ -369,6 +411,13 @@ export interface WhyBreakdown {
 export const getWhy = (tmdbId: number): Promise<WhyBreakdown> => getJson(`/api/recommendations/why/${tmdbId}`);
 
 // ---- Movie dossier ----
+export interface MovieVideo {
+    key: string;
+    name?: string;
+    type?: string;
+    official?: boolean;
+}
+
 export interface MovieDetail {
     tmdb_id: number;
     title: string;
@@ -380,6 +429,14 @@ export interface MovieDetail {
     backdrop_path?: string | null;
     directors?: string[];
     cast?: string[];
+    production_companies?: string[];
+    writers?: string[];
+    composers?: string[];
+    cinematographers?: string[];
+    budget?: number | null;
+    revenue?: number | null;
+    videos?: MovieVideo[];
+    trailer_key?: string | null;
     tagline?: string | null;
     match_score: number | null;
     vectorbox_score?: number | null;
@@ -389,6 +446,8 @@ export interface MovieDetail {
     vote_average?: number | null;
     vote_count?: number | null;
     imdb_vote_count?: number | null;
+    letterboxd_rating?: number | null;
+    letterboxd_vote_count?: number | null;
     title_es?: string;
     overview_es?: string;
     streaming_providers?: string[];
@@ -407,17 +466,24 @@ export interface MovieUserState {
     review?: string | null;
 }
 
-export const getMovieDetail = (tmdbId: number): Promise<MovieDetail> => getJson(`/api/movies/${tmdbId}`);
+export const getMovieDetail = (tmdbId: number, country: string = "ES"): Promise<MovieDetail> =>
+    getJson(`/api/movies/${tmdbId}`, { params: { country: country.toUpperCase() } });
 
 export interface SimilarMovie {
     movie_id: number;
     title: string;
     poster_path?: string | null;
     year?: number;
-    similarity_score: number;
+    similarity_score: number | null;
     vectorbox_score?: number | null;
     overview?: string;
     title_es?: string;
+}
+
+export interface MultiSeedResponse {
+    blend_mode?: "centroid" | "rrf";
+    source_movies: { tmdb_id: number; title: string }[];
+    recommendations: SimilarMovie[];
 }
 
 export const getSimilarMovies = async (tmdbId: number, limit: number = 10): Promise<SimilarMovie[]> =>
@@ -447,6 +513,7 @@ export interface SpaceResponse {
     centroid: { x: number; y: number } | null;
     clusters: { id: number; name: string }[];
     total: number;
+    library_total?: number;
 }
 
 export const getSpace = (): Promise<SpaceResponse> => getJson("/api/recommendations/space");
@@ -661,6 +728,12 @@ export interface DirectorPage {
             poster_path?: string | null;
             vectorbox_score?: number | null;
         } | null;
+        film_states?: Record<string, {
+            seen: boolean;
+            rating: number | null;
+            is_watchlist: boolean;
+            is_liked: boolean;
+        }>;
     } | null;
     films: DirectorFilm[];
 }

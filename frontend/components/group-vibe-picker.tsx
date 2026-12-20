@@ -5,13 +5,14 @@
 // peer-agreement matrix (token = on that member's watchlist) → quick-look (grp).
 // You are always member A (the backend requires the requester in the group).
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Image from "next/image";
 import { useMutation } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import { getGroupVibe, getTMDBImageUrl, GroupVibeResponse, GroupRecommendation } from "@/lib/api";
 import { getProvidersForCountry } from "@/lib/constants";
 import { useLanguage } from "@/components/language-provider";
+import { useShell } from "@/components/shell/shell-context";
 import { QuickLook, QuickLookFilm } from "@/components/quick-look";
 import { GroupCardModal, PairCardModal } from "@/components/share-cards";
 import { cn } from "@/lib/utils";
@@ -56,6 +57,7 @@ function SegmentedOptionRow<T extends number | null>({
 
 export function GroupVibePicker({ currentUsername }: { currentUsername: string }) {
     const { language, t } = useLanguage();
+    const { countryCode } = useShell();
     const [handles, setHandles] = useState<string[]>([currentUsername]);
     const [input, setInput] = useState("");
     const [sort, setSort] = useState<SortKey>("match");
@@ -75,6 +77,10 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
     const [yearMin, setYearMin] = useState<number | null>(null);
     const [minScore, setMinScore] = useState<number | null>(null);
 
+    useEffect(() => {
+        setProviderFilter(new Set());
+    }, [countryCode]);
+
     const runMutation = useMutation({
         mutationFn: () =>
             getGroupVibe(handles, {
@@ -84,6 +90,7 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                 providers: [...providerFilter],
                 yearMin,
                 minScore,
+                countryCode,
             }),
         onSuccess: setData,
     });
@@ -295,7 +302,7 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                             <span className="w-[92px] font-mono text-[10px] uppercase tracking-[0.08em] text-fg-3">{t("grp.providers")}</span>
                             <div className="flex flex-wrap gap-1">
-                                {getProvidersForCountry("ES").map((p) => {
+                                {getProvidersForCountry(countryCode).map((p) => {
                                     const on = providerFilter.has(p.name);
                                     return (
                                         <button
@@ -366,9 +373,13 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                                         <div className="min-w-0 flex-1">
                                             <div className="truncate font-mono text-[13px] text-fg">@{mbr.username}</div>
                                             <div className="mt-0.5 font-mono text-[10px] text-fg-3">
-                                                {mbr.source === "vectorbox"
-                                                    ? `${mbr.films ?? 0} rated · vectorbox`
-                                                    : "letterboxd guest · public diary"}
+                                                {mbr.status === "unavailable"
+                                                    ? `${mbr.source} · ${t("grp.member_unavailable")}`
+                                                    : mbr.status === "low_data"
+                                                      ? `${mbr.source} · ${t("grp.member_low_data")}`
+                                                      : mbr.source === "vectorbox"
+                                                        ? `${mbr.films ?? 0} rated · vectorbox`
+                                                        : "letterboxd guest · public diary"}
                                             </div>
                                             {mbr.username !== currentUsername && (
                                                 <button
@@ -383,14 +394,14 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                                 );
                             })}
                         </div>
-                        {data.members.some((mbr) => mbr.source === "letterboxd") && (
+                        {data.members.some((mbr) => mbr.source === "letterboxd" && mbr.status !== "unavailable") && (
                             <p className="mt-2 border border-dashed border-border-2 bg-bg-2 px-3 py-2 font-mono text-[10px] leading-relaxed text-fg-3">
                                 <span className="text-primary">{t("grp.guest_tip_1")}</span> ·{" "}
                                 {data.members
-                                    .filter((mbr) => mbr.source === "letterboxd")
+                                    .filter((mbr) => mbr.source === "letterboxd" && mbr.status !== "unavailable")
                                     .map((mbr) => `@${mbr.username}`)
                                     .join(" + ")}{" "}
-                                {data.members.filter((mbr) => mbr.source === "letterboxd").length > 1
+                                {data.members.filter((mbr) => mbr.source === "letterboxd" && mbr.status !== "unavailable").length > 1
                                     ? t("grp.guest_tip_plural")
                                     : t("grp.guest_tip_single")}{" "}
                                 {t("grp.guest_tip_2")}
@@ -466,7 +477,7 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                                         onClick={() =>
                                             setQuickLook({
                                                 tmdb_id: r.movie.tmdb_id,
-                                                title: r.movie.title,
+                                                title: language === "es" && r.movie.title_es ? r.movie.title_es : r.movie.title,
                                                 year: r.movie.year,
                                                 runtime: r.movie.runtime,
                                                 overview: r.movie.overview,
@@ -555,7 +566,13 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
             {/* shareables (F3) — PNG-only per locked decision */}
             {shareGroup && data && <GroupCardModal data={data} onClose={() => setShareGroup(false)} />}
             {sharePeer && data && (
-                <PairCardModal data={data} you={currentUsername} peer={sharePeer} onClose={() => setSharePeer(null)} />
+                <PairCardModal
+                    data={data}
+                    you={currentUsername}
+                    peer={sharePeer}
+                    countryCode={countryCode}
+                    onClose={() => setSharePeer(null)}
+                />
             )}
         </div>
     );

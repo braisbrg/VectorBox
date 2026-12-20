@@ -1,7 +1,7 @@
 """
 Pydantic schemas for request/response validation with security constraints
 """
-from pydantic import BaseModel, ConfigDict, constr, conint, confloat
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, constr, conint, confloat
 from typing import Optional, List, Dict
 from datetime import datetime
 from enum import Enum
@@ -62,6 +62,8 @@ class UserResponse(BaseModel):
     letterboxd_username: Optional[str] = None
     include_shorts: bool = False
     min_vbs: Optional[int] = None
+    streaming_providers: List[int] = Field(default_factory=list)
+    rss_auto_sync: bool = True
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -70,6 +72,9 @@ class UserPreferencesRequest(BaseModel):
     """Ajustes de descubrimiento. Todo opcional: sólo se aplica lo que llega."""
     include_shorts: Optional[bool] = None
     min_vbs: Optional[conint(ge=0, le=85)] = None
+    country_code: Optional[constr(min_length=2, max_length=2)] = None
+    streaming_providers: Optional[List[StrictInt]] = None
+    rss_auto_sync: Optional[bool] = None
 
 
 class TokenResponse(BaseModel):

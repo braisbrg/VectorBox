@@ -1,6 +1,6 @@
 """Director profile and filmography endpoint (queries Movie.directors without a new table)."""
 import logging
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Literal, Optional
 
 import json
@@ -83,11 +83,24 @@ def director_shape(rows: list, name: str = "") -> dict:
     }
 
 
+def _is_truly_upcoming(row) -> bool:
+    """Guard stale `is_upcoming` flags using real release dates (>30d past = released)."""
+    if not row[8]:
+        return False
+    if len(row) <= 9:
+        return True
+    release_es, release_us, release_ww = row[9], row[10], row[11]
+    known_date = release_es or release_us or release_ww
+    if known_date and known_date < date.today() - timedelta(days=30):
+        return False
+    return True
+
+
 def library_shape(rows: list, global_avg: Optional[float]) -> dict:
     """Tu relación con esta filmografía: vistas, cómo la puntúas y qué te falta.
 
     `rows` es [(tmdb_id, title, year, poster_path, score, rating, is_watched,
-    is_watchlist, is_upcoming), ...] de TODAS sus películas, vistas o no.
+    is_watchlist, is_upcoming, ...optional release dates/votes/runtime/is_liked)].
 
     Puro, para poder comprobarlo sin base de datos.
     """
@@ -95,19 +108,36 @@ def library_shape(rows: list, global_avg: Optional[float]) -> dict:
     ratings = [r[5] for r in seen if r[5] is not None]
     avg = round(sum(ratings) / len(ratings), 2) if ratings else None
 
-    # La mejor que te falta: mayor Q sin ver. Es lo único de este bloque que no
-    # es una estadística sino una recomendación, y es lo que la app hace. Las no
-    # estrenadas quedan fuera: la mejor pendiente de Nolan salía «The Odyssey»
-    # (2026, Q 90.4), que no se puede ver. Siguen contando en el total.
-    unseen = [r for r in rows if not r[6] and r[4] is not None and not r[8]]
-    best = max(unseen, key=lambda r: r[4]) if unseen else None
+    unseen = [
+        r for r in rows
+        if not r[6] and r[4] is not None and not _is_truly_upcoming(r)
+        and not (len(r) > 15 and bool(r[15]))
+    ]
+    feature_unseen = [
+        r for r in unseen
+        if len(r) > 13
+        and (r[12] is None or r[12] >= 50)
+        and (r[13] is None or r[13] <= 0 or r[13] > 40)
+    ]
+    pool_best = feature_unseen or unseen
+    best = max(pool_best, key=lambda r: r[4]) if pool_best else None
+
+    film_states = {}
+    for r in rows:
+        is_liked = bool(r[14]) if len(r) > 14 else False
+        if r[6] or r[7] or r[5] is not None or is_liked:
+            film_states[str(r[0])] = {
+                "seen": bool(r[6]),
+                "rating": float(r[5]) if r[5] is not None else None,
+                "is_watchlist": bool(r[7]),
+                "is_liked": is_liked,
+            }
 
     return {
         "seen": len(seen),
         "rated": len(ratings),
         "watchlisted": sum(1 for r in rows if r[7] and not r[6]),
         "avg_rating": avg,
-        # Sólo con suelo Y con una media global contra la que comparar.
         "vs_your_avg": (
             round(avg - global_avg, 2)
             if avg is not None and global_avg is not None and len(ratings) >= MIN_FILMS_TO_COMPARE
@@ -118,6 +148,7 @@ def library_shape(rows: list, global_avg: Optional[float]) -> dict:
              "poster_path": best[3], "vectorbox_score": best[4]}
             if best else None
         ),
+        "film_states": film_states,
     }
 
 
@@ -244,7 +275,9 @@ async def _build_library(
     lib_rows = (await db.execute(
         select(Movie.tmdb_id, Movie.title, Movie.year, Movie.poster_path,
                Movie.vectorbox_score, UserRating.rating, UserRating.is_watched,
-               UserRating.is_watchlist, Movie.is_upcoming)
+               UserRating.is_watchlist, Movie.is_upcoming,
+               Movie.release_date_es, Movie.release_date_us, Movie.release_date_ww,
+               Movie.vote_count, Movie.runtime, UserRating.is_liked, UserRating.is_rejected)
         .outerjoin(UserRating, and_(
             UserRating.movie_id == Movie.id,
             UserRating.user_id == user_id,

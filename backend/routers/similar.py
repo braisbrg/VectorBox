@@ -43,13 +43,22 @@ SEED_COHERENCE_CUT = 0.58
 
 def blend_queries(vectors: List[np.ndarray]) -> List[list]:
     """The query vectors to search with: one centroid, or one per seed."""
-    unit = [v / np.linalg.norm(v) for v in vectors]
+    unit = []
+    for v in vectors:
+        norm = float(np.linalg.norm(v))
+        if norm > 0:
+            unit.append(v / norm)
+    if not unit:
+        return []
     if len(unit) > 1:
         sims = [float(a @ b) for i, a in enumerate(unit) for b in unit[i + 1:]]
         if sum(sims) / len(sims) < SEED_COHERENCE_CUT:
             return [u.tolist() for u in unit]
     centroid = np.mean(unit, axis=0)
-    return [(centroid / np.linalg.norm(centroid)).tolist()]
+    cnorm = float(np.linalg.norm(centroid))
+    if cnorm <= 0:
+        return [unit[0].tolist()]
+    return [(centroid / cnorm).tolist()]
 
 MIN_VOTE_COUNT = 20  # Keeps obscure arthouse neighbours while VBS>=55 + poster filter phantom stubs
 
@@ -146,6 +155,8 @@ async def get_similar_movies(
         
         if source_movie:
             movie_title, overview, genres = source_movie.title, source_movie.overview, source_movie.genres
+        elif current_user is None:
+            raise HTTPException(status_code=404, detail="Movie not in catalogue")
         else:
             from services.movie_service import MovieService
             movie_service = MovieService(db, tmdb=tmdb)
@@ -170,14 +181,21 @@ async def get_similar_movies(
                 ).tolist(),
             )
 
+        excluded_tmdb_ids: set[int] = set()
+        if current_user is not None:
+            from services.user_library import get_excluded_tmdb_ids
+            excluded_tmdb_ids = await get_excluded_tmdb_ids(db, current_user.user_id)
+
+        qdrant_exclude = sorted({tmdb_id} | excluded_tmdb_ids)
         similar_results = await qdrant.search_similar(
             query_vector=query_vector,
             limit=limit * QUALITY_GATE_OVERFETCH,
             score_threshold=0.0,
+            filters={"exclude_tmdb_ids": qdrant_exclude} if qdrant_exclude else None,
         )
 
         ordered_hits: List[tuple[int, float]] = []
-        seen_ids = {tmdb_id}
+        seen_ids = {tmdb_id} | excluded_tmdb_ids
         for r in similar_results:
             r_tmdb_id = int((r.get("metadata") or {}).get("tmdb_id") or r["movie_id"])
             if r_tmdb_id not in seen_ids:
@@ -191,17 +209,17 @@ async def get_similar_movies(
             if tid in db_movies_map
         ]
 
-        if len(recommendations) < 12:
-            tmdb_recs = await tmdb._make_request(f"/movie/{tmdb_id}/recommendations")
-            if tmdb_recs and tmdb_recs.get("results"):
-                tmdb_results = tmdb_recs["results"][:12]
+        if len(recommendations) < limit:
+            tmdb_recs = await tmdb.get_movie_recommendations(tmdb_id)
+            tmdb_list = (tmdb_recs.get("results") if isinstance(tmdb_recs, dict) else tmdb_recs) or []
+            if tmdb_list:
+                tmdb_results = tmdb_list[: max(limit, 12)]
                 existing_movies_map = {
                     m.tmdb_id: m
                     for m in (
                         await db.execute(
                             select(Movie).where(
                                 Movie.tmdb_id.in_([r["id"] for r in tmdb_results]),
-                                *_SIMILAR_GATE,
                             )
                         )
                     ).scalars().all()
@@ -213,15 +231,28 @@ async def get_similar_movies(
                         continue
                     seen_ids.add(rec_id)
                     local_movie = existing_movies_map.get(rec_id)
-                    if local_movie:
+                    if local_movie is not None:
+                        passes_gate = (
+                            not bool(local_movie.is_excluded)
+                            and not bool(local_movie.is_adult)
+                            and not bool(local_movie.is_upcoming)
+                            and local_movie.year is not None
+                            and (local_movie.vectorbox_score or 0) >= 55
+                            and (local_movie.vote_count or 0) >= MIN_VOTE_COUNT
+                            and local_movie.poster_path is not None
+                        )
+                        if not passes_gate:
+                            continue
                         recommendations.append(_serialize_similar_movie(local_movie, None))
-                    else:
+                    elif not rec.get("adult") and (rec.get("vote_count") or 0) >= MIN_VOTE_COUNT:
                         to_ingest_background.append(rec_id)
+                        rd = rec.get("release_date") or ""
+                        year_val = int(rd[:4]) if len(rd) >= 4 and rd[:4].isdigit() else None
                         recommendations.append({
                             "movie_id": rec_id,
                             "title": rec.get("title"),
                             "poster_path": rec.get("poster_path"),
-                            "year": int(rec["release_date"][:4]) if rec.get("release_date") else None,
+                            "year": year_val,
                             "similarity_score": None,
                             "streaming_providers": [],
                             "overview": rec.get("overview", ""),
@@ -234,7 +265,7 @@ async def get_similar_movies(
                         })
                     if len(recommendations) >= limit:
                         break
-                if to_ingest_background:
+                if current_user is not None and to_ingest_background:
                     background_tasks.add_task(_ingest_similar_background, to_ingest_background, tmdb)
 
         recommendations = recommendations[:limit]
@@ -328,28 +359,37 @@ async def get_similar_multi(
 
     vectors_map = await qdrant.get_vectors_batch(seed_ids)
     
-    # Auto-ingest missing vectors
+    # Only signed-in users may trigger synchronous on-demand seed ingestion (bounded to 1).
     missing_ids = [tid for tid in seed_ids if not vectors_map.get(tid)]
-    if missing_ids:
+    if missing_ids and current_user is not None:
+        to_ingest = missing_ids[:1]
         from services.movie_service import MovieService
         movie_service = MovieService(db, tmdb=tmdb)
         try:
-            for tid in missing_ids:
+            for tid in to_ingest:
                 try:
                     await movie_service.get_or_create_movie(tid)
                 except Exception as e:
                     logger.error(f"Failed to ingest missing seed movie {tid}: {e}")
         finally:
             await movie_service.close()
-        vectors_map.update(await qdrant.get_vectors_batch(missing_ids))
+        vectors_map.update(await qdrant.get_vectors_batch(to_ingest))
 
-    vectors = [np.array(v) for v in vectors_map.values() if v]
+    vectors = [np.array(v) for v in vectors_map.values() if v is not None]
     if not vectors:
         raise HTTPException(status_code=404, detail="No vectors found for provided movies")
 
-    seed_set = set(seed_ids)
+    excluded_tmdb_ids: set[int] = set()
+    if current_user is not None:
+        from services.user_library import get_excluded_tmdb_ids
+        excluded_tmdb_ids = await get_excluded_tmdb_ids(db, current_user.user_id)
+
+    seed_set = set(seed_ids) | excluded_tmdb_ids
     per_anchor = body.limit * QUALITY_GATE_OVERFETCH + len(seed_ids)
     queries = blend_queries(vectors)
+    if not queries:
+        raise HTTPException(status_code=404, detail="No valid vectors found for provided movies")
+    blend_mode = "centroid" if len(queries) == 1 else "rrf"
 
     fused: dict = {}
     cosines: dict = {}
@@ -365,25 +405,35 @@ async def get_similar_multi(
             cosines.setdefault(rid, []).append(r["score"])
 
     ordered_ids: List[int] = sorted(fused, key=lambda i: -fused[i])
+    by_id = await _fetch_gated_similar_movies(db, ordered_ids)
+    gated_ids = [rid for rid in ordered_ids if rid in by_id]
     cand_vecs = (
-        await qdrant.get_vectors_batch(ordered_ids[: body.limit * QUALITY_GATE_OVERFETCH])
-        if len(queries) > 1 and ordered_ids
+        await qdrant.get_vectors_batch(gated_ids[: body.limit * 3])
+        if len(queries) > 1 and gated_ids
         else {}
     )
-    score_by_id = compute_multi_seed_scores(ordered_ids, queries, cosines, cand_vecs)
+    score_by_id = compute_multi_seed_scores(gated_ids, queries, cosines, cand_vecs)
 
-    by_id = await _fetch_gated_similar_movies(db, ordered_ids)
     seed_titles = {
         m.tmdb_id: m.title
         for m in (await db.execute(select(Movie).where(Movie.tmdb_id.in_(seed_ids)))).scalars().all()
     }
-    recs = [
-        _serialize_similar_movie(by_id[rid], round(normalize_film_similarity_score(score_by_id[rid])))
-        for rid in ordered_ids
-        if rid in by_id
-    ][: body.limit]
+    selected_ids = gated_ids[: body.limit]
+    country = (body.country_code or "ES").upper()
+    internal_ids = [by_id[rid].id for rid in selected_ids]
+    provider_service = ProviderService(db, tmdb)
+    providers_map = await provider_service.get_providers_batch(internal_ids, country) if internal_ids else {}
+
+    recs = []
+    for rid in selected_ids:
+        raw_score = score_by_id.get(rid)
+        norm_score = round(normalize_film_similarity_score(raw_score)) if raw_score is not None else None
+        payload = _serialize_similar_movie(by_id[rid], norm_score)
+        payload["streaming_providers"] = [p["provider_name"] for p in providers_map.get(by_id[rid].id, [])][:3]
+        recs.append(payload)
 
     return {
+        "blend_mode": blend_mode,
         "source_movies": [
             {"tmdb_id": tid, "title": seed_titles.get(tid, "Unknown")}
             for tid in seed_ids

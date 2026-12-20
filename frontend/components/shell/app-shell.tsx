@@ -14,6 +14,7 @@ import {
     UserSession,
     getCurrentUser,
     getUsers,
+    updatePreferences,
     FeedItem,
     FeedResponse,
     FilterSearchParams,
@@ -78,7 +79,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     const isImport = pathname === "/import";
     // F8: the rail now returns a SECTIONED filtered feed, not a flat item list.
     const [filteredResults, setFilteredResults] = useState<FeedResponse | null>(null);
-    const [activeMood, setActiveMood] = useState<string | null>(null);
     const [isFiltering, setIsFiltering] = useState(false);
     const usersFetchedRef = useRef(false);
     const onboardingClearedRef = useRef(false);
@@ -154,7 +154,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
         if (!usersFetchedRef.current) {
             usersFetchedRef.current = true;
-            getUsers().then(setUsers).catch((err) => console.error("Failed to fetch users", err));
+            getUsers()
+                .then((list) => {
+                    setUsers(list);
+                    const me = list[0];
+                    if (me?.country_code) setCountryCode(me.country_code.toUpperCase());
+                    if (Array.isArray(me?.streaming_providers)) {
+                        setStreamingProviders(me.streaming_providers);
+                    }
+                })
+                .catch((err) => console.error("Failed to fetch users", err));
         }
     }, [isClerkLoaded, clerkUser, router, handleLogout]);
 
@@ -196,14 +205,33 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         if (filtered.length !== streamingProviders.length) setStreamingProviders(filtered);
     }, [countryCode, streamingProviders]);
 
-    const toggleProvider = useCallback((providerId: number) =>
-        setStreamingProviders((prev) =>
-            prev.includes(providerId) ? prev.filter((id) => id !== providerId) : [...prev, providerId]
-        ), []);
+    const streamingProvidersRef = useRef<number[]>(streamingProviders);
+    useEffect(() => {
+        streamingProvidersRef.current = streamingProviders;
+    }, [streamingProviders]);
+
+    const handleCountryChange = useCallback((code: string) => {
+        const nextCode = code.toUpperCase();
+        const validProviderIds = getProvidersForCountry(nextCode).map((p) => p.id as number);
+        const nextProvs = streamingProvidersRef.current.filter((id) => validProviderIds.includes(id));
+        setCountryCode(nextCode);
+        setStreamingProviders(nextProvs);
+        streamingProvidersRef.current = nextProvs;
+        updatePreferences({ country_code: nextCode, streaming_providers: nextProvs }).catch(() => {});
+    }, []);
+    const toggleProvider = useCallback((providerId: number) => {
+        const prev = streamingProvidersRef.current;
+        const next = prev.includes(providerId) ? prev.filter((id) => id !== providerId) : [...prev, providerId];
+        setStreamingProviders(next);
+        streamingProvidersRef.current = next;
+        updatePreferences({ streaming_providers: next }).catch(() => {});
+    }, []);
     const clearFilters = useCallback(() => {
         setStreamingProviders([]);
+        streamingProvidersRef.current = [];
         setCountryCode("ES");
         setFilteredResults(null);
+        updatePreferences({ country_code: "ES", streaming_providers: [] }).catch(() => {});
     }, []);
     const handleFilterSearch = useCallback(async (params: FilterSearchParams) => {
         setIsFiltering(true);
@@ -213,35 +241,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 countryCode,
                 providers: streamingProviders,
             }));
+        } catch (err) {
+            console.error("Filtered feed failed:", err);
         } finally {
             setIsFiltering(false);
         }
     }, [countryCode, streamingProviders]);
     const clearFilterResults = useCallback(() => {
         setFilteredResults(null);
-        setActiveMood(null);
     }, []);
-
-    // Mood chips ride the SAME filtered-feed path as the rail: one code path, and
-    // the mood cannot end up ranking anything — it only narrows the pool.
-    const setMood = useCallback(async (mood: string | null) => {
-        setActiveMood(mood);
-        if (!mood) {
-            setFilteredResults(null);
-            return;
-        }
-        setIsFiltering(true);
-        try {
-            setFilteredResults(await getFilteredFeed({
-                mood,
-                countryCode,
-                providers: streamingProviders,
-                watchlist: scope === "watchlist",
-            }));
-        } finally {
-            setIsFiltering(false);
-        }
-    }, [countryCode, scope, streamingProviders]);
 
     const inspect = useCallback((movie: FeedItem, sectionId?: string) => setInspectedMovie({ movie, sectionId }), []);
     const closeInspector = useCallback(() => setInspectedMovie(null), []);
@@ -254,7 +262,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             scope,
             countryCode,
             streamingProviders,
-            setCountryCode,
+            setCountryCode: handleCountryChange,
             toggleProvider,
             inspect,
             inspected: inspectedMovie,
@@ -262,8 +270,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             filteredResults,
             isFiltering,
             clearFilterResults,
-            activeMood,
-            setMood,
         };
     }, [
         currentUserSession,
@@ -271,6 +277,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         scope,
         countryCode,
         streamingProviders,
+        handleCountryChange,
         toggleProvider,
         inspect,
         inspectedMovie,
@@ -278,8 +285,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         filteredResults,
         isFiltering,
         clearFilterResults,
-        activeMood,
-        setMood,
     ]);
 
     if (isLoadingAuth) {
@@ -377,7 +382,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         scope={scope}
                         onScopeChange={setScope}
                         countryCode={countryCode}
-                        onCountryChange={setCountryCode}
+                        onCountryChange={handleCountryChange}
                         streamingProviders={streamingProviders}
                         onToggleProvider={toggleProvider}
                         onClearFilters={clearFilters}
@@ -398,7 +403,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         scope={scope}
                         onScopeChange={setScope}
                         countryCode={countryCode}
-                        onCountryChange={setCountryCode}
+                        onCountryChange={handleCountryChange}
                         streamingProviders={streamingProviders}
                         onToggleProvider={toggleProvider}
                         onClearFilters={clearFilters}

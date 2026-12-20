@@ -455,7 +455,9 @@ class QdrantService:
                 # the rail's provider filter is resolved to a film-id set and pushed in
                 # HERE — keeping provider filtering filter-at-source (taste-rank WITHIN
                 # the provider catalogue) instead of a post-filter on a small pool.
-                if "include_tmdb_ids" in filters and filters["include_tmdb_ids"]:
+                if "include_tmdb_ids" in filters:
+                    if not filters["include_tmdb_ids"]:
+                        return []
                     from qdrant_client.models import HasIdCondition
                     must_conditions.append(
                         HasIdCondition(has_id=filters["include_tmdb_ids"])

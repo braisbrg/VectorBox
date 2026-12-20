@@ -111,6 +111,19 @@ class RSSService:
         self.groq_client = create_async_llm_client()
         self.movie_service = MovieService(db, tmdb=self.tmdb, groq_client=self.groq_client)
 
+    async def aclose(self) -> None:
+        """Close owned HTTP/LLM clients so request handlers never leak connections."""
+        if self.movie_service is not None:
+            try:
+                await self.movie_service.close()
+            except Exception:
+                pass
+        if self.groq_client is not None:
+            try:
+                await self.groq_client.close()
+            except Exception:
+                pass
+
     async def fetch_user_rss(self, username: str) -> List[Dict]:
         """
         Fetch and parse Letterboxd RSS feed for a user
@@ -386,19 +399,22 @@ class RSSService:
         return stats
 
     async def _collect_member_profile(
-        self, username: str, sources: Optional[Dict[str, str]]
+        self, username: str, sources: Optional[Dict[str, str]], *, db_user: Optional[User] = None
     ) -> Optional[Dict]:
         """Load one member's taste vector, loved seeds, watchlist IDs, and excluded IDs."""
         from services.user_library import get_watched_tmdb_ids, get_watchlist_tmdb_ids
 
-        user = None
-        if (sources or {}).get(username) != "letterboxd":
+        user = db_user
+        if user is None and (sources or {}).get(username) != "letterboxd":
             user = (await self.db.execute(select(User).where(User.username == username))).scalar_one_or_none()
 
         if user:
             loved_ids = list((await self.db.execute(
                 select(Movie.tmdb_id).join(UserRating)
-                .where(UserRating.user_id == user.id, UserRating.rating >= 4.0)
+                .where(
+                    UserRating.user_id == user.id,
+                    or_(UserRating.rating >= 4.0, UserRating.is_liked.is_(True)),
+                )
                 .order_by(UserRating.watched_date.desc().nulls_last())
                 .limit(300)
             )).scalars().all())
@@ -413,8 +429,13 @@ class RSSService:
                 "vector": user_vector,
                 "watchlist": watchlist_ids,
                 "excluded": watched_ids,
+                "status": "ok" if loved_ids else "low_data",
             }
 
+        return await self._collect_guest_rss_only(username)
+
+    async def _collect_guest_rss_only(self, username: str) -> Optional[Dict]:
+        """Network-only guest RSS collector (safe for parallel asyncio.gather)."""
         try:
             items = await self.fetch_user_rss(username)
             if not items:
@@ -425,6 +446,10 @@ class RSSService:
                 liked = [i for i in rated if i["rating"] >= 3.5]
                 if len(liked) >= 5:
                     target_items = liked
+                else:
+                    target_items = [i for i in target_items if i.get("rating") is None or i["rating"] >= 3.0]
+            else:
+                target_items = [i for i in target_items if i.get("rating") is None or i["rating"] >= 3.0]
             tmdb_ids = [i["tmdb_id"] for i in target_items if i.get("tmdb_id")]
             vectors = await self._fetch_vectors(tmdb_ids) if tmdb_ids else []
             user_vector = np.mean(vectors, axis=0) if vectors else None
@@ -446,6 +471,7 @@ class RSSService:
                 "vector": user_vector,
                 "watchlist": set(),
                 "excluded": {i["tmdb_id"] for i in items if i.get("tmdb_id")},
+                "status": "ok" if tmdb_ids else "low_data",
             }
         except Exception as e:
             logger.error(f"Error processing guest user {username}: {e}")
@@ -458,6 +484,7 @@ class RSSService:
         focus: Optional[str] = None,
         limit: int = 50,
         session_filters: Optional[Dict] = None,
+        member_statuses: Optional[Dict[str, str]] = None,
     ) -> List[Dict]:
         """Group Vibe: fuse per-member ranked lists when neighbor table exists, else centroid fallback."""
         user_data: List[Dict] = []
@@ -466,10 +493,37 @@ class RSSService:
         watchlist_counts: Dict[int, int] = {}
         excluded_ids: set = set()
 
+        db_lookup_names = [u for u in usernames if (sources or {}).get(u) != "letterboxd"]
+        db_users: Dict[str, User] = {}
+        if db_lookup_names:
+            rows = (await self.db.execute(select(User).where(User.username.in_(db_lookup_names)))).scalars().all()
+            db_users = {u.username: u for u in rows}
+
+        profiles: Dict[str, Optional[Dict]] = {}
+        guest_names: List[str] = []
         for username in usernames:
-            profile = await self._collect_member_profile(username, sources)
+            if username in db_users:
+                profiles[username] = await self._collect_member_profile(username, sources, db_user=db_users[username])
+            else:
+                guest_names.append(username)
+
+        if guest_names:
+            guest_results = await asyncio.gather(*[self._collect_guest_rss_only(u) for u in guest_names])
+            for u, prof in zip(guest_names, guest_results):
+                profiles[u] = prof
+
+        valid_members = 0
+        for username in usernames:
+            profile = profiles.get(username)
             if not profile:
+                if member_statuses is not None:
+                    member_statuses[username] = "unavailable"
                 continue
+            status = profile.get("status", "ok")
+            if member_statuses is not None:
+                member_statuses[username] = status
+            if profile["loved"] or profile["vector"] is not None:
+                valid_members += 1
             member_seeds.append({"username": username, "loved": profile["loved"], "user_id": profile["user_id"]})
             watchlist_candidates.update(profile["watchlist"])
             for wid in profile["watchlist"]:
@@ -478,12 +532,12 @@ class RSSService:
             if profile["vector"] is not None:
                 user_data.append({"username": username, "vector": profile["vector"]})
 
-        if not user_data:
+        if valid_members < 2 or not user_data:
             return []
 
         fused = await self._fused_group_recommendations(
             member_seeds, excluded_ids, watchlist_counts, user_data,
-            limit=limit, session_filters=session_filters,
+            limit=limit, session_filters=session_filters, focus=focus,
         )
         if fused is not None:
             return fused
@@ -557,6 +611,7 @@ class RSSService:
         self, member_seeds: List[Dict], excluded_ids: set,
         watchlist_counts: Dict[int, int], user_data: Optional[List[Dict]] = None,
         limit: int = 50, session_filters: Optional[Dict] = None,
+        focus: Optional[str] = None,
     ) -> Optional[List[Dict]]:
         """Rank by fusing one list per member. Returns None when the precomputed
         neighbour table is absent, which hands the caller back to the centroid path.
@@ -685,9 +740,11 @@ class RSSService:
                 len(pool) - len(no_elegibles), len(pool),
             )
 
+        member_weights = [2.0 if (focus and m["username"] == focus) else 1.0 for m in seeds]
         ranked = group_fusion.fuse(
             per_member_lists, quality, runtime, directors_of,
             exclude=excluded_ids | no_elegibles, limit=limit,
+            member_weights=member_weights,
         )
         if not ranked:
             logger.warning("[group-fusion] fusion produced nothing — falling back")
@@ -695,14 +752,12 @@ class RSSService:
 
         # The ORDER is the recommendation; `score` stays the real mean cosine so the
         # UI keeps showing a similarity it can defend rather than a rank in disguise.
-        sims = {}
-        vectors = await self._fetch_vectors(ranked)
-        if vectors and len(vectors) == len(ranked):
-            # Reuse the centroids the caller already built — refetching each
-            # member's 50 vectors here cost one Qdrant round trip per member for
-            # a number that is only ever displayed.
+        sims: Dict[int, List[tuple[str, float]]] = {}
+        vec_map = await self._fetch_vectors_map(ranked)
+        ranked_with_vec = [tid for tid in ranked if tid in vec_map]
+        if ranked_with_vec:
             by_name = {u["username"]: u["vector"] for u in (user_data or [])}
-            centroids = []
+            centroid_entries: List[tuple[str, np.ndarray]] = []
             for m in seeds:
                 c = by_name.get(m["username"])
                 if c is None:
@@ -710,68 +765,112 @@ class RSSService:
                     if not mv:
                         continue
                     c = np.mean(mv, axis=0)
-                centroids.append(c / (np.linalg.norm(c) or 1.0))
-            if centroids:
-                c_mat = np.asarray(centroids, dtype=np.float32)
-                v_mat = np.asarray(vectors, dtype=np.float32)
+                cnorm = float(np.linalg.norm(c))
+                if cnorm > 0:
+                    centroid_entries.append((m["username"], c / cnorm))
+            if centroid_entries:
+                c_mat = np.asarray([c for _, c in centroid_entries], dtype=np.float32)
+                v_mat = np.asarray([vec_map[tid] for tid in ranked_with_vec], dtype=np.float32)
                 v_norms = np.linalg.norm(v_mat, axis=1)
                 v_norms = np.where(v_norms > 0, v_norms, 1.0)
                 sim_mat = (v_mat / v_norms[:, None]) @ c_mat.T
-                for tid, row in zip(ranked, sim_mat):
-                    sims[tid] = [float(s) for s in row]
+                names = [name for name, _ in centroid_entries]
+                for tid, row in zip(ranked_with_vec, sim_mat):
+                    sims[tid] = [(name, float(s)) for name, s in zip(names, row)]
 
         logger.info("[group-fusion] %d members, %d seeds, pool %d -> %d films",
                     len(seeds), len(wanted), len(pool), len(ranked))
         results = []
         for tid in ranked:
-            member_sims = sims.get(tid) or []
+            pairs = sims.get(tid) or []
+            member_sims = [s for _, s in pairs]
             results.append({
                 "tmdb_id": tid,
                 "score": float(np.mean(member_sims)) if member_sims else 0.0,
                 "avg_sim": float(np.mean(member_sims)) if member_sims else 0.0,
                 "min_sim": float(np.min(member_sims)) if member_sims else 0.0,
                 "is_watchlist": watchlist_counts.get(tid, 0) > 0,
-                # Per-member COSINE, same contract as the centroid path. The
-                # ranking mass that actually put the film here would be more
-                # honest, but group-vibe-picker.tsx derives three things from
-                # this field — the predict column, its sort, and the agreement
-                # indicator (`1 - (max - min)`), which reads ~0 the moment the
-                # values are a normalised share instead of a similarity. Changing
-                # the meaning needs the frontend in the same commit.
                 "contributors": [
-                    {"username": m["username"], "score": float(max(0.0, s))}
-                    for m, s in zip(seeds, member_sims)
+                    {"username": uname, "score": float(max(0.0, s))}
+                    for uname, s in pairs
                 ],
             })
         return results
 
+    async def _fetch_vectors_map(self, tmdb_ids: List[int]) -> Dict[int, np.ndarray]:
+        """Fetch Qdrant dense vectors keyed by tmdb_id to preserve exact caller ordering."""
+        vec_map = await self.qdrant.get_vectors_batch(tmdb_ids)
+        return {int(k): np.asarray(v, dtype=np.float32) for k, v in vec_map.items() if v is not None}
+
     async def _fetch_vectors(self, tmdb_ids: List[int]) -> List[np.ndarray]:
         """Fetch Qdrant dense vectors as numpy arrays (wraps batch retriever)."""
-        vec_map = await self.qdrant.get_vectors_batch(tmdb_ids)
-        return [np.array(v) for v in vec_map.values()]
+        return list((await self._fetch_vectors_map(tmdb_ids)).values())
 
-    async def _maybe_fetch_likes_centroid(self, username: str) -> Optional[np.ndarray]:
-        """B-38: build a centroid from `/{user}/likes/films/` for the
-        RSS-only guest branch of group-sync.
+    _LIKES_BG_TASKS: set = set()
+    _LIKES_SEMAPHORE = asyncio.Semaphore(2)
 
-        Gated by a 6h Redis lock (`groupsync:likes_scraped:{username}`) so
-        a single bad actor cannot trigger repeated scrapes by re-hitting
-        `/api/rss/group/vibe`. The computed centroid itself is cached
-        (`groupsync:likes_vector:{username}`) with the same TTL — within
-        the lock window, subsequent group-sync calls hit Redis only.
+    @staticmethod
+    async def _warm_likes_centroid_bg(username: str, cache_key: str, ttl_s: int, qdrant: QdrantService) -> None:
+        """Background likes scraper so group HTTP requests never block on 10 pages + 50 slugs.
 
-        Failures (network, no likes, no resolvable slugs, all films missing
-        from Qdrant) return None — caller treats that as "no enrichment",
-        never as a hard error.
+        Static method on purpose: never captures `self` or a request-scoped DB session.
         """
         import json as _json
         import os
         from services.cache_service import get_shared_redis
         from services.scraper_service import ScraperService
 
+        async with RSSService._LIKES_SEMAPHORE:
+            scraper = ScraperService()
+            tmdb_ids: List[int] = []
+            try:
+                likes = await scraper.scrape_user_likes(username, max_pages=10)
+                if not likes:
+                    logger.info(f"[GroupSync B-38] no likes scraped for {username}")
+                    return
+                for it in likes[:50]:
+                    slug = it.get("film_slug")
+                    if not slug:
+                        continue
+                    tid = await scraper.get_tmdb_id(slug)
+                    if tid is not None:
+                        tmdb_ids.append(tid)
+                    if len(tmdb_ids) >= 50:
+                        break
+                if not tmdb_ids:
+                    logger.info(f"[GroupSync B-38] no likes resolved to tmdb_ids for {username}")
+                    return
+                vec_map = await qdrant.get_vectors_batch(tmdb_ids) if qdrant else {}
+                vectors = [np.asarray(v, dtype=np.float32) for v in vec_map.values() if v is not None]
+                if not vectors:
+                    logger.info(f"[GroupSync B-38] no Qdrant vectors for {username}'s likes")
+                    return
+                centroid = np.mean(vectors, axis=0)
+                norm = float(np.linalg.norm(centroid))
+                if norm == 0:
+                    return
+                centroid = (centroid / norm).astype(np.float32)
+                r = get_shared_redis(os.getenv("REDIS_URL", "redis://redis:6379"))
+                await r.set(cache_key, _json.dumps(centroid.tolist()), ex=ttl_s)
+                logger.info(
+                    f"[GroupSync B-38] likes centroid cached for {username} from {len(tmdb_ids)} films "
+                    f"({len(vectors)} vectors hit)"
+                )
+            except Exception as e:
+                logger.warning(f"[GroupSync B-38] background likes enrichment failed for {username}: {e}")
+            finally:
+                await scraper.close()
+
+    async def _maybe_fetch_likes_centroid(self, username: str) -> Optional[np.ndarray]:
+        """Return cached likes centroid immediately; on cold miss schedule background scrape."""
+        import json as _json
+        import os
+        from services.cache_service import get_shared_redis
+
         r = get_shared_redis(os.getenv("REDIS_URL", "redis://redis:6379"))
-        cache_key = f"groupsync:likes_vector:{username}"
-        lock_key = f"groupsync:likes_scraped:{username}"
+        key_user = username.lower()
+        cache_key = f"groupsync:likes_vector:{key_user}"
+        lock_key = f"groupsync:likes_scraped:{key_user}"
         ttl_s = 6 * 60 * 60
 
         try:
@@ -783,63 +882,17 @@ class RSSService:
                         logger.info(f"[GroupSync B-38] likes-centroid cache hit for {username}")
                         return arr
                 except Exception:
-                    pass  # corrupt cache — fall through to rebuild
+                    pass
 
-            # Lock present but no usable cache → a previous scrape failed,
-            # don't retry until the lock TTL expires.
-            if await r.get(lock_key):
-                logger.info(f"[GroupSync B-38] {username} under cooldown, skipping likes scrape")
+            if not await r.set(lock_key, "1", ex=ttl_s, nx=True):
                 return None
 
-            # Take the lock first so concurrent group-sync calls don't both
-            # scrape. NX makes the SET atomic.
-            await r.set(lock_key, "1", ex=ttl_s, nx=True)
-
-            scraper = ScraperService()
-            tmdb_ids: List[int] = []
-            try:
-                likes = await scraper.scrape_user_likes(username, max_pages=10)
-                if not likes:
-                    logger.info(f"[GroupSync B-38] no likes scraped for {username}")
-                    return None
-                for it in likes[:50]:
-                    slug = it.get("film_slug")
-                    if not slug:
-                        continue
-                    tid = await scraper.get_tmdb_id(slug)
-                    if tid is not None:
-                        tmdb_ids.append(tid)
-                    if len(tmdb_ids) >= 50:
-                        break
-            finally:
-                await scraper.close()
-
-            if not tmdb_ids:
-                logger.info(f"[GroupSync B-38] no likes resolved to tmdb_ids for {username}")
-                return None
-
-            vectors = await self._fetch_vectors(tmdb_ids)
-            if not vectors:
-                logger.info(f"[GroupSync B-38] no Qdrant vectors for {username}'s likes")
-                return None
-
-            centroid = np.mean(vectors, axis=0)
-            norm = float(np.linalg.norm(centroid))
-            if norm == 0:
-                return None
-            centroid = (centroid / norm).astype(np.float32)
-
-            try:
-                await r.set(cache_key, _json.dumps(centroid.tolist()), ex=ttl_s)
-            except Exception as e:
-                logger.warning(f"[GroupSync B-38] cache write failed for {username}: {e}")
-
-            logger.info(
-                f"[GroupSync B-38] likes centroid built for {username} from {len(tmdb_ids)} films "
-                f"({len(vectors)} vectors hit)"
+            task = asyncio.create_task(
+                RSSService._warm_likes_centroid_bg(username, cache_key, ttl_s, self.qdrant)
             )
-            return centroid
-
+            self._LIKES_BG_TASKS.add(task)
+            task.add_done_callback(self._LIKES_BG_TASKS.discard)
+            return None
         except Exception as e:
             logger.warning(f"[GroupSync B-38] likes enrichment failed for {username}: {e}")
             return None

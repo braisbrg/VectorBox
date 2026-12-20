@@ -6,7 +6,7 @@
 // uploadExportZIP + vectorbox_upload_task_id recovery, syncRSS) and the shared
 // useTaskProgress polling. UploadZone itself remains for settings re-upload.
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { m } from "framer-motion";
 import { Loader2, Upload, FileArchive } from "lucide-react";
@@ -15,6 +15,8 @@ import {
     linkLetterboxd,
     uploadExportZIP,
     syncRSS,
+    getRssSyncStatus,
+    updatePreferences,
     getSpace,
     USER_SESSION_KEY,
     UserSession,
@@ -103,12 +105,29 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
     const [isDragging, setIsDragging] = useState(false);
     const [file, setFile] = useState<File | null>(null);
     const [rssAutoSync, setRssAutoSync] = useState(true);
+    const [rssPolling, setRssPolling] = useState(false);
+    const [zipConflict, setZipConflict] = useState<{ reason: string; message: string } | null>(null);
     const [taskId, setTaskId] = useState<string | null>(null);
     const [importKind, setImportKind] = useState<"zip" | "rss" | null>(null);
 
+    useEffect(() => {
+        api.get("/api/users")
+            .then((res) => {
+                const me = res.data?.[0];
+                if (typeof me?.rss_auto_sync === "boolean") setRssAutoSync(me.rss_auto_sync);
+            })
+            .catch(() => {});
+    }, []);
+
+    const handleRssAutoSyncChange = (next: boolean) => {
+        setRssAutoSync(next);
+        updatePreferences({ rss_auto_sync: next }).catch(() => {});
+    };
+
     const uploadMutation = useMutation({
-        mutationFn: (f: File) => uploadExportZIP(f),
+        mutationFn: ({ f, force }: { f: File; force?: boolean }) => uploadExportZIP(f, !!force),
         onSuccess: (data) => {
+            setZipConflict(null);
             setImportKind("zip");
             if (data.task_id) {
                 setTaskId(data.task_id);
@@ -117,16 +136,52 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
             }
             setStep("taste"); // pick tags while the import runs in the background
         },
+        onError: (err: unknown) => {
+            const resp = (err as { response?: { status?: number; data?: { detail?: { reason?: string; message?: string } | string } } })?.response;
+            if (resp?.status === 409 && resp.data?.detail && typeof resp.data.detail === "object") {
+                setZipConflict({
+                    reason: resp.data.detail.reason || "conflict",
+                    message: resp.data.detail.message || t("wiz.import_failed"),
+                });
+            } else {
+                setZipConflict(null);
+            }
+        },
     });
 
     const rssMutation = useMutation({
         mutationFn: (username: string) => syncRSS(username),
-        onSuccess: (data) => {
+        onSuccess: () => {
             setImportKind("rss");
-            if (data.task_id) setTaskId(data.task_id);
+            setRssPolling(true);
             setStep("taste");
         },
     });
+
+    const stepRef = useRef(step);
+    useEffect(() => {
+        stepRef.current = step;
+    }, [step]);
+
+    useEffect(() => {
+        if (!rssPolling) return;
+        let active = true;
+        const timer = setInterval(async () => {
+            try {
+                const st = await getRssSyncStatus();
+                if (!st.syncing && active) {
+                    setRssPolling(false);
+                    if (stepRef.current === "enrich") setStep("ready");
+                }
+            } catch {
+                if (active) setRssPolling(false);
+            }
+        }, 3000);
+        return () => {
+            active = false;
+            clearInterval(timer);
+        };
+    }, [rssPolling]);
 
     // Recover an in-flight upload after a reload (same keys as upload-zone).
     useEffect(() => {
@@ -183,7 +238,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
 
     const startImport = () => {
         if (file) {
-            uploadMutation.mutate(file);
+            uploadMutation.mutate({ f: file });
         } else if (rssAutoSync && linkedHandle) {
             rssMutation.mutate(linkedHandle);
         }
@@ -329,7 +384,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                                     keep pulling new diary entries automatically
                                 </p>
                             </div>
-                            <BracketToggle checked={rssAutoSync} onChange={setRssAutoSync} label="RSS auto-sync" />
+                            <BracketToggle checked={rssAutoSync} onChange={handleRssAutoSyncChange} label="RSS auto-sync" />
                         </div>
                     </div>
 
@@ -350,7 +405,21 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                         </button>
                     </div>
                     {(uploadMutation.isError || rssMutation.isError) && (
-                        <p className="font-mono text-[11px] text-danger">{t("wiz.import_failed")}</p>
+                        zipConflict ? (
+                            <div className="space-y-2 border border-warn/60 bg-warn/10 p-3 font-mono text-[11px] text-fg">
+                                <p>{zipConflict.message}</p>
+                                {zipConflict.reason === "stale_zip" && file && (
+                                    <button
+                                        onClick={() => uploadMutation.mutate({ f: file, force: true })}
+                                        className="border border-primary px-3 py-1 text-[10px] uppercase tracking-[0.08em] text-primary hover:bg-primary hover:text-primary-ink"
+                                    >
+                                        {t("wiz.force_upload")}
+                                    </button>
+                                )}
+                            </div>
+                        ) : (
+                            <p className="font-mono text-[11px] text-danger">{t("wiz.import_failed")}</p>
+                        )
                     )}
                 </m.div>
             )}
@@ -361,8 +430,8 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                     <div className="border border-border-2 bg-bg-2 p-6">
                         <h2 className="font-display text-2xl uppercase tracking-[-0.01em] text-fg">{t("wiz.taste_title")}</h2>
                         <p className="mt-1 font-mono text-[11px] text-fg-3">
-                            tap to toggle · these never show up in your recommendations
-                            {taskId ? " · your import is running in the background" : ""}
+                            {t("wiz.taste_onboarding_note")}
+                            {taskId || rssPolling ? " · your import is running in the background" : ""}
                         </p>
                         <div className="mt-4">
                             <TagSelector value={tagStates} onChange={handleTagChange} />
@@ -373,7 +442,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                             {activeTagCount > 0 ? `${t("wiz.filters_active")}: ${activeTagCount}` : t("wiz.skip_all")}
                         </span>
                         <button
-                            onClick={() => setStep(taskId ? "enrich" : "ready")}
+                            onClick={() => setStep(taskId || rssPolling ? "enrich" : "ready")}
                             className="bg-primary px-6 py-2.5 font-display text-xs font-bold uppercase tracking-[0.08em] text-primary-ink shadow-acid-fg"
                         >
                             continue →
@@ -421,8 +490,13 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                             </button>
                         </div>
                     ) : !taskId ? (
-                        <div className="mt-4 flex items-center justify-between">
-                            <p className="font-mono text-[11px] text-fg-3">no import running — rss rolling sync will fill your library.</p>
+                        <div className="mt-4 flex items-center justify-between gap-3">
+                            <p className="flex items-center gap-2 font-mono text-[11px] text-fg-3">
+                                {rssPolling && <Loader2 className="size-3.5 animate-spin text-primary" />}
+                                {rssPolling
+                                    ? "syncing your public diary and watchlist…"
+                                    : "no import running — rss rolling sync will fill your library."}
+                            </p>
                             <button
                                 onClick={() => setStep("ready")}
                                 className="bg-primary px-4 py-2 font-display text-xs font-bold uppercase text-primary-ink"

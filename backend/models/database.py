@@ -23,17 +23,14 @@ class User(Base):
     
     letterboxd_username = Column(String(50), nullable=True, index=True)  # Linked Letterboxd profile
 
-    # Clerk auth (dual-auth transitional — legacy cookie still works while clerk_user_id is NULL)
+    # Clerk auth
     clerk_user_id = Column(String(255), unique=True, nullable=True, index=True)
     is_anonymous = Column(Boolean, nullable=False, server_default="false")
 
-    # Descubrimiento: si los cortometrajes (<= SHORT_FILM_MAX_RUNTIME) entran en
-    # el feed. Por defecto NO — un corto de 6 minutos compitiendo con un largo en
-    # la misma fila no es una recomendación comparable, y el Q los puntúa igual de
-    # alto (Paperman 93.4, Piper 94.9). Las superficies que el usuario elige
-    # (watchlist, historial, búsqueda por título) los sirven igualmente.
+    # Discovery preferences
     include_shorts = Column(Boolean, nullable=False, server_default="false")
     min_vbs = Column(Integer, nullable=True)  # NULL = adaptive floor min(62, max(45, median(loved_vbs)))
+    rss_auto_sync = Column(Boolean, nullable=False, server_default="true")
 
     # Onboarding (carousel cold-start flow)
     tag_preferences = Column(JSONB, nullable=True)  # {"avoided": [...]}

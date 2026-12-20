@@ -26,6 +26,11 @@ from typing import Any, Dict
 
 import numpy as np
 
+# Gem obscurity thresholds (shared between /me/profile, /me/stats, and /why).
+# 2.6% of catalogue rows have no IMDb count and the TMDB fallback is scaled by 40.
+GEM_IMDB_VOTES = 50_000
+GEM_TMDB_VOTES = GEM_IMDB_VOTES // 40
+
 # ── consulta → película ──────────────────────────────────────────────────────
 # Anclas históricas, NO medidas por percentiles. Se conservan tal cual porque son
 # las que tienen calibrado encima el golden set (nDCG 0.874) y las filas reales
@@ -81,7 +86,7 @@ def normalize_film_similarity_score(score: float) -> float:
       0.77 – 0.85   → 88–98     donde vive el 50% bueno, con sitio para separarse
       > 0.85        → 99        mejor que cualquier vecino observado
 
-    A trozos y por percentiles igual que VBS v2, que es el patrón que este repo ya
+    A trozos y por percentiles igual que VBS v3-B, que es el patrón que este repo ya
     usa para lo mismo: estirar la escala donde está la población.
     """
     if score <= FILM_NOISE_P50:

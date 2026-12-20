@@ -150,7 +150,7 @@ export function FeedHero({ item, onSkip }: { item: FeedItem; onSkip: () => void 
                         <>
                             <HeroLeg label="vibe" value={why.trident.vibe.toFixed(2)} valueCls="text-primary" />
                             <HeroLeg label="auteur" value={why.trident.auteur.toFixed(2)} valueCls="text-accent-purple" />
-                            <HeroLeg label="gems" value={why.trident.gems.toFixed(2)} />
+                            <HeroLeg label="crowd" value={why.trident.crowd.toFixed(2)} />
                             {why.neighbors?.[0] && <HeroLeg label="d" value={why.neighbors[0].dist.toFixed(2)} />}
                         </>
                     )}

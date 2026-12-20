@@ -8,7 +8,7 @@ import logging
 from datetime import datetime
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response
-from sqlalchemy import exists, select, update, delete, func
+from sqlalchemy import case, exists, select, update, delete, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -23,7 +23,7 @@ from dependencies import (
     verify_anon_session,
     ANON_COOKIE_NAME,
 )
-from services.onboarding_service import maybe_complete_onboarding
+from services.onboarding_service import maybe_complete_onboarding, real_onboarding_rating_clause
 from services.qdrant_service import QdrantService
 
 logger = logging.getLogger(__name__)
@@ -42,15 +42,38 @@ async def move_guest_rows(db: AsyncSession, guest_id: int, account_id: int) -> i
     """
     guest = aliased(UserRating)
     same_film = (guest.user_id == guest_id) & (guest.movie_id == UserRating.movie_id)
+    merged_rating = func.coalesce(UserRating.rating, guest.rating)
+    merged_watched = func.coalesce(UserRating.is_watched, False) | func.coalesce(guest.is_watched, False)
+    merged_liked = func.coalesce(UserRating.is_liked, False) | func.coalesce(guest.is_liked, False)
+    merged_has_positive = merged_watched | merged_rating.isnot(None) | merged_liked
+    merged_rejected = case(
+        (merged_has_positive, False),
+        else_=func.coalesce(UserRating.is_rejected, False) | func.coalesce(guest.is_rejected, False),
+    )
+    merged_watchlist = case(
+        (merged_rejected.is_(True), False),
+        else_=func.coalesce(UserRating.is_watchlist, False) | func.coalesce(guest.is_watchlist, False),
+    )
+    # Preserve Letterboxd provenance when either side came from Letterboxd (watch_count > 0).
+    merged_source = case(
+        ((UserRating.source == "letterboxd") | (guest.source == "letterboxd"), "letterboxd"),
+        else_=UserRating.source,
+    )
+    merged_watch_count = func.greatest(
+        func.coalesce(UserRating.watch_count, 0),
+        func.coalesce(guest.watch_count, 0),
+    )
     await db.execute(
         update(UserRating)
         .where(UserRating.user_id == account_id, same_film)
         .values(
-            rating=func.coalesce(UserRating.rating, guest.rating),
-            is_watched=UserRating.is_watched | guest.is_watched,
-            is_liked=UserRating.is_liked | guest.is_liked,
-            is_watchlist=UserRating.is_watchlist | guest.is_watchlist,
-            is_rejected=UserRating.is_rejected | guest.is_rejected,
+            rating=merged_rating,
+            is_watched=merged_watched,
+            is_liked=merged_liked,
+            is_watchlist=merged_watchlist,
+            is_rejected=merged_rejected,
+            source=merged_source,
+            watch_count=merged_watch_count,
         )
         .execution_options(synchronize_session=False)
     )
@@ -144,7 +167,10 @@ async def claim_anonymous(
     ) or 0
     migrated_count = await move_guest_rows(db, anon_user.id, registered_user_id)
     account_rows = await db.scalar(
-        select(func.count(UserRating.id)).where(UserRating.user_id == registered_user_id)
+        select(func.count(UserRating.id)).where(
+            UserRating.user_id == registered_user_id,
+            real_onboarding_rating_clause(),
+        )
     ) or 0
 
     # Copy tag_preferences from anon → registered if registered has none yet.
@@ -164,7 +190,7 @@ async def claim_anonymous(
     if (
         registered_user
         and anon_user.tag_preferences
-        and not registered_user.tag_preferences
+        and not (registered_user.tag_preferences or {}).get("avoided")
     ):
         registered_user.tag_preferences = anon_user.tag_preferences
 

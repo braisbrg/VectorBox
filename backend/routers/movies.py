@@ -21,13 +21,27 @@ logger = logging.getLogger(__name__)
 
 class RateMovieRequest(BaseModel):
     # None preserves existing fields (e.g. watchlist toggle won't wipe is_liked).
-    rating: Optional[confloat(ge=0, le=5)] = None
+    rating: Optional[confloat(ge=0.5, le=5)] = None
     is_watchlist: Optional[bool] = None
     is_liked: Optional[bool] = None
 
 
 def web_rating_upsert(user_id: int, movie_id: int, payload: RateMovieRequest):
     """Upsert UserRating from POST /movies/{id}/rate; watch_count=0 marks app-origin rows."""
+    clears_reject = (
+        payload.rating is not None
+        or bool(payload.is_liked)
+        or bool(payload.is_watchlist)
+    )
+    update_fields = {
+        'rating': payload.rating if payload.rating is not None else UserRating.rating,
+        'is_watchlist': (payload.is_watchlist if payload.is_watchlist is not None
+                         else UserRating.is_watchlist),
+        'is_liked': payload.is_liked if payload.is_liked is not None else UserRating.is_liked,
+        'is_watched': True if payload.rating is not None else UserRating.is_watched,
+    }
+    if clears_reject:
+        update_fields['is_rejected'] = False
     return insert(UserRating).values(
         user_id=user_id,
         movie_id=movie_id,
@@ -35,19 +49,14 @@ def web_rating_upsert(user_id: int, movie_id: int, payload: RateMovieRequest):
         is_watchlist=bool(payload.is_watchlist),
         is_liked=bool(payload.is_liked),
         is_watched=payload.rating is not None,
+        is_rejected=False,
         watched_date=None,  # rating != watch date
         watch_count=0,
         source="app",
         created_at=datetime.now(timezone.utc),
     ).on_conflict_do_update(
         index_elements=['user_id', 'movie_id'],
-        set_={
-            'rating': payload.rating if payload.rating is not None else UserRating.rating,
-            'is_watchlist': (payload.is_watchlist if payload.is_watchlist is not None
-                             else UserRating.is_watchlist),
-            'is_liked': payload.is_liked if payload.is_liked is not None else UserRating.is_liked,
-            'is_watched': True if payload.rating is not None else UserRating.is_watched,
-        },
+        set_=update_fields,
     )
 
 
@@ -216,6 +225,8 @@ async def rate_movie(
         await db.execute(web_rating_upsert(current_user.user_id, movie.id, payload))
         await db.commit()
         await maybe_complete_onboarding(current_user.user_id, db)
+        from services.cache_service import invalidate_user_cache
+        await invalidate_user_cache(current_user.user_id)
 
         return {"status": "success", "message": "Rating updated."}
 

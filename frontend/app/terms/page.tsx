@@ -115,9 +115,11 @@ const SECTIONS: LegalSection[] = [
                     </p>
                     <p className="mb-2">
                         Ratings data is sourced from the{" "}
-                        <a href="https://www.omdbapi.com" className="underline hover:text-primary" target="_blank" rel="noreferrer">OMDb API</a>,
-                        licensed under{" "}
-                        <a href="https://creativecommons.org/licenses/by-nc/4.0/" className="underline hover:text-primary" target="_blank" rel="noreferrer">CC BY-NC 4.0</a>.
+                        <a href="https://www.omdbapi.com" className="underline hover:text-primary" target="_blank" rel="noreferrer">OMDb API</a>{" "}
+                        (licensed under{" "}
+                        <a href="https://creativecommons.org/licenses/by-nc/4.0/" className="underline hover:text-primary" target="_blank" rel="noreferrer">CC BY-NC 4.0</a>)
+                        and aggregate ratings via{" "}
+                        <a href="https://mdblist.com" className="underline hover:text-primary" target="_blank" rel="noreferrer">MDBList</a>.
                     </p>
                     <p>
                         We gratefully acknowledge{" "}
@@ -152,7 +154,7 @@ const SECTIONS: LegalSection[] = [
                 recommendations. To the maximum extent permitted by law, VectorBox shall not be liable for any
                 indirect, incidental, or consequential damages arising from the use of the service. VectorBox
                 also assumes no liability for service interruptions caused by third-party infrastructure
-                providers, including but not limited to Groq, OpenAI, The Movie Database (TMDB), Qdrant, or
+                providers, including but not limited to Google Gemini, Groq, Clerk, The Movie Database (TMDB), OMDb, MDBList, Qdrant, or
                 cloud hosting providers.
             </p>
         ),
@@ -182,7 +184,7 @@ export default function TermsPage() {
     return (
         <LegalShell
             title="Terms of Service"
-            updated="July 14, 2026"
+            updated="December 19, 2026"
             sibling={{ href: "/privacy", label: "Privacy Policy" }}
             sections={SECTIONS}
         />
