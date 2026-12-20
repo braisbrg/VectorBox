@@ -406,6 +406,12 @@ async def sync_user_data(
 
     # Weekly safety-net full scrape catches removals masked by equal additions.
     from services.cache_service import get_shared_redis
+    if user.id in _LOCAL_SYNC_LOCKS:
+        return {
+            "status": "already_running",
+            "stats": {},
+            "message": f"Sync already in progress for {letterboxd_profile}",
+        }
     force_reconcile = False
     lock_token: str | None = uuid.uuid4().hex
     try:
@@ -421,15 +427,9 @@ async def sync_user_data(
         except Exception:
             force_reconcile = False
     except Exception:
-        if user.id in _LOCAL_SYNC_LOCKS:
-            return {
-                "status": "already_running",
-                "stats": {},
-                "message": f"Sync already in progress for {letterboxd_profile}",
-            }
-        _LOCAL_SYNC_LOCKS.add(user.id)
         lock_token = None
 
+    _LOCAL_SYNC_LOCKS.add(user.id)
     background_tasks.add_task(
         _run_sync_background, user.id, letterboxd_profile, tmdb, force_reconcile, lock_token
     )

@@ -103,7 +103,11 @@ async def lifespan(app: FastAPI):
     redis = aioredis.from_url(redis_url, encoding="utf8", decode_responses=True)
     app.state.redis = redis
     _p = urlparse(redis_url)
-    _redis_log = f"{_p.scheme}://{_p.hostname}:{_p.port}" if _p.hostname else _p.scheme
+    if _p.hostname:
+        _host = f"[{_p.hostname}]" if ":" in _p.hostname else _p.hostname
+        _redis_log = f"{_p.scheme}://{_host}:{_p.port}" if _p.port is not None else f"{_p.scheme}://{_host}"
+    else:
+        _redis_log = _p.scheme
     logger.info(f"Redis singleton initialized at {_redis_log}")
     
     # Initialize Qdrant collection using shared singleton (closed in close_services).

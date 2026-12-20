@@ -76,10 +76,7 @@ async def _jittered_sleep(base: float = LETTERBOXD_MIN_DELAY_S) -> None:
 
 
 class ScraperService:
-    """All HTTP traffic to letterboxd.com lives here. Every request goes
-    through `_fetch_with_curl_cffi` (Chrome TLS fingerprint) — plain `httpx`
-    is reserved as a last-ditch fallback if `curl_cffi` is unavailable.
-    """
+    """All HTTP traffic to letterboxd.com lives here, routed through `_fetch_with_curl_cffi`."""
 
     def __init__(self):
         self.headers = LETTERBOXD_HEADERS

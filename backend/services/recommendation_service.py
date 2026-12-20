@@ -283,7 +283,7 @@ class RecommendationService:
         self, tmdb_ids: List[int], anti_vector: Optional[List[float]]
     ) -> Dict[int, float]:
         """Compute cosine similarity of each tmdb_id against `anti_vector`."""
-        if not anti_vector or not tmdb_ids:
+        if anti_vector is None or len(anti_vector) == 0 or not tmdb_ids:
             return {}
         vectors_map = await self.qdrant.get_vectors_batch(tmdb_ids)
         return batch_cosine_similarities(vectors_map, anti_vector)
@@ -313,7 +313,7 @@ class RecommendationService:
             user_id=user_id, db=self.db, filters={**base_filters, **(filters or {})}, limit=50, background_tasks=background_tasks,
         )
         anti_vector = precomputed_anti_vector if precomputed_anti_vector is not UNSET else await self._get_anti_vector(user_id)
-        if anti_vector and raw_recs:
+        if anti_vector is not None and len(anti_vector) > 0 and raw_recs:
             head, tail = raw_recs[:ANTI_VECTOR_BATCH_LIMIT], raw_recs[ANTI_VECTOR_BATCH_LIMIT:]
             if cos_by_id := await self._anti_vector_cosines([r["movie_id"] for r in head], anti_vector):
                 penalized = most_anti_similar(cos_by_id)
@@ -434,7 +434,7 @@ class RecommendationService:
         anti_vector = precomputed_anti_vector if precomputed_anti_vector is not UNSET else await self._get_anti_vector(user_id)
         penalized_tids = set(most_anti_similar(batch_cosine_similarities(
             {m.tmdb_id: vecs_map[m.tmdb_id] for m in filtered if m.tmdb_id in vecs_map}, anti_vector
-        ))) if (anti_vector and filtered) else set()
+        ))) if (anti_vector is not None and len(anti_vector) > 0 and filtered) else set()
         def _auteur_rank_key(m: Movie) -> float:
             score = ((m.vectorbox_score or 70.0) / 100.0) * AUTEUR_VBS_BLEND + (max_sim_by_tid.get(m.tmdb_id, 0.72) if max_sim_by_tid else 0.72) * (1.0 - AUTEUR_VBS_BLEND)
             return score * ANTI_VECTOR_DEMOTE_FACTOR if m.tmdb_id in penalized_tids else score

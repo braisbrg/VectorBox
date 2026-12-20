@@ -458,7 +458,7 @@ class RecommendationEngine:
                 return await self._get_genre_fallback_section(user_id, db, tmdb, seen_ids, country, provider_service, include_shorts=include_shorts)
 
             anti_vector = precomputed_anti_vector if precomputed_anti_vector is not UNSET else await self._get_anti_vector(user_id, db, qdrant)
-            anti_vector_np = np.array(anti_vector) if anti_vector else None
+            anti_vector_np = np.array(anti_vector) if (anti_vector is not None and len(anti_vector) > 0) else None
             anchor_vectors_map = await qdrant.get_vectors_batch([m.tmdb_id for _, _, m in scored_candidates[:10]])
             distinctive_genres = await get_distinctive_user_genres(user_id, db)
 

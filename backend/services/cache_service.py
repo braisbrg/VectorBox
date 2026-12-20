@@ -93,10 +93,13 @@ async def release_lock(r, key: str, token: str) -> bool:
 
 
 _INCR_EXPIRE_LUA = (
-    "local v = redis.call('INCRBY', KEYS[1], ARGV[1]) "
-    "if v == tonumber(ARGV[1]) or redis.call('TTL', KEYS[1]) == -1 then "
+    "local cur = tonumber(redis.call('GET', KEYS[1]) or '0') "
+    "local amt = tonumber(ARGV[1]) "
+    "if cur + amt > tonumber(ARGV[3]) then return 0 end "
+    "local v = redis.call('INCRBY', KEYS[1], amt) "
+    "if v == amt or redis.call('TTL', KEYS[1]) == -1 then "
     "redis.call('EXPIRE', KEYS[1], ARGV[2]) end "
-    "return v"
+    "return 1"
 )
 
 
@@ -114,11 +117,13 @@ async def consume_ingest_budget(
         r = get_shared_redis()
         key = f"ingest_budget:{user_id}"
         if hasattr(r, "eval"):
-            new_val = await r.eval(_INCR_EXPIRE_LUA, 1, key, count, ttl)
-        else:
-            new_val = await r.incrby(key, count)
-            if new_val == count:
-                await r.expire(key, ttl)
+            return bool(await r.eval(_INCR_EXPIRE_LUA, 1, key, count, ttl, limit))
+        cur = int(await r.get(key) or 0) if hasattr(r, "get") else 0
+        if cur + count > limit:
+            return False
+        new_val = await r.incrby(key, count)
+        if new_val == count:
+            await r.expire(key, ttl)
         return int(new_val) <= limit
     except Exception:
         return True

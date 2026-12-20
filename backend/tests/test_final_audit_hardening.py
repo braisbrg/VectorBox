@@ -105,13 +105,17 @@ async def test_consume_ingest_budget_uses_atomic_lua_eval():
     eval_calls = []
 
     class _LuaRedis:
-        async def eval(self, script, numkeys, key, count, ttl):
-            eval_calls.append((numkeys, key, count, ttl, "EXPIRE" in script))
-            return count
+        async def eval(self, script, numkeys, key, count, ttl, limit):
+            eval_calls.append((numkeys, key, count, ttl, limit, "EXPIRE" in script and "GET" in script))
+            return 1 if count <= limit else 0
 
     with patch("services.cache_service.get_shared_redis", return_value=_LuaRedis()):
         assert await consume_ingest_budget(9, count=5, limit=10, ttl=3600) is True
-    assert eval_calls == [(1, "ingest_budget:9", 5, 3600, True)]
+        assert await consume_ingest_budget(9, count=12, limit=10, ttl=3600) is False
+    assert eval_calls == [
+        (1, "ingest_budget:9", 5, 3600, 10, True),
+        (1, "ingest_budget:9", 12, 3600, 10, True),
+    ]
 
 
 @pytest.mark.asyncio

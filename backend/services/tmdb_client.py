@@ -279,8 +279,8 @@ class TMDBClient:
         key = f"tmdb:search_raw:v1:{int(include_adult)}:{q.lower()}"
 
         async def _fetch():
-            res = ((await self._make_request("/search/movie", params)) or {}).get("results") or []
-            return res or None
+            data = await self._make_request("/search/movie", params)
+            return None if data is None else (data.get("results") or [])
 
         return await self._cached_fetch(key, timedelta(days=7), _fetch, default=[])
 
