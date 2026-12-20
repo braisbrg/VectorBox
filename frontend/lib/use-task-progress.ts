@@ -16,6 +16,7 @@ export function useTaskProgress(taskId: string | null, { onComplete, onError }: 
     const [error, setError] = useState<string | null>(null);
     // Refs so the poll interval never re-binds on callback identity changes.
     const cbRef = useRef({ onComplete, onError });
+    const completeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     useEffect(() => {
         cbRef.current = { onComplete, onError };
     });
@@ -27,7 +28,8 @@ export function useTaskProgress(taskId: string | null, { onComplete, onError }: 
             setStatus(result);
             if (result.status === "completed") {
                 // Slight delay for visual feedback before the completion callback.
-                setTimeout(() => cbRef.current.onComplete?.(), 1000);
+                if (completeTimerRef.current) clearTimeout(completeTimerRef.current);
+                completeTimerRef.current = setTimeout(() => cbRef.current.onComplete?.(), 1000);
                 return "stop" as const;
             }
             if (result.status === "failed") {
@@ -53,9 +55,16 @@ export function useTaskProgress(taskId: string | null, { onComplete, onError }: 
             return;
         }
         let stopped = false;
+        let inFlight = false;
         const tick = async () => {
-            const verdict = await poll();
-            if (verdict === "stop") stopped = true;
+            if (stopped || inFlight) return;
+            inFlight = true;
+            try {
+                const verdict = await poll();
+                if (verdict === "stop") stopped = true;
+            } finally {
+                inFlight = false;
+            }
         };
         tick();
         const interval = setInterval(() => {
@@ -65,7 +74,14 @@ export function useTaskProgress(taskId: string | null, { onComplete, onError }: 
             }
             tick();
         }, 500);
-        return () => clearInterval(interval);
+        return () => {
+            stopped = true;
+            clearInterval(interval);
+            if (completeTimerRef.current) {
+                clearTimeout(completeTimerRef.current);
+                completeTimerRef.current = null;
+            }
+        };
     }, [taskId, poll]);
 
     return { status, error };

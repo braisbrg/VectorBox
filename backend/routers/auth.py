@@ -43,16 +43,16 @@ async def move_guest_rows(db: AsyncSession, guest_id: int, account_id: int) -> i
     guest = aliased(UserRating)
     same_film = (guest.user_id == guest_id) & (guest.movie_id == UserRating.movie_id)
     merged_rating = func.coalesce(UserRating.rating, guest.rating)
-    merged_watched = UserRating.is_watched | guest.is_watched
-    merged_liked = UserRating.is_liked | guest.is_liked
-    merged_has_positive = merged_watched | merged_rating.isnot(None)
+    merged_watched = func.coalesce(UserRating.is_watched, False) | func.coalesce(guest.is_watched, False)
+    merged_liked = func.coalesce(UserRating.is_liked, False) | func.coalesce(guest.is_liked, False)
+    merged_has_positive = merged_watched | merged_rating.isnot(None) | merged_liked
     merged_rejected = case(
         (merged_has_positive, False),
-        else_=UserRating.is_rejected | guest.is_rejected,
+        else_=func.coalesce(UserRating.is_rejected, False) | func.coalesce(guest.is_rejected, False),
     )
     merged_watchlist = case(
         (merged_rejected.is_(True), False),
-        else_=UserRating.is_watchlist | guest.is_watchlist,
+        else_=func.coalesce(UserRating.is_watchlist, False) | func.coalesce(guest.is_watchlist, False),
     )
     # Preserve Letterboxd provenance when either side came from Letterboxd (watch_count > 0).
     merged_source = case(

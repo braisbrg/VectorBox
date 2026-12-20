@@ -69,7 +69,7 @@ export default function WhyPage({ params }: { params: Promise<{ id: string }> })
             text: "text-fg-2",
             v: why.trident.crowd,
             active: why.signals_present?.crowd ?? why.trident.crowd > 0,
-            label: why.signals_present?.crowd ? t("why2.crowd_row") : (why.gem ? why.gem.note : t("why2.no_crowd")),
+            label: (why.signals_present?.crowd ?? why.trident.crowd > 0) ? t("why2.crowd_row") : t("why2.no_crowd"),
         },
     ];
 
@@ -166,19 +166,19 @@ export default function WhyPage({ params }: { params: Promise<{ id: string }> })
                                 </div>
                                 <div className="grid grid-cols-2 gap-2 text-[10px] text-fg-2">
                                     <div>
-                                        Letterboxd (40%):{" "}
+                                        Letterboxd ({Math.round(qb.sources.letterboxd.weight * 100)}%):{" "}
                                         <b className="text-fg">{qb.sources.letterboxd.rating != null ? `${qb.sources.letterboxd.rating.toFixed(2)}★` : "—"}</b>
                                     </div>
                                     <div>
-                                        IMDb (25%):{" "}
+                                        IMDb ({Math.round(qb.sources.imdb.weight * 100)}%):{" "}
                                         <b className="text-fg">{qb.sources.imdb.rating != null ? qb.sources.imdb.rating.toFixed(1) : "—"}</b>
                                     </div>
                                     <div>
-                                        Metacritic (20%):{" "}
+                                        Metacritic ({Math.round(qb.sources.metacritic.weight * 100)}%):{" "}
                                         <b className="text-fg">{qb.sources.metacritic.rating != null ? qb.sources.metacritic.rating : "—"}</b>
                                     </div>
                                     <div>
-                                        TMDB (15%):{" "}
+                                        TMDB ({Math.round(qb.sources.tmdb.weight * 100)}%):{" "}
                                         <b className="text-fg">{qb.sources.tmdb.rating != null ? qb.sources.tmdb.rating.toFixed(1) : "—"}</b>
                                     </div>
                                 </div>

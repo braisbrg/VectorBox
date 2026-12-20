@@ -98,7 +98,14 @@ async def _read_cached_trident_signals(user_id: int, movie_id: int) -> dict[str,
                 if isinstance(data, dict) and (target_key in data or movie_id in data):
                     present[signal_name] = True
                     break
-                if isinstance(data, list) and (movie_id in data or target_key in data):
+                if isinstance(data, list) and (
+                    movie_id in data
+                    or target_key in data
+                    or any(
+                        isinstance(e, dict) and e.get("movie_id") in (movie_id, target_key)
+                        for e in data
+                    )
+                ):
                     present[signal_name] = True
                     break
     except Exception:
@@ -185,12 +192,36 @@ async def build_why_explanation(
                 }
             )
 
-        # Anti-vector check against disliked films (<= 2.0★)
+        # Anti-vector check against disliked films (<= 2.0★). For libraries >400 rows,
+        # rated_rows ordered by rating DESC can truncate disliked films completely.
         disliked = [
             (sim, m)
             for sim, r, m in scored
             if r.rating is not None and r.rating <= 2.0
         ]
+        if not disliked and len(rated_rows) >= 400:
+            extra_disliked_rows = (
+                await db.execute(
+                    select(UserRating, Movie)
+                    .join(Movie, Movie.id == UserRating.movie_id)
+                    .where(
+                        UserRating.user_id == user_id,
+                        UserRating.rating.isnot(None),
+                        UserRating.rating <= 2.0,
+                        Movie.tmdb_id != tmdb_id,
+                    )
+                    .order_by(UserRating.rating.asc(), desc(UserRating.watched_date).nullslast())
+                    .limit(60)
+                )
+            ).all()
+            extra_tids = [m.tmdb_id for _, m in extra_disliked_rows if m.tmdb_id not in vec_map]
+            if extra_tids:
+                vec_map.update(await qdrant.get_vectors_batch(extra_tids))
+            disliked = [
+                (_cosine(t, t_norm, vec_map[m.tmdb_id]), m)
+                for _, m in extra_disliked_rows
+                if m.tmdb_id in vec_map
+            ]
         if disliked:
             d_vecs = [np.asarray(vec_map[m.tmdb_id], dtype=np.float32) for _, m in disliked if m.tmdb_id in vec_map]
             if d_vecs:

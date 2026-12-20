@@ -36,7 +36,6 @@ const SECTION_DESCRIPTIONS: Record<string, string> = {
     because_you_watched: "sec_info.because_you_watched",
     niche_picks: "sec_info.niche_picks",
     wildcard: "sec_info.wildcard",
-    random_picks: "sec_info.random_picks",
     hidden_gems: "sec_info.hidden_gems",
     available_now: "sec_info.available_now",
     popular_letterboxd: "sec_info.popular_letterboxd",
@@ -217,9 +216,11 @@ export function FeedContainer({
     const handleForceRefresh = async () => {
         if (isRefreshing) return;
         setIsRefreshing(true);
+        const feedKey = ["feed", userId, scope, countryCode, streamingProviders];
         try {
+            await queryClient.cancelQueries({ queryKey: feedKey });
             const fresh = await getFeed(scope, countryCode, streamingProviders, true);
-            queryClient.setQueryData(["feed", userId, scope, countryCode, streamingProviders], fresh);
+            queryClient.setQueryData(feedKey, fresh);
         } catch (err) {
             console.error("Feed refresh failed:", err);
             queryClient.invalidateQueries({ queryKey: ["feed"] });

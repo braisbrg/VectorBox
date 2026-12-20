@@ -195,6 +195,7 @@ class RecommendationService:
                 "Auteur", "get_signal_b_auteur", user_id,
                 exclude_ids=seen_ids, excluded_movie_ids=excluded_movie_ids,
                 precomputed_anti_vector=precomputed_anti_vector, min_vbs=effective_min_vbs,
+                include_shorts=include_shorts,
             ),
             measure_signal(
                 "C (Crowd)", "get_signal_c_crowd", user_id,
@@ -412,6 +413,7 @@ class RecommendationService:
         excluded_movie_ids: Optional[Set[int]] = None,
         precomputed_anti_vector=None,
         min_vbs: Optional[int] = None,
+        include_shorts: bool = False,
     ) -> List[Movie]:
         with _tracer.start_as_current_span("trident.signal_b.auteur") as span:
             span.set_attribute("user_id", user_id)
@@ -427,6 +429,7 @@ class RecommendationService:
                     "excluded_movie_ids": excluded_movie_ids,
                     "precomputed_anti_vector": precomputed_anti_vector,
                     "min_vbs": eff_min_vbs,
+                    "include_shorts": include_shorts,
                 },
                 self._compute_auteur_signal_raw,
             )
@@ -508,6 +511,7 @@ class RecommendationService:
         excluded_movie_ids: Optional[Set[int]] = None,
         precomputed_anti_vector=None,
         min_vbs: Optional[int] = None,
+        include_shorts: bool = False,
     ) -> List[Movie]:
         from services.recommendation_engine import movie_quality_gate
 
@@ -530,7 +534,7 @@ class RecommendationService:
             await self.db.execute(
                 select(Movie)
                 .where(
-                    *movie_quality_gate(),
+                    *movie_quality_gate(include_shorts=include_shorts),
                     Movie.has_enriched_embedding.is_(True),
                     auteur_vbs_clause,
                     Movie.directors.overlap(top_directors),

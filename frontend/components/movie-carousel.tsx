@@ -1,7 +1,7 @@
 "use client";
 
 import { m, AnimatePresence } from "framer-motion";
-import { getLetterboxdUrl, getWildcardRecommendation, getRandomRecommendation, getHiddenGemsRecommendation, rejectMovie, markWatched, rerollCluster, type FeedItem } from "@/lib/api";
+import { getLetterboxdUrl, getWildcardRecommendation, getHiddenGemsRecommendation, rejectMovie, markWatched, rerollCluster, type FeedItem } from "@/lib/api";
 import { RefreshCw, ChevronLeft, ChevronRight, ChevronDown } from "lucide-react";
 import { useRef, useState, useEffect, useCallback } from "react";
 import { MovieCard } from "@/components/ui/movie-card";
@@ -82,9 +82,8 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
     const handleMarkWatched = useCallback((id: number) => runCardAction(id, markWatched, setWatchedIds), [runCardAction]);
 
     const isWildcard = type === "wildcard" || sectionId === "wildcard" || sectionId?.startsWith("wildcard_");
-    const isRandom = type === "random" || sectionId === "random_picks";
     const isHiddenGems = type === "hidden_gems" || sectionId === "hidden_gems";
-    const showReroll = isWildcard || isRandom || isHiddenGems;
+    const showReroll = isWildcard || isHiddenGems;
 
     const handleReroll = async () => {
         if (isRerolling) return;
@@ -92,9 +91,7 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
         try {
             const fetcher = isWildcard
                 ? getWildcardRecommendation
-                : isRandom
-                  ? getRandomRecommendation
-                  : getHiddenGemsRecommendation;
+                : getHiddenGemsRecommendation;
             const newSection = await fetcher();
             if (newSection && isMounted.current) {
                 setLocalItems(newSection.items);
@@ -144,8 +141,8 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
                                     "flex size-7 items-center justify-center border border-border-2 text-fg-3 transition-colors hover:border-primary hover:text-primary",
                                     isRerolling && "cursor-not-allowed opacity-50",
                                 )}
-                                title={isWildcard ? "Reroll wildcard" : "Get new random picks"}
-                                aria-label={isWildcard ? t("aria.reroll_wildcard") : t("aria.reroll_random")}
+                                title={isWildcard ? "Reroll wildcard" : t("aria.reroll_gems")}
+                                aria-label={isWildcard ? t("aria.reroll_wildcard") : t("aria.reroll_gems")}
                             >
                                 <RefreshCw className={cn("size-3.5", isRerolling && "animate-spin")} />
                             </button>

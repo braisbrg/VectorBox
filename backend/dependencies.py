@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 import httpx
 from fastapi import Request
@@ -464,6 +464,18 @@ async def get_current_user(
         ):
             # Lazy repair: user was provisioned before the email claim arrived.
             await _relink_clerk_user_email(db, user, email, clerk_username)
+
+        now_utc = datetime.now(timezone.utc)
+        last_ts = getattr(user, "last_active_at", None)
+        if last_ts is not None and last_ts.tzinfo is None:
+            last_ts = last_ts.replace(tzinfo=timezone.utc)
+        if last_ts is None or (now_utc - last_ts) > timedelta(hours=6):
+            try:
+                user.last_active_at = now_utc
+                await db.commit()
+            except Exception as e:
+                await db.rollback()
+                logger.debug("Failed to touch last_active_at for user_id=%s: %s", user.id, e)
 
         return await _build_token_response(db, user, bearer)
 

@@ -6,7 +6,7 @@
 // uploadExportZIP + vectorbox_upload_task_id recovery, syncRSS) and the shared
 // useTaskProgress polling. UploadZone itself remains for settings re-upload.
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { m } from "framer-motion";
 import { Loader2, Upload, FileArchive } from "lucide-react";
@@ -158,6 +158,11 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
         },
     });
 
+    const stepRef = useRef(step);
+    useEffect(() => {
+        stepRef.current = step;
+    }, [step]);
+
     useEffect(() => {
         if (!rssPolling) return;
         let active = true;
@@ -166,7 +171,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                 const st = await getRssSyncStatus();
                 if (!st.syncing && active) {
                     setRssPolling(false);
-                    if (step === "enrich") setStep("ready");
+                    if (stepRef.current === "enrich") setStep("ready");
                 }
             } catch {
                 if (active) setRssPolling(false);
@@ -176,7 +181,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
             active = false;
             clearInterval(timer);
         };
-    }, [rssPolling, step]);
+    }, [rssPolling]);
 
     // Recover an in-flight upload after a reload (same keys as upload-zone).
     useEffect(() => {
@@ -425,8 +430,8 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                     <div className="border border-border-2 bg-bg-2 p-6">
                         <h2 className="font-display text-2xl uppercase tracking-[-0.01em] text-fg">{t("wiz.taste_title")}</h2>
                         <p className="mt-1 font-mono text-[11px] text-fg-3">
-                            tap to toggle · these never show up in your recommendations
-                            {taskId ? " · your import is running in the background" : ""}
+                            {t("wiz.taste_onboarding_note")}
+                            {taskId || rssPolling ? " · your import is running in the background" : ""}
                         </p>
                         <div className="mt-4">
                             <TagSelector value={tagStates} onChange={handleTagChange} />
@@ -437,7 +442,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                             {activeTagCount > 0 ? `${t("wiz.filters_active")}: ${activeTagCount}` : t("wiz.skip_all")}
                         </span>
                         <button
-                            onClick={() => setStep(taskId ? "enrich" : "ready")}
+                            onClick={() => setStep(taskId || rssPolling ? "enrich" : "ready")}
                             className="bg-primary px-6 py-2.5 font-display text-xs font-bold uppercase tracking-[0.08em] text-primary-ink shadow-acid-fg"
                         >
                             continue →
@@ -485,8 +490,13 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                             </button>
                         </div>
                     ) : !taskId ? (
-                        <div className="mt-4 flex items-center justify-between">
-                            <p className="font-mono text-[11px] text-fg-3">no import running — rss rolling sync will fill your library.</p>
+                        <div className="mt-4 flex items-center justify-between gap-3">
+                            <p className="flex items-center gap-2 font-mono text-[11px] text-fg-3">
+                                {rssPolling && <Loader2 className="size-3.5 animate-spin text-primary" />}
+                                {rssPolling
+                                    ? "syncing your public diary and watchlist…"
+                                    : "no import running — rss rolling sync will fill your library."}
+                            </p>
                             <button
                                 onClick={() => setStep("ready")}
                                 className="bg-primary px-4 py-2 font-display text-xs font-bold uppercase text-primary-ink"

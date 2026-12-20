@@ -5,9 +5,9 @@ import { useCallback } from "react";
 import { useLanguage } from "@/components/language-provider";
 
 /**
- * 15-tag grid for content preferences.
+ * 11-tag grid for onboarding carousel content preferences.
  * Two-state toggle: neutral ↔ avoided.
- * Used by both /onboarding/tags (localStorage) and Settings (API).
+ * Used during onboarding carousel curation (saved to `tag_preferences.avoided`).
  */
 
 // The tag STRING is the API contract — it's stored in `tag_preferences.avoided`
@@ -122,10 +122,7 @@ export function TagSelector({ value, onChange, compact = false }: TagSelectorPro
                                 ${STATE_STYLES[state]}
                             `}
                         >
-                            {/* La etiqueta ENVUELVE, no se trunca: "basadas en hechos reales"
-                                pide ~195px y la celda da ~180, así que con truncate salía
-                                del botón encima de la vecina (min-width:auto de flex). El
-                                grid iguala la altura de la fila, así que envolver no descuadra. */}
+                            {/* Wrap long labels instead of truncating so neighboring grid buttons never collide. */}
                             <span className="block text-left">{tagLabel(tag, language)}</span>
                         </button>
                     );

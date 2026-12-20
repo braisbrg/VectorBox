@@ -3,6 +3,7 @@ import asyncio
 from datetime import date as _date
 import hashlib
 import logging
+import uuid
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Request, UploadFile
 from sqlalchemy import delete as sa_delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,12 +18,13 @@ from dependencies import (
 from limiter import limiter
 from models.database import User, UserRating, ZipUpload
 from models.schemas import CSVUploadResponse, TokenResponse
-from services.cache_service import invalidate_user_cache
+from services.cache_service import get_shared_redis, invalidate_user_cache
 from services.clustering_service import ClusteringService
 from services.data_processor import DataProcessor
 from services.import_reconcile import stale_movie_ids, untouched_rows
 from services.onboarding_service import maybe_complete_onboarding
 from services.task_store import get_task_store
+from services.user_library import get_user_or_404
 from services.upload_pipeline import (
     create_async_llm_client,
     enrich_user_movies_background,
@@ -54,15 +56,20 @@ async def _enrich_user_movies_background(user_id: int) -> None:
     )
 
 
+_RELEASE_UPLOAD_LOCK_LUA = (
+    "if redis.call('get', KEYS[1]) == ARGV[1] "
+    "then return redis.call('del', KEYS[1]) else return 0 end"
+)
+
+
 async def enrich_movies_background(
     movies_data: list,
     user_id: int,
     task_id: str = None,
     zip_meta: dict | None = None,
+    lock_token: str | None = None,
 ):
     """Background task to resolve, upsert ratings, vectorize, cluster, and invalidate cache."""
-    embedding_service = await get_embedding_service()
-    qdrant = await get_qdrant_service()
     task_store = get_task_store()
     total_movies = len(movies_data)
     CHUNK_SIZE = 50
@@ -71,6 +78,8 @@ async def enrich_movies_background(
         await task_store.update_progress(task_id, 0, f"Starting batch processing of {total_movies} movies...")
 
     try:
+        embedding_service = await get_embedding_service()
+        qdrant = await get_qdrant_service()
         tmdb_client = await get_tmdb_client()
         groq_client = create_async_llm_client()
         unresolved: list = []
@@ -144,6 +153,7 @@ async def enrich_movies_background(
                 try:
                     await maybe_complete_onboarding(user_id, db)
                 except Exception as e:
+                    await db.rollback()
                     logger.warning(f"[onboarding] post-ZIP flag refresh failed for user_id={user_id}: {e}")
 
                 if zip_meta:
@@ -180,6 +190,14 @@ async def enrich_movies_background(
                 await task_store.fail_task(task_id, "Error: Upload processing failed")
             except Exception as progress_err:
                 logger.warning(f"Failed to record upload error state for task {task_id}: {progress_err}")
+    finally:
+        if lock_token:
+            try:
+                await get_shared_redis().eval(
+                    _RELEASE_UPLOAD_LOCK_LUA, 1, f"upload:processing:{user_id}", lock_token
+                )
+            except Exception:
+                pass
 
 
 @router.post("/export", response_model=CSVUploadResponse)
@@ -195,15 +213,7 @@ async def upload_export(
     """Upload Letterboxd export ZIP file (idempotent by SHA-256 and max Watched Date)."""
     user_id = current_user.user_id
     try:
-        user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
-        if not user:
-            user = User(id=user_id, username=f"user_{user_id}")
-            db.add(user)
-            try:
-                await db.commit()
-            except Exception:
-                await db.rollback()
-                raise
+        user = await get_user_or_404(db, user_id)
 
         if not user.letterboxd_username:
             raise HTTPException(status_code=400, detail="Please link your Letterboxd username before uploading.")
@@ -262,6 +272,23 @@ async def upload_export(
                     },
                 )
 
+        lock_token = uuid.uuid4().hex
+        try:
+            r = get_shared_redis()
+            acquired = bool(await r.set(f"upload:processing:{user_id}", lock_token, nx=True, ex=1800))
+            if not acquired:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "reason": "upload_in_progress",
+                        "message": "An export upload is already being processed.",
+                    },
+                )
+        except HTTPException:
+            raise
+        except Exception:
+            lock_token = None
+
         task_store = get_task_store()
         task_id = task_store.generate_task_id()
         await task_store.create_task(task_id, 100, "Preparing upload...", user_id=user_id)
@@ -271,7 +298,9 @@ async def upload_export(
             "films_count": len(movies_data),
             "max_watched_date": zip_max_watched,
         }
-        background_tasks.add_task(enrich_movies_background, movies_data, user_id, task_id, zip_meta)
+        background_tasks.add_task(
+            enrich_movies_background, movies_data, user_id, task_id, zip_meta, lock_token
+        )
         return {
             "status": "processing",
             "message": f"Processing {len(movies_data)} movies from export",

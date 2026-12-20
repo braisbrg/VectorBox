@@ -122,6 +122,7 @@ async def test_group_vibe_empty_returns_object_shape():
     db.execute = AsyncMock(return_value=SimpleNamespace(scalar_one_or_none=lambda: None))
     fake_rss = MagicMock()
     fake_rss.get_group_recommendations_hybrid = AsyncMock(return_value=[])
+    fake_rss.aclose = AsyncMock()
     payload = GroupVibeRequest(usernames=["alice", "bob"], country_code="US")
 
     with patch("routers.rss.RSSService", return_value=fake_rss):
@@ -160,3 +161,85 @@ async def test_feed_service_force_refresh_skips_redis_mget():
             1, "ES", [], MagicMock(), MagicMock(), redis_client=fake_redis, force_refresh=True
         )
     fake_redis.mget.assert_not_called()
+
+
+def test_user_schemas_import_and_reject_bool_providers():
+    from datetime import datetime, timezone
+    from pydantic import ValidationError
+    from models.schemas import UserPreferencesRequest, UserResponse
+
+    u = UserResponse(id=1, username="alice", country_code="ES", created_at=datetime.now(timezone.utc))
+    assert u.streaming_providers == []
+    with pytest.raises(ValidationError):
+        UserPreferencesRequest(streaming_providers=[True])
+
+
+@pytest.mark.asyncio
+async def test_read_cached_trident_signals_handles_list_of_dicts():
+    import json
+    from services.explain_service import _read_cached_trident_signals
+
+    class _FakeRedis:
+        async def scan_iter(self, match, **_kwargs):
+            if ":crowd:" in match:
+                yield b"signal_cache:1:crowd:abc"
+
+        async def get(self, _key):
+            return json.dumps([{"movie_id": 42, "score": 1.0}])
+
+    with patch("services.explain_service.get_shared_redis", return_value=_FakeRedis()):
+        res = await _read_cached_trident_signals(1, 42)
+    assert res == {"vibe": False, "auteur": False, "crowd": True}
+
+
+def test_group_vibe_request_dedupes_handles_and_validates_country():
+    from pydantic import ValidationError
+    from routers.rss import GroupVibeRequest
+
+    req = GroupVibeRequest(usernames=["alice", "bob", "ALICE"], country_code="es")
+    assert req.usernames == ["alice", "bob"]
+    with pytest.raises(ValidationError):
+        GroupVibeRequest(usernames=["alice", "ALICE"])
+    with pytest.raises(ValidationError):
+        GroupVibeRequest(usernames=["alice", "bob"], country_code="1A")
+
+
+def test_parse_provider_ids_rejects_unicode_digits():
+    with pytest.raises(HTTPException) as exc:
+        _parse_provider_ids("8,²")
+    assert exc.value.status_code == 400
+
+
+def test_showcase_host_header_skips_wildcards(monkeypatch):
+    monkeypatch.setenv("TRUSTED_HOSTS", "*.example.com")
+    assert _showcase_host_header() == {}
+    monkeypatch.setenv("TRUSTED_HOSTS", "*.example.com,api.example.com")
+    assert _showcase_host_header() == {"Host": "api.example.com"}
+
+
+@pytest.mark.asyncio
+async def test_get_cached_rank_scans_past_first_unmatched_section():
+    k1 = b"section:v5:1:picked_for_you:US:"
+    k2 = b"section:v5:1:picked_for_you:ES:"
+    s1 = FeedSection(id="picked_for_you", title="US", items=[FeedItem(id=100, title="Other")])
+    s2 = FeedSection(id="picked_for_you", title="ES", items=[FeedItem(id=200, title="Target")])
+
+    class _FakeRedis:
+        async def scan_iter(self, **_kwargs):
+            for k in (k1, k2):
+                yield k
+
+        async def get(self, key):
+            return s1.model_dump_json() if key == k1 else s2.model_dump_json()
+
+    with patch("services.feed_service.get_shared_redis", return_value=_FakeRedis()):
+        assert await get_cached_rank(1, 200) == (1, 1)
+
+
+def test_director_library_shape_excludes_rejected_from_best_unseen():
+    rows = [
+        (1, "Rejected Great", 2020, "/r.jpg", 95.0, None, False, False, False, None, None, None, 1000, 120, False, True),
+        (2, "Good Unseen", 2021, "/g.jpg", 80.0, None, False, False, False, None, None, None, 1000, 110, False, False),
+    ]
+    out = library_shape(rows, 3.8)
+    assert out["best_unseen"]["tmdb_id"] == 2

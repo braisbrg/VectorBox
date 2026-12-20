@@ -193,7 +193,7 @@ def _parse_provider_ids(raw: str | None) -> list[int]:
         token = part.strip()
         if not token:
             continue
-        if not token.isdigit():
+        if not (token.isascii() and token.isdigit()):
             raise HTTPException(status_code=400, detail=f"Invalid provider ID: {token!r}")
         out.append(int(token))
     return out
@@ -578,7 +578,13 @@ async def reject_movie(
     """Mark a movie as 'Not Interested'."""
     movie = await get_movie_by_tmdb_or_404(db, tmdb_id)
     stmt = pg_insert(UserRating).values(
-        user_id=current_user.user_id, movie_id=movie.id, is_rejected=True, is_watched=False, is_watchlist=False
+        user_id=current_user.user_id,
+        movie_id=movie.id,
+        is_rejected=True,
+        is_watched=False,
+        is_watchlist=False,
+        watch_count=0,
+        source="app",
     ).on_conflict_do_update(
         index_elements=[UserRating.user_id, UserRating.movie_id],
         set_={"is_rejected": True, "is_watchlist": False},
@@ -640,6 +646,11 @@ async def mark_watched(
 ):
     """Mark a movie as watched from the web (watch_count=0 sentinel preserves existing watch_count on conflict)."""
     movie = await get_movie_by_tmdb_or_404(db, tmdb_id)
+    is_fresh_web_watch = (
+        UserRating.is_watched.is_(False)
+        & UserRating.rating.is_(None)
+        & UserRating.watched_date.is_(None)
+    )
     stmt = pg_insert(UserRating).values(
         user_id=current_user.user_id, movie_id=movie.id, is_watched=True, watch_count=0, source="app", is_rejected=False
     ).on_conflict_do_update(
@@ -647,7 +658,8 @@ async def mark_watched(
         set_={
             "is_watched": True,
             "is_rejected": False,
-            "source": case((UserRating.watched_date.is_(None), "app"), else_=UserRating.source),
+            "watch_count": case((is_fresh_web_watch, 0), else_=UserRating.watch_count),
+            "source": case((is_fresh_web_watch, "app"), else_=UserRating.source),
         },
     )
     await _execute_flag_upsert(db, background_tasks, current_user.user_id, stmt)

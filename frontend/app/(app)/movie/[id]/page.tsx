@@ -419,9 +419,11 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                                             Q{Math.round(s.vectorbox_score)}
                                         </span>
                                     )}
-                                    <span className="absolute bottom-0 left-0 bg-black/85 px-1.5 py-0.5 font-display text-[9px] text-primary">
-                                        {s.similarity_score}%
-                                    </span>
+                                    {s.similarity_score != null && (
+                                        <span className="absolute bottom-0 left-0 bg-black/85 px-1.5 py-0.5 font-display text-[9px] text-primary">
+                                            {s.similarity_score}%
+                                        </span>
+                                    )}
                                 </div>
                                 <div className="mt-1 line-clamp-2 font-mono text-[10px] leading-tight text-fg transition-colors group-hover:text-primary">{s.title}</div>
                                 <div className="font-mono text-[9px] text-fg-3">{s.year}</div>

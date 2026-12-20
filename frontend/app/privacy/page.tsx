@@ -123,10 +123,11 @@ const SECTIONS: LegalSection[] = [
                 <LegalBox>
                     <p><span className="text-fg-3">Clerk:</span> __session, __clerk_* (HttpOnly, SameSite=Lax — session auth)</p>
                     <p><span className="text-fg-3">Guest onboarding:</span> vb_anon_session (HttpOnly, SameSite=Strict, HMAC-SHA256 — anonymous pre-signup carousel session)</p>
-                    <p><span className="text-fg-3">Duration:</span> Session-based (Clerk) / up to 90 days (anonymous onboarding cleanup)</p>
+                    <p><span className="text-fg-3">Duration:</span> Session-based (Clerk) / up to 30 days (vb_anon_session guest cookie)</p>
                 </LegalBox>
                 <p className={`${MUTED} mt-4`}>
-                    These cookies are used exclusively to maintain your authenticated session via Clerk. They are
+                    These cookies are used exclusively to maintain your authenticated Clerk session or your temporary
+                    anonymous guest onboarding session (<span className="font-mono">vb_anon_session</span>). They are
                     not tracking or analytics cookies. As strictly necessary cookies, they are exempt from consent
                     requirements under GDPR Article 5(3) of the ePrivacy Directive.
                 </p>
@@ -158,8 +159,10 @@ const SECTIONS: LegalSection[] = [
                 </ul>
                 <p className={`${MUTED} mt-4`}>
                     Cross-border transfers rely on Standard Contractual Clauses (SCCs) or the EU-US Data Privacy
-                    Framework where applicable. Only anonymised search query text is sent to LLM providers — no
-                    personal identifiers, usernames, or Letterboxd review text are shared with them.
+                    Framework where applicable. LLM providers receive anonymised natural-language search queries
+                    (Groq/Gemini), public film metadata for cinematic description enrichment (Gemini), and film
+                    titles/genres for taste-cluster labelling (Groq). No personal identifiers, emails, usernames,
+                    or Letterboxd review text are shared with them.
                 </p>
                 <p className={`${MUTED} mt-3`}>
                     For details on how Clerk handles your authentication data, see{" "}
@@ -182,8 +185,9 @@ const SECTIONS: LegalSection[] = [
         body: (
             <p className={P}>
                 Your data is retained for as long as your account remains active. You can permanently delete your
-                account and all associated ratings, clusters, provider selections, and upload records directly
-                from Settings → Privacy (via self-service deletion), or contact{" "}
+                VectorBox profile and all associated ratings, clusters, provider selections, and upload records
+                directly from Settings → Privacy (which also signs you out). To remove your Clerk authentication
+                identity itself, use Clerk account settings or contact{" "}
                 <span className={B}>vectorbox.app@proton.me</span>. Anonymous guest sessions inactive for more
                 than 90 days are purged automatically in production.
             </p>

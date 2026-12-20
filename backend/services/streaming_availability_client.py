@@ -91,8 +91,12 @@ class StreamingAvailabilityClient:
 
     def _registrar_cuota(self, headers) -> None:
         try:
-            self.quota_granted = int(headers.get("X-Quota-Granted", 0)) or self.quota_granted
-            self.quota_used = int(headers.get("X-Quota-Used", 0))
+            raw_granted = headers.get("X-Quota-Granted")
+            if raw_granted is not None:
+                self.quota_granted = int(raw_granted) or self.quota_granted
+            raw_used = headers.get("X-Quota-Used")
+            if raw_used is not None:
+                self.quota_used = int(raw_used)
         except (TypeError, ValueError):
             pass
 

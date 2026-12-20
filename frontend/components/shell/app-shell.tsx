@@ -205,24 +205,30 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         if (filtered.length !== streamingProviders.length) setStreamingProviders(filtered);
     }, [countryCode, streamingProviders]);
 
+    const streamingProvidersRef = useRef<number[]>(streamingProviders);
+    useEffect(() => {
+        streamingProvidersRef.current = streamingProviders;
+    }, [streamingProviders]);
+
     const handleCountryChange = useCallback((code: string) => {
         const nextCode = code.toUpperCase();
         const validProviderIds = getProvidersForCountry(nextCode).map((p) => p.id as number);
+        const nextProvs = streamingProvidersRef.current.filter((id) => validProviderIds.includes(id));
         setCountryCode(nextCode);
-        setStreamingProviders((prev) => {
-            const nextProvs = prev.filter((id) => validProviderIds.includes(id));
-            updatePreferences({ country_code: nextCode, streaming_providers: nextProvs }).catch(() => {});
-            return nextProvs;
-        });
+        setStreamingProviders(nextProvs);
+        streamingProvidersRef.current = nextProvs;
+        updatePreferences({ country_code: nextCode, streaming_providers: nextProvs }).catch(() => {});
     }, []);
-    const toggleProvider = useCallback((providerId: number) =>
-        setStreamingProviders((prev) => {
-            const next = prev.includes(providerId) ? prev.filter((id) => id !== providerId) : [...prev, providerId];
-            updatePreferences({ streaming_providers: next }).catch(() => {});
-            return next;
-        }), []);
+    const toggleProvider = useCallback((providerId: number) => {
+        const prev = streamingProvidersRef.current;
+        const next = prev.includes(providerId) ? prev.filter((id) => id !== providerId) : [...prev, providerId];
+        setStreamingProviders(next);
+        streamingProvidersRef.current = next;
+        updatePreferences({ streaming_providers: next }).catch(() => {});
+    }, []);
     const clearFilters = useCallback(() => {
         setStreamingProviders([]);
+        streamingProvidersRef.current = [];
         setCountryCode("ES");
         setFilteredResults(null);
         updatePreferences({ country_code: "ES", streaming_providers: [] }).catch(() => {});
@@ -235,6 +241,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 countryCode,
                 providers: streamingProviders,
             }));
+        } catch (err) {
+            console.error("Filtered feed failed:", err);
         } finally {
             setIsFiltering(false);
         }

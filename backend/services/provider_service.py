@@ -179,14 +179,12 @@ class ProviderService:
         rows_to_upsert = []
         fetched: Dict[int, List[Dict]] = {}
         for movie, providers_data in zip(movies, tmdb_results):
-            if isinstance(providers_data, Exception) or not providers_data:
-                if isinstance(providers_data, Exception):
-                    logger.error(f"Failed to fetch providers for movie {movie.id}: {providers_data}")
-                if providers_data is None:
-                    continue
-                final_providers: List[Dict] = []
-            else:
-                final_providers = self._extract_flatrate(providers_data)
+            if isinstance(providers_data, Exception):
+                logger.error(f"Failed to fetch providers for movie {movie.id}: {providers_data}")
+                continue
+            if providers_data is None:
+                continue
+            final_providers = self._extract_flatrate(providers_data) if providers_data else []
 
             fetched[movie.id] = final_providers
             rows_to_upsert.append({
@@ -197,20 +195,23 @@ class ProviderService:
             })
 
         if rows_to_upsert:
-            upsert_stmt = insert(MovieAvailability).values(rows_to_upsert)
-            upsert_stmt = upsert_stmt.on_conflict_do_update(
-                index_elements=["movie_id", "country_code"],
-                set_={
-                    "providers": upsert_stmt.excluded.providers,
-                    "last_updated": upsert_stmt.excluded.last_updated,
-                },
-            )
-            try:
-                await self.db.execute(upsert_stmt)
-                await self.db.commit()
-            except Exception as e:
-                await self.db.rollback()
-                logger.error(f"Failed to bulk-upsert providers for {len(rows_to_upsert)} movies: {e}")
+            CHUNK_SIZE = 500
+            for start in range(0, len(rows_to_upsert), CHUNK_SIZE):
+                chunk = rows_to_upsert[start : start + CHUNK_SIZE]
+                upsert_stmt = insert(MovieAvailability).values(chunk)
+                upsert_stmt = upsert_stmt.on_conflict_do_update(
+                    index_elements=["movie_id", "country_code"],
+                    set_={
+                        "providers": upsert_stmt.excluded.providers,
+                        "last_updated": upsert_stmt.excluded.last_updated,
+                    },
+                )
+                try:
+                    await self.db.execute(upsert_stmt)
+                    await self.db.commit()
+                except Exception as e:
+                    await self.db.rollback()
+                    logger.error(f"Failed to bulk-upsert providers for {len(chunk)} movies: {e}")
 
         return fetched
 
@@ -224,6 +225,7 @@ class ProviderService:
         """Get providers for multiple movies with stale-while-revalidate off-request refresh."""
         if not movie_ids:
             return {}
+        movie_ids = list(dict.fromkeys(movie_ids))
         country_code = (country_code or "ES").upper()
 
         stmt = select(MovieAvailability).where(
@@ -262,15 +264,17 @@ class ProviderService:
         Save providers data directly (without fetching).
         Used during ingestion when data is pre-fetched via super-request.
         """
-        # Deduplicate and Format
+        country_code = (country_code or "ES").upper()
+        # Deduplicate and Format (dropping noisy aggregator/channel rows)
         providers_list = []
         for p in providers_raw:
-             # JustWatch raw format usually has provider_id, provider_name
-             providers_list.append({
+            if es_ruido(p.get("provider_name")):
+                continue
+            providers_list.append({
                 "provider_id": p["provider_id"],
                 "provider_name": p["provider_name"]
             })
-            
+
         unique_providers = {p["provider_id"]: p for p in providers_list}.values()
         final_providers = list(unique_providers)
 
@@ -286,6 +290,8 @@ class ProviderService:
         )
         try:
             await self.db.execute(stmt)
+            await self.db.commit()
         except Exception as e:
+            await self.db.rollback()
             logger.error(f"Failed to save providers via upsert: {e}")
             raise

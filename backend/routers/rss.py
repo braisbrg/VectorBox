@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Request
 from sqlalchemy.orm import Session
 from sqlalchemy import select, func
 from typing import List, Dict
-from pydantic import BaseModel, Field, conlist, constr
+from pydantic import BaseModel, Field, conlist, constr, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.database import User, Movie, UserRating
@@ -19,6 +19,7 @@ from dependencies import get_tmdb_client, get_current_user, get_qdrant_service
 from limiter import limiter
 import logging
 import os
+import uuid
 from difflib import SequenceMatcher
 from typing import Optional
 
@@ -143,8 +144,24 @@ class GroupVibeRequest(BaseModel):
     # es una petición, es un error, y vale más un 422 que una lista vacía sin motivo.
     year_min: Optional[int] = Field(None, ge=1800, le=2100)
     year_max: Optional[int] = Field(None, ge=1800, le=2100)
-    country_code: constr(min_length=2, max_length=2) = "ES"
+    country_code: constr(min_length=2, max_length=2, pattern=r"^[A-Za-z]{2}$") = "ES"
     min_score: Optional[float] = Field(None, ge=0, le=100)
+
+    @field_validator("usernames")
+    @classmethod
+    def _dedupe_usernames(cls, values: List[str]) -> List[str]:
+        seen: set[str] = set()
+        out: List[str] = []
+        for raw in values:
+            handle = raw.strip()
+            key = handle.lower()
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            out.append(handle)
+        if len(out) < 2:
+            raise ValueError("Provide at least 2 distinct Letterboxd handles")
+        return out
 
 async def _invalidate_feed_cache(user_id: int) -> None:
     """Delete all cached feed keys for this user after RSS sync or upload."""
@@ -272,14 +289,25 @@ async def _resolve_watchlist_tmdb_id(item: dict, scraper: ScraperService, tmdb: 
     return tmdb_id
 
 
+_RELEASE_LOCK_LUA = (
+    "if redis.call('get', KEYS[1]) == ARGV[1] "
+    "then return redis.call('del', KEYS[1]) else return 0 end"
+)
+
+
 async def _run_sync_background(
-    user_id: int, letterboxd_profile: str, tmdb: TMDBClient, force_reconcile: bool = False
+    user_id: int,
+    letterboxd_profile: str,
+    tmdb: TMDBClient,
+    force_reconcile: bool = False,
+    lock_token: str | None = None,
 ) -> None:
     """Background task — owns its own session. Never re-raises."""
     from config import AsyncSessionLocal
     from services.cache_service import get_shared_redis
 
     async with AsyncSessionLocal() as db:
+        rss_service = None
         try:
             rss_service = RSSService(db, tmdb=tmdb)
             await rss_service.sync_user_rss(letterboxd_profile, user_id)
@@ -380,8 +408,14 @@ async def _run_sync_background(
         except Exception as e:
             logger.error(f"Background sync failed for user_id={user_id}: {e}")
         finally:
+            if rss_service is not None:
+                await rss_service.aclose()
             try:
-                await get_shared_redis().delete(f"rss:syncing:{user_id}")
+                r = get_shared_redis()
+                if lock_token:
+                    await r.eval(_RELEASE_LOCK_LUA, 1, f"rss:syncing:{user_id}", lock_token)
+                else:
+                    await r.delete(f"rss:syncing:{user_id}")
             except Exception:
                 pass
 
@@ -433,9 +467,10 @@ async def sync_user_data(
     # the backstop for the rare irresolvable-masked case.
     from services.cache_service import get_shared_redis
     force_reconcile = False
+    lock_token = uuid.uuid4().hex
     try:
         r = get_shared_redis()
-        if not await r.set(f"rss:syncing:{user.id}", "1", nx=True, ex=600):
+        if not await r.set(f"rss:syncing:{user.id}", lock_token, nx=True, ex=600):
             return {
                 "status": "already_running",
                 "stats": {},
@@ -443,9 +478,11 @@ async def sync_user_data(
             }
         force_reconcile = bool(await r.set(f"rss:reconcile:{user.id}", "1", nx=True, ex=604800))
     except Exception:
-        pass
+        lock_token = None
 
-    background_tasks.add_task(_run_sync_background, user.id, letterboxd_profile, tmdb, force_reconcile)
+    background_tasks.add_task(
+        _run_sync_background, user.id, letterboxd_profile, tmdb, force_reconcile, lock_token
+    )
 
     return {
         "status": "started",
@@ -475,28 +512,30 @@ async def get_group_recommendations(
     handle. Auth (Depends) + the 10/min rate limit stay.
     """
     rss_service = RSSService(db, tmdb=tmdb, qdrant=qdrant)
-
-    # Get Hybrid Recommendations
-    # Más candidatos SÓLO cuando hay filtros que puedan agotarlos. Sin filtros, los
-    # 50 de siempre: el coste extra no compra nada y esta ruta ya es la más lenta.
-    hay_filtros = bool(
-        payload.max_runtime or payload.providers
-        or payload.year_min or payload.year_max or payload.min_score is not None
-    )
-    member_statuses: Dict[str, str] = {}
-    scored_results = await rss_service.get_group_recommendations_hybrid(
-        payload.usernames, sources=payload.sources, focus=payload.focus,
-        limit=200 if hay_filtros else 50,
-        # En ORIGEN, como las filas anchas del feed: la fusión excluye lo no elegible
-        # Year/score/runtime filter at source before fusion; providers stay a post-filter.
-        session_filters={
-            "year_min": payload.year_min,
-            "year_max": payload.year_max,
-            "min_score": payload.min_score,
-            "max_runtime": payload.max_runtime,
-        } if hay_filtros else None,
-        member_statuses=member_statuses,
-    )
+    try:
+        # Get Hybrid Recommendations
+        # Más candidatos SÓLO cuando hay filtros que puedan agotarlos. Sin filtros, los
+        # 50 de siempre: el coste extra no compra nada y esta ruta ya es la más lenta.
+        hay_filtros = bool(
+            payload.max_runtime or payload.providers
+            or payload.year_min or payload.year_max or payload.min_score is not None
+        )
+        member_statuses: Dict[str, str] = {}
+        scored_results = await rss_service.get_group_recommendations_hybrid(
+            payload.usernames, sources=payload.sources, focus=payload.focus,
+            limit=200 if hay_filtros else 50,
+            # En ORIGEN, como las filas anchas del feed: la fusión excluye lo no elegible
+            # Year/score/runtime filter at source before fusion; providers stay a post-filter.
+            session_filters={
+                "year_min": payload.year_min,
+                "year_max": payload.year_max,
+                "min_score": payload.min_score,
+                "max_runtime": payload.max_runtime,
+            } if hay_filtros else None,
+            member_statuses=member_statuses,
+        )
+    finally:
+        await rss_service.aclose()
 
     # Member summaries (DB members get real counts; the rest are RSS guests).
     members = []

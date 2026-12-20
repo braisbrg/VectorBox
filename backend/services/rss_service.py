@@ -111,6 +111,19 @@ class RSSService:
         self.groq_client = create_async_llm_client()
         self.movie_service = MovieService(db, tmdb=self.tmdb, groq_client=self.groq_client)
 
+    async def aclose(self) -> None:
+        """Close owned HTTP/LLM clients so request handlers never leak connections."""
+        if self.movie_service is not None:
+            try:
+                await self.movie_service.close()
+            except Exception:
+                pass
+        if self.groq_client is not None:
+            try:
+                await self.groq_client.close()
+            except Exception:
+                pass
+
     async def fetch_user_rss(self, username: str) -> List[Dict]:
         """
         Fetch and parse Letterboxd RSS feed for a user
@@ -794,52 +807,59 @@ class RSSService:
         return list((await self._fetch_vectors_map(tmdb_ids)).values())
 
     _LIKES_BG_TASKS: set = set()
+    _LIKES_SEMAPHORE = asyncio.Semaphore(2)
 
-    async def _warm_likes_centroid_bg(self, username: str, cache_key: str, ttl_s: int) -> None:
-        """Background likes scraper so group HTTP requests never block on 10 pages + 50 slugs."""
+    @staticmethod
+    async def _warm_likes_centroid_bg(username: str, cache_key: str, ttl_s: int, qdrant: QdrantService) -> None:
+        """Background likes scraper so group HTTP requests never block on 10 pages + 50 slugs.
+
+        Static method on purpose: never captures `self` or a request-scoped DB session.
+        """
         import json as _json
         import os
         from services.cache_service import get_shared_redis
         from services.scraper_service import ScraperService
 
-        scraper = ScraperService()
-        tmdb_ids: List[int] = []
-        try:
-            likes = await scraper.scrape_user_likes(username, max_pages=10)
-            if not likes:
-                logger.info(f"[GroupSync B-38] no likes scraped for {username}")
-                return
-            for it in likes[:50]:
-                slug = it.get("film_slug")
-                if not slug:
-                    continue
-                tid = await scraper.get_tmdb_id(slug)
-                if tid is not None:
-                    tmdb_ids.append(tid)
-                if len(tmdb_ids) >= 50:
-                    break
-            if not tmdb_ids:
-                logger.info(f"[GroupSync B-38] no likes resolved to tmdb_ids for {username}")
-                return
-            vectors = await self._fetch_vectors(tmdb_ids)
-            if not vectors:
-                logger.info(f"[GroupSync B-38] no Qdrant vectors for {username}'s likes")
-                return
-            centroid = np.mean(vectors, axis=0)
-            norm = float(np.linalg.norm(centroid))
-            if norm == 0:
-                return
-            centroid = (centroid / norm).astype(np.float32)
-            r = get_shared_redis(os.getenv("REDIS_URL", "redis://redis:6379"))
-            await r.set(cache_key, _json.dumps(centroid.tolist()), ex=ttl_s)
-            logger.info(
-                f"[GroupSync B-38] likes centroid cached for {username} from {len(tmdb_ids)} films "
-                f"({len(vectors)} vectors hit)"
-            )
-        except Exception as e:
-            logger.warning(f"[GroupSync B-38] background likes enrichment failed for {username}: {e}")
-        finally:
-            await scraper.close()
+        async with RSSService._LIKES_SEMAPHORE:
+            scraper = ScraperService()
+            tmdb_ids: List[int] = []
+            try:
+                likes = await scraper.scrape_user_likes(username, max_pages=10)
+                if not likes:
+                    logger.info(f"[GroupSync B-38] no likes scraped for {username}")
+                    return
+                for it in likes[:50]:
+                    slug = it.get("film_slug")
+                    if not slug:
+                        continue
+                    tid = await scraper.get_tmdb_id(slug)
+                    if tid is not None:
+                        tmdb_ids.append(tid)
+                    if len(tmdb_ids) >= 50:
+                        break
+                if not tmdb_ids:
+                    logger.info(f"[GroupSync B-38] no likes resolved to tmdb_ids for {username}")
+                    return
+                vec_map = await qdrant.get_vectors_batch(tmdb_ids) if qdrant else {}
+                vectors = [np.asarray(v, dtype=np.float32) for v in vec_map.values() if v is not None]
+                if not vectors:
+                    logger.info(f"[GroupSync B-38] no Qdrant vectors for {username}'s likes")
+                    return
+                centroid = np.mean(vectors, axis=0)
+                norm = float(np.linalg.norm(centroid))
+                if norm == 0:
+                    return
+                centroid = (centroid / norm).astype(np.float32)
+                r = get_shared_redis(os.getenv("REDIS_URL", "redis://redis:6379"))
+                await r.set(cache_key, _json.dumps(centroid.tolist()), ex=ttl_s)
+                logger.info(
+                    f"[GroupSync B-38] likes centroid cached for {username} from {len(tmdb_ids)} films "
+                    f"({len(vectors)} vectors hit)"
+                )
+            except Exception as e:
+                logger.warning(f"[GroupSync B-38] background likes enrichment failed for {username}: {e}")
+            finally:
+                await scraper.close()
 
     async def _maybe_fetch_likes_centroid(self, username: str) -> Optional[np.ndarray]:
         """Return cached likes centroid immediately; on cold miss schedule background scrape."""
@@ -866,7 +886,9 @@ class RSSService:
             if not await r.set(lock_key, "1", ex=ttl_s, nx=True):
                 return None
 
-            task = asyncio.create_task(self._warm_likes_centroid_bg(username, cache_key, ttl_s))
+            task = asyncio.create_task(
+                RSSService._warm_likes_centroid_bg(username, cache_key, ttl_s, self.qdrant)
+            )
             self._LIKES_BG_TASKS.add(task)
             task.add_done_callback(self._LIKES_BG_TASKS.discard)
             return None

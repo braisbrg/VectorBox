@@ -181,16 +181,18 @@ async def get_similar_movies(
                 ).tolist(),
             )
 
-        similar_results = await qdrant.search_similar(
-            query_vector=query_vector,
-            limit=limit * QUALITY_GATE_OVERFETCH,
-            score_threshold=0.0,
-        )
-
         excluded_tmdb_ids: set[int] = set()
         if current_user is not None:
             from services.user_library import get_excluded_tmdb_ids
             excluded_tmdb_ids = await get_excluded_tmdb_ids(db, current_user.user_id)
+
+        qdrant_exclude = sorted({tmdb_id} | excluded_tmdb_ids)
+        similar_results = await qdrant.search_similar(
+            query_vector=query_vector,
+            limit=limit * QUALITY_GATE_OVERFETCH,
+            score_threshold=0.0,
+            filters={"exclude_tmdb_ids": qdrant_exclude} if qdrant_exclude else None,
+        )
 
         ordered_hits: List[tuple[int, float]] = []
         seen_ids = {tmdb_id} | excluded_tmdb_ids
@@ -207,22 +209,21 @@ async def get_similar_movies(
             if tid in db_movies_map
         ]
 
-        if len(recommendations) < 12:
-            tmdb_recs = await tmdb._make_request(f"/movie/{tmdb_id}/recommendations")
+        if len(recommendations) < limit:
+            tmdb_recs = await tmdb.get_movie_recommendations(tmdb_id)
             if tmdb_recs and tmdb_recs.get("results"):
-                tmdb_results = tmdb_recs["results"][:12]
+                tmdb_results = tmdb_recs["results"][: max(limit, 12)]
                 existing_movies_map = {
                     m.tmdb_id: m
                     for m in (
                         await db.execute(
                             select(Movie).where(
                                 Movie.tmdb_id.in_([r["id"] for r in tmdb_results]),
-                                *_SIMILAR_GATE,
-                                Movie.vectorbox_score >= 55,
                             )
                         )
                     ).scalars().all()
                 }
+                _unreleased_statuses = ("Upcoming", "Planned", "In Production", "Post Production", "Rumored")
                 to_ingest_background: List[int] = []
                 for rec in tmdb_results:
                     rec_id = rec["id"]
@@ -230,15 +231,28 @@ async def get_similar_movies(
                         continue
                     seen_ids.add(rec_id)
                     local_movie = existing_movies_map.get(rec_id)
-                    if local_movie:
+                    if local_movie is not None:
+                        passes_gate = (
+                            not bool(local_movie.is_excluded)
+                            and not bool(local_movie.is_adult)
+                            and (local_movie.vectorbox_score or 0) >= 55
+                            and (local_movie.runtime is None or local_movie.runtime <= 0 or local_movie.runtime > 40)
+                            and local_movie.status not in _unreleased_statuses
+                            and (local_movie.vote_count or 0) >= MIN_VOTE_COUNT
+                            and local_movie.poster_path is not None
+                        )
+                        if not passes_gate:
+                            continue
                         recommendations.append(_serialize_similar_movie(local_movie, None))
                     elif not rec.get("adult") and (rec.get("vote_count") or 0) >= MIN_VOTE_COUNT:
                         to_ingest_background.append(rec_id)
+                        rd = rec.get("release_date") or ""
+                        year_val = int(rd[:4]) if len(rd) >= 4 and rd[:4].isdigit() else None
                         recommendations.append({
                             "movie_id": rec_id,
                             "title": rec.get("title"),
                             "poster_path": rec.get("poster_path"),
-                            "year": int(rec["release_date"][:4]) if rec.get("release_date") else None,
+                            "year": year_val,
                             "similarity_score": None,
                             "streaming_providers": [],
                             "overview": rec.get("overview", ""),
@@ -251,7 +265,7 @@ async def get_similar_movies(
                         })
                     if len(recommendations) >= limit:
                         break
-                if to_ingest_background:
+                if current_user is not None and to_ingest_background:
                     background_tasks.add_task(_ingest_similar_background, to_ingest_background, tmdb)
 
         recommendations = recommendations[:limit]
@@ -361,7 +375,7 @@ async def get_similar_multi(
             await movie_service.close()
         vectors_map.update(await qdrant.get_vectors_batch(to_ingest))
 
-    vectors = [np.array(v) for v in vectors_map.values() if v]
+    vectors = [np.array(v) for v in vectors_map.values() if v is not None]
     if not vectors:
         raise HTTPException(status_code=404, detail="No vectors found for provided movies")
 

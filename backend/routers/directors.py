@@ -108,7 +108,11 @@ def library_shape(rows: list, global_avg: Optional[float]) -> dict:
     ratings = [r[5] for r in seen if r[5] is not None]
     avg = round(sum(ratings) / len(ratings), 2) if ratings else None
 
-    unseen = [r for r in rows if not r[6] and r[4] is not None and not _is_truly_upcoming(r)]
+    unseen = [
+        r for r in rows
+        if not r[6] and r[4] is not None and not _is_truly_upcoming(r)
+        and not (len(r) > 15 and bool(r[15]))
+    ]
     feature_unseen = [
         r for r in unseen
         if len(r) > 13
@@ -273,7 +277,7 @@ async def _build_library(
                Movie.vectorbox_score, UserRating.rating, UserRating.is_watched,
                UserRating.is_watchlist, Movie.is_upcoming,
                Movie.release_date_es, Movie.release_date_us, Movie.release_date_ww,
-               Movie.vote_count, Movie.runtime, UserRating.is_liked)
+               Movie.vote_count, Movie.runtime, UserRating.is_liked, UserRating.is_rejected)
         .outerjoin(UserRating, and_(
             UserRating.movie_id == Movie.id,
             UserRating.user_id == user_id,

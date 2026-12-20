@@ -655,19 +655,21 @@ export function PairCardModal({
     data,
     you,
     peer,
+    countryCode = "ES",
     onClose,
 }: {
     /** Group response fallback (used until the dedicated pair run resolves). */
     data: GroupVibeResponse;
     you: string;
     peer: string;
+    countryCode?: string;
     onClose: () => void;
 }) {
     const { t } = useLanguage();
     const loadingRef = useRef<HTMLDivElement>(null);
     const { data: pairData, isLoading } = useQuery({
-        queryKey: ["pair-vibe", you, peer],
-        queryFn: () => getGroupVibe([you, peer], {}),
+        queryKey: ["pair-vibe", you, peer, countryCode],
+        queryFn: () => getGroupVibe([you, peer], { countryCode }),
         staleTime: 10 * 60 * 1000,
         retry: 1,
     });

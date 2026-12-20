@@ -27,12 +27,13 @@ async def run_trending_update():
 
 
 def _showcase_host_header() -> dict[str, str]:
-    """Pick a Host header allowed by TRUSTED_HOSTS so loopback self-calls never 400."""
+    """Pick a concrete Host header allowed by TRUSTED_HOSTS so loopback self-calls never 400."""
     raw = os.getenv("TRUSTED_HOSTS", "")
     hosts = [h.strip() for h in raw.split(",") if h.strip()]
     if not hosts or "*" in hosts or "localhost" in hosts or "127.0.0.1" in hosts:
         return {}
-    return {"Host": hosts[0]}
+    concrete = [h for h in hosts if "*" not in h]
+    return {"Host": concrete[0]} if concrete else {}
 
 async def warm_showcase_if_cold():
     """Rellena las filas del showcase que estén FRÍAS. Nada más.
@@ -94,6 +95,7 @@ async def run_anonymous_cleanup():
 
 async def run_rss_auto_sync():
     """Lightweight daily RSS sync for recently active linked users."""
+    import uuid
     from sqlalchemy import select
     from config import AsyncSessionLocal
     from models.database import User
@@ -123,17 +125,17 @@ async def run_rss_auto_sync():
         tmdb = TMDBClient()
         try:
             for idx, (uid, lb_user) in enumerate(rows):
-                acquired = False
-                try:
-                    acquired = bool(await r.set(f"rss:syncing:{uid}", "1", nx=True, ex=600))
-                except Exception:
-                    acquired = True
-                if not acquired:
-                    continue
                 if idx:
                     await asyncio.sleep(5)
+                lock_token = uuid.uuid4().hex
                 try:
-                    await _run_sync_background(uid, lb_user, tmdb, force_reconcile=False)
+                    acquired = bool(await r.set(f"rss:syncing:{uid}", lock_token, nx=True, ex=600))
+                except Exception:
+                    acquired = False
+                if not acquired:
+                    continue
+                try:
+                    await _run_sync_background(uid, lb_user, tmdb, force_reconcile=False, lock_token=lock_token)
                 except Exception as e:
                     logger.warning("[rss-auto-sync] user_id=%s failed: %s", uid, e)
         finally:

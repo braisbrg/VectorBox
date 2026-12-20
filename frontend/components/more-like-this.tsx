@@ -77,9 +77,7 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
             return res.data;
         },
         onSuccess: (data) => {
-            if (data.blend_mode === "rrf" || data.blend_mode === "centroid") {
-                setBlendMode(data.blend_mode);
-            }
+            setBlendMode(data.blend_mode === "rrf" ? "rrf" : "centroid");
             const map = new Map<number, SimilarRec>();
             (data.recommendations || []).forEach((r: SimilarRec) => {
                 if (!map.has(r.movie_id)) map.set(r.movie_id, r);

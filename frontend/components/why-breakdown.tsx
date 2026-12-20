@@ -71,7 +71,11 @@ const EN_WHY: Record<string, string> = {
 };
 export function dominantReason(why: WhyBreakdown, t?: (k: string) => string): React.ReactNode {
     const tr = (k: string) => (t ? t(k) : (EN_WHY[k] ?? k));
-    const { trident, neighbors, director, cluster, gem } = why;
+    const { trident, neighbors, director, cluster } = why;
+    const total = trident.vibe + trident.auteur + trident.crowd;
+    if (total <= 0) {
+        return <>{t ? t("why.no_signals") : "Not enough vector or signal data yet to explain this pick."}</>;
+    }
     const dom =
         trident.vibe >= trident.auteur && trident.vibe >= trident.crowd
             ? "vibe"
@@ -92,13 +96,6 @@ export function dominantReason(why: WhyBreakdown, t?: (k: string) => string): Re
             <>
                 <b className="text-accent-purple">auteur</b> {tr("why.auteur_1")} <b className="text-fg">{director}</b>{" "}
                 {tr("why.auteur_2")} {cl}.
-            </>
-        );
-    }
-    if (gem) {
-        return (
-            <>
-                <b className="text-primary">gems</b> {tr("why.gems_1")} {cl}.
             </>
         );
     }
@@ -224,10 +221,8 @@ export function ContributionCards({ why }: { why: WhyBreakdown }) {
             active: why.signals_present?.crowd ?? why.trident.crowd > 0,
             border: "border-t-fg-2",
             text: "text-fg-2",
-            note: why.signals_present?.crowd ? (
+            note: (why.signals_present?.crowd ?? why.trident.crowd > 0) ? (
                 <>{t("why2.crowd_row")}</>
-            ) : why.gem ? (
-                <>{why.gem.note}.</>
             ) : (
                 <>{t("why2.no_crowd")}</>
             ),

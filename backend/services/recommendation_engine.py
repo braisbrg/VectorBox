@@ -268,8 +268,11 @@ def _movie_filter_clauses(filters: Dict = None) -> list:
     if not filters:
         return []
     clauses = _common_movie_clauses(filters)
-    if filters.get("include_tmdb_ids"):
-        clauses.append(Movie.tmdb_id.in_(filters["include_tmdb_ids"]))
+    if "include_tmdb_ids" in filters:
+        if not filters["include_tmdb_ids"]:
+            clauses.append(Movie.id == -1)
+        else:
+            clauses.append(Movie.tmdb_id.in_(filters["include_tmdb_ids"]))
     return clauses
 
 
@@ -1106,6 +1109,7 @@ class RecommendationEngine:
                             "min_vectorbox_score": thresholds["min_score"],
                             "min_vote_count": thresholds["min_votes"],
                             **({"exclude_tmdb_ids": list(seen_ids)} if seen_ids else {}),
+                            **({k: v for k, v in (filters or {}).items() if k == "include_tmdb_ids" or k.startswith("mood_")}),
                         },
                     )
                     affinity_ids = [int((h.get("metadata") or {}).get("tmdb_id") or h["movie_id"]) for h in hits]
@@ -1573,7 +1577,15 @@ class RecommendationEngine:
                 return m.release_date_es
             if cc == "US":
                 return m.release_date_us
-            return m.release_date_ww
+            raw = (getattr(m, "release_dates", None) or {}).get(cc)
+            if not raw:
+                return None
+            if isinstance(raw, date):
+                return raw
+            try:
+                return date.fromisoformat(str(raw)[:10])
+            except (ValueError, TypeError):
+                return None
 
         def _release(m):
             return _local_release(m) or m.release_date_ww

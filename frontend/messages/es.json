@@ -19,7 +19,6 @@
     "niche_picks": "Nicho a medida",
     "hidden_gems": "Joyas Ocultas",
     "wildcard": "Fuera de tu Zona",
-    "random_picks": "Al Azar",
     "group_vibe": "Grupo",
     "picked_for_you": "Seleccionado Para Ti",
     "watchlist_top_rated": "Mejor Valoradas en tu Lista",
@@ -208,7 +207,8 @@
     "zoom_in": "Acercar",
     "zoom_out": "Alejar",
     "zoom_fit": "Restablecer zoom",
-    "space_canvas": "Mapa interactivo de constelación de gustos"
+    "space_canvas": "Mapa interactivo de constelación de gustos",
+    "reroll_gems": "Mostrar otras joyas ocultas"
   },
   "web_watches": {
     "title": "VISTAS EN LA WEB",
@@ -373,7 +373,9 @@
     "similarity": "Similitud",
     "matches_cluster": "Encaja en el clúster:",
     "anchored_to": "Anclada a:",
-    "cluster_pill": "clúster"
+    "cluster_pill": "clúster",
+    "crowd_1": "coincidió vía recomendaciones de audiencia TMDB dentro del clúster",
+    "no_signals": "Aún no hay suficientes señales vectoriales para explicar esta recomendación."
   },
   "insp": {
     "available_on": "DISPONIBLE_EN",
@@ -451,12 +453,6 @@
     "vibe_row": "vecina vectorial en tu espacio de gustos de 768 dimensiones",
     "no_auteur": "sin coincidencia de director con tus películas de 4★+",
     "no_gem": "muy vista — sin bonus de joya",
-    "preset_as_ranked": "según el ranking",
-    "preset_vibe": "más vibe",
-    "preset_auteur": "más autor",
-    "preset_gems": "cazagemas",
-    "preset_balanced": "equilibrado",
-    "reweight_hint": "reajusta el trident para ver cómo cambiaría la composición de esta película:",
     "signal_active": "activa",
     "signal_off": "inactiva",
     "crowd_row": "Coincide mediante recomendaciones de audiencia de TMDB desde tus favoritas.",
@@ -545,8 +541,6 @@
     "region_note": "Determina el catálogo de plataformas y las ventanas de estreno.",
     "active_providers": "plataformas activas",
     "active_providers_note": "Alimenta Disponible ahora y Se va pronto, se guarda en tu cuenta y preselecciona el filtro del rail derecho.",
-    "content_prefs": "preferencias de contenido",
-    "content_prefs_note": "Toca para alternar: neutral → me gusta → evitar. Las preferencias moldean tus recomendaciones.",
     "shorts": "cortometrajes",
     "shorts_note": "Las películas de 40 minutos o menos se quedan fuera de tu feed por defecto: puntúan como un largo pero no se ven como uno. Se pueden buscar igual, y siguen funcionando en tu watchlist y tu historial en cualquier caso.",
     "shorts_label": "incluir cortos en mi feed",
@@ -555,9 +549,13 @@
     "providers_none": "sin filtro — todos los servicios",
     "providers_active": "{n} activos · usados en Disponible ahora, Se va pronto y filtros opcionales del feed",
     "delete_title": "borrar cuenta",
-    "delete_note": "Borra de forma permanente tu cuenta, valoraciones, clusters, plataformas y registros de subida de VectorBox.",
+    "delete_note": "Borra permanentemente tu perfil de VectorBox, notas, clústeres, plataformas e historial de subidas, y cierra tu sesión. Para borrar también tu identidad de acceso en Clerk, usa los ajustes de cuenta de Clerk o escribe a vectorbox.app@proton.me.",
     "delete_cta": "borrar mi cuenta",
-    "delete_confirm": "confirmar borrado permanente"
+    "delete_confirm": "confirmar borrado permanente",
+    "unlink_lbxd": "desvincular letterboxd",
+    "unlink_lbxd_confirm": "confirmar desvinculación",
+    "unlink_lbxd_done": "Letterboxd desvinculado.",
+    "rss_already_running": "Ya hay una sincronización en curso — vuelve en un momento."
   },
   "wiz": {
     "identify_title": "Identifícate",
@@ -578,7 +576,8 @@
     "step_taste": "gusto",
     "step_enrich": "enriquecer",
     "step_ready": "listo",
-    "force_upload": "subir igualmente"
+    "force_upload": "subir igualmente",
+    "taste_onboarding_note": "pulsa para marcar · oculta estos títulos en el carrusel inicial de onboarding"
   },
   "land": {
     "group": "Una película en la que cuatro estéis de acuerdo",
@@ -717,7 +716,6 @@
     "niche_picks": "Un tema evocador rotativo, filtrado a películas coherentes de género y bien valoradas.",
     "hidden_gems": "Películas aclamadas con poco público que probablemente te perdiste.",
     "wildcard": "Una elección inesperada fuera de tus clústeres habituales — descubrir por encima de acertar.",
-    "random_picks": "Una tirada aleatoria de películas muy bien valoradas del catálogo.",
     "available_now": "Películas de tu watchlist disponibles ahora en tus plataformas.",
     "popular_letterboxd": "Las películas más vistas esta semana en Letterboxd, con su nota de la comunidad.",
     "auteur": "Más de un director que puntúas alto.",

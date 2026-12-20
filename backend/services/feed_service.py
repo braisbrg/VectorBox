@@ -93,7 +93,7 @@ DEDUP_ORDER = (
 
 
 def _section_key(user_id: int, section_id: str, country_code: str, prov_str: str) -> str:
-    return f"section:{FEED_CACHE_VERSION}:{user_id}:{section_id}:{country_code}:{prov_str}"
+    return f"section:{FEED_CACHE_VERSION}:{user_id}:{section_id}:{(country_code or 'ES').upper()}:{prov_str}"
 
 
 async def _get_cached_section(
@@ -166,7 +166,6 @@ async def get_cached_rank(user_id: int, tmdb_id: int) -> Optional[tuple[int, int
             for idx, item in enumerate(section.items):
                 if item.id == tmdb_id:
                     return idx + 1, len(section.items)
-            return None
         return None
     except Exception:
         return None
@@ -510,7 +509,7 @@ class FeedService:
                     wl_ids = set(await get_watchlist_tmdb_ids(session, user_id))
                 conjuntos.append(wl_ids)
 
-        search_filters = {"include_tmdb_ids": list(set.intersection(*conjuntos))} if conjuntos else None
+        search_filters = {"include_tmdb_ids": sorted(set.intersection(*conjuntos))} if conjuntos else None
         mood_at_source = {k: v for k, v in (filters or {}).items() if k.startswith("mood_")}
         if mood_at_source:
             search_filters = {**(search_filters or {}), **mood_at_source}
@@ -625,13 +624,13 @@ class FeedService:
                 unique_items = unique_items[:cap]
             keep = len(unique_items) >= MIN_FILTERED_SECTION_ITEMS if is_filtered else bool(unique_items)
             if keep:
-                section.items = unique_items
-                deduped_by_id[sid] = section
+                deduped_by_id[sid] = section.model_copy(update={"items": unique_items})
 
         final_sections = [deduped_by_id[sid] for sid in DISPLAY_ORDER if sid in deduped_by_id]
 
         if r and len(final_sections) >= 3:
-            for section in final_sections:
-                await _cache_section(r, user_id, section, country_code, prov_str)
+            for sid in deduped_by_id:
+                if sid not in prefetched:
+                    await _cache_section(r, user_id, by_id[sid], country_code, prov_str)
 
         return FeedResponse(feed=final_sections, status="ok")

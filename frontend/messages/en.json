@@ -24,7 +24,6 @@
     "cult_actor": "Cast Picks",
     "remember": "From Your Vault",
     "wildcard": "Outside Your Comfort Zone",
-    "random_picks": "Random Picks",
     "group_vibe": "Group Sync",
     "picked_for_you": "Picked For You",
     "watchlist_top_rated": "Top Rated in Your Watchlist",
@@ -208,7 +207,8 @@
     "zoom_in": "Zoom in",
     "zoom_out": "Zoom out",
     "zoom_fit": "Reset zoom",
-    "space_canvas": "Interactive taste constellation map"
+    "space_canvas": "Interactive taste constellation map",
+    "reroll_gems": "Show different hidden gems"
   },
   "web_watches": {
     "title": "WEB WATCHES",
@@ -373,7 +373,9 @@
     "similarity": "Similarity",
     "matches_cluster": "Matches cluster:",
     "anchored_to": "Anchored to:",
-    "cluster_pill": "cluster"
+    "cluster_pill": "cluster",
+    "crowd_1": "matched via TMDB audience recommendations inside cluster",
+    "no_signals": "Not enough vector or signal data yet to explain this pick."
   },
   "insp": {
     "available_on": "AVAILABLE_ON",
@@ -451,12 +453,6 @@
     "vibe_row": "vector neighbor in your 768-d taste embedding",
     "no_auteur": "no auteur overlap with your 4★+ films",
     "no_gem": "widely seen — no gem boost",
-    "preset_as_ranked": "as ranked",
-    "preset_vibe": "vibe-heavy",
-    "preset_auteur": "auteur-heavy",
-    "preset_gems": "gem-hunter",
-    "preset_balanced": "balanced",
-    "reweight_hint": "re-weight the trident to see how this film's composition would shift:",
     "signal_active": "active",
     "signal_off": "inactive",
     "crowd_row": "Matched through TMDB audience recommendations from your top films.",
@@ -545,8 +541,6 @@
     "region_note": "Determines the provider catalog and release windows.",
     "active_providers": "active providers",
     "active_providers_note": "Powers Available Now & Leaving Soon, persists to your account, and pre-selects the right-rail filter picker.",
-    "content_prefs": "content preferences",
-    "content_prefs_note": "Tap to cycle: neutral → like → avoid. Preferences shape your recommendations.",
     "shorts": "short films",
     "shorts_note": "Films of 40 minutes or less are left out of your feed by default — they score like features but don't watch like them. They stay searchable and keep working in your watchlist and history either way.",
     "shorts_label": "include shorts in my feed",
@@ -555,9 +549,13 @@
     "providers_none": "no filter — showing all services",
     "providers_active": "{n} active · used by Available Now, Leaving Soon, and optional feed filtering",
     "delete_title": "delete account",
-    "delete_note": "Permanently erase your account, ratings, clusters, provider selections, and upload records from VectorBox.",
+    "delete_note": "Permanently deletes your VectorBox profile, ratings, clusters, provider selections, and upload records, and signs you out. To delete your Clerk authentication record itself, use Clerk account settings or email vectorbox.app@proton.me.",
     "delete_cta": "delete my account",
-    "delete_confirm": "confirm permanent delete"
+    "delete_confirm": "confirm permanent delete",
+    "unlink_lbxd": "unlink letterboxd",
+    "unlink_lbxd_confirm": "confirm unlink",
+    "unlink_lbxd_done": "Letterboxd unlinked.",
+    "rss_already_running": "A sync is already running — check back in a moment."
   },
   "wiz": {
     "identify_title": "Identify yourself",
@@ -578,7 +576,8 @@
     "step_taste": "taste",
     "step_enrich": "enrich",
     "step_ready": "ready",
-    "force_upload": "upload anyway"
+    "force_upload": "upload anyway",
+    "taste_onboarding_note": "tap to toggle · hides matching titles from the initial onboarding carousel"
   },
   "land": {
     "group": "Find one film four people will agree on",
@@ -717,7 +716,6 @@
     "niche_picks": "A rotating evocative theme, filtered to genre-coherent, well-rated films.",
     "hidden_gems": "Critically loved films with a small audience that you likely missed.",
     "wildcard": "An unexpected pick outside your usual clusters — discovery over precision.",
-    "random_picks": "A fresh random draw of highly-rated films from the catalogue.",
     "available_now": "Films from your watchlist currently streaming on your providers.",
     "popular_letterboxd": "This week's most-watched films on Letterboxd, with their community rating.",
     "auteur": "More from a director you rate highly.",

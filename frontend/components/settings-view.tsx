@@ -15,7 +15,7 @@ import { Loader2, RefreshCw, Undo2 } from "lucide-react";
 import { useLanguage } from "@/components/language-provider";
 import { LanguageToggle } from "@/components/language-toggle";
 import { APP_VERSION } from "@/lib/version";
-import { syncRSS, VectorboxUser, getRejectedMovies, unrejectMovie, getTMDBImageUrl, USER_SESSION_KEY, deleteAccount, api } from "@/lib/api";
+import { syncRSS, unlinkLetterboxd, VectorboxUser, getRejectedMovies, unrejectMovie, getTMDBImageUrl, USER_SESSION_KEY, deleteAccount, api } from "@/lib/api";
 import { UploadZone } from "@/components/upload-zone";
 import { WebWatchesPanel } from "@/components/web-watches-panel";
 import { useVectorboxLogout } from "@/hooks/useVectorboxLogout";
@@ -90,7 +90,7 @@ export function SettingsView() {
                     id: Number(user.id),
                     username: user.username ?? "",
                     has_data: user.has_data ?? true,
-                    letterboxd_username: user.letterboxd_username ?? null,
+                    letterboxd_username: user.letterboxd_username ?? undefined,
                 });
             }
         } catch {
@@ -133,9 +133,39 @@ export function SettingsView() {
         setCustom(v);
     };
 
+    const [confirmUnlink, setConfirmUnlink] = useState(false);
+
+    const unlinkMutation = useMutation({
+        mutationFn: () => unlinkLetterboxd(),
+        onSuccess: () => {
+            setLetterboxdUsername(null);
+            setConfirmUnlink(false);
+            setCurrentUser((prev) => (prev ? { ...prev, letterboxd_username: undefined } : prev));
+            try {
+                const raw = localStorage.getItem(USER_SESSION_KEY);
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    localStorage.setItem(USER_SESSION_KEY, JSON.stringify({ ...parsed, letterboxd_username: null }));
+                }
+            } catch {
+                // ignore storage errors
+            }
+            setSyncMessage({ type: "success", text: t("setb.unlink_lbxd_done") });
+            queryClient.invalidateQueries({ queryKey: ["feed"] });
+            queryClient.invalidateQueries({ queryKey: ["profile"] });
+        },
+        onError: (error: Error) => setSyncMessage({ type: "error", text: error.message || "Failed to unlink Letterboxd." }),
+    });
+
     const syncMutation = useMutation({
         mutationFn: (username: string) => syncRSS(username),
-        onSuccess: () => setSyncMessage({ type: "success", text: "Sync started — your feed will update shortly." }),
+        onSuccess: (data) => {
+            if (data?.status === "already_running") {
+                setSyncMessage({ type: "success", text: t("setb.rss_already_running") });
+                return;
+            }
+            setSyncMessage({ type: "success", text: "Sync started — your feed will update shortly." });
+        },
         onError: (error: Error) => setSyncMessage({ type: "error", text: error.message || "Sync failed. Please try again." }),
     });
 
@@ -201,6 +231,36 @@ export function SettingsView() {
                                         letterboxd ·{" "}
                                         <span className="text-fg">{letterboxdUsername ? `@${letterboxdUsername}` : t("ui.not_linked")}</span>
                                     </div>
+                                    {letterboxdUsername && (
+                                        <div className="pt-2">
+                                            {!confirmUnlink ? (
+                                                <button
+                                                    onClick={() => setConfirmUnlink(true)}
+                                                    className="border border-border-2 px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.06em] text-fg-2 transition-colors hover:border-danger hover:text-danger"
+                                                >
+                                                    {t("setb.unlink_lbxd")}
+                                                </button>
+                                            ) : (
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <button
+                                                        onClick={() => unlinkMutation.mutate()}
+                                                        disabled={unlinkMutation.isPending}
+                                                        className="inline-flex items-center gap-1.5 border border-danger bg-danger px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-bg disabled:opacity-50"
+                                                    >
+                                                        {unlinkMutation.isPending && <Loader2 className="size-3 animate-spin" />}
+                                                        {t("setb.unlink_lbxd_confirm")}
+                                                    </button>
+                                                    <button
+                                                        onClick={() => setConfirmUnlink(false)}
+                                                        disabled={unlinkMutation.isPending}
+                                                        className="border border-border-2 px-3 py-1.5 font-mono text-[10px] uppercase text-fg-2 hover:text-fg"
+                                                    >
+                                                        {t("ui.cancel")}
+                                                    </button>
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
                                 </div>
                             </Section>
                             <Section title={t("setb.session")}>
@@ -569,11 +629,16 @@ function DeleteAccountSection() {
         setError(false);
         try {
             await deleteAccount();
-            await handleLogout();
         } catch (e) {
             console.error("Failed to delete account:", e);
             setError(true);
             setDeleting(false);
+            return;
+        }
+        try {
+            await handleLogout();
+        } catch {
+            window.location.href = "/";
         }
     };
 

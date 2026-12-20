@@ -1,7 +1,7 @@
 """
 Pydantic schemas for request/response validation with security constraints
 """
-from pydantic import BaseModel, ConfigDict, constr, conint, confloat
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, constr, conint, confloat
 from typing import Optional, List, Dict
 from datetime import datetime
 from enum import Enum
@@ -73,7 +73,7 @@ class UserPreferencesRequest(BaseModel):
     include_shorts: Optional[bool] = None
     min_vbs: Optional[conint(ge=0, le=85)] = None
     country_code: Optional[constr(min_length=2, max_length=2)] = None
-    streaming_providers: Optional[List[int]] = None
+    streaming_providers: Optional[List[StrictInt]] = None
     rss_auto_sync: Optional[bool] = None
 
 

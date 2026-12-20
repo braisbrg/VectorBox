@@ -34,7 +34,7 @@ def trident_legs(loved: list, loved_director_counts: dict) -> dict:
     """{vibe, auteur, gems} — a PARTITION of the films you loved, so the three
     legs sum to 1 and every film lands in exactly one bucket, cheapest signal
     first: a director you love repeatedly, else an obscure find, else theme.
-    Same three legs /why shows for a single recommendation.
+    (Note: /why shows live Trident v4 recommendation signals: vibe/auteur/crowd.)
 
     `loved` is [(directors, imdb_votes, tmdb_votes), ...].
 
@@ -595,6 +595,7 @@ async def unlink_letterboxd(
     """Unlink the signed-in user's Letterboxd handle and clear RSS sync metadata."""
     user = await get_user_or_404(db, current_user.user_id)
     user.letterboxd_username = None
+    await db.execute(delete(ZipUpload).where(ZipUpload.user_id == user.id))
     await db.commit()
     await _clear_rss_redis_state(user.id)
     from services.cache_service import invalidate_user_cache
@@ -612,6 +613,7 @@ async def delete_my_account(
     """GDPR self-service deletion: remove user, ratings, clusters, providers, uploads, and Redis state."""
     uid = current_user.user_id
     user = await get_user_or_404(db, uid)
+    lb_handle = user.letterboxd_username
     await db.execute(delete(ZipUpload).where(ZipUpload.user_id == uid))
     await db.delete(user)
     await db.commit()
@@ -620,7 +622,10 @@ async def delete_my_account(
     await _clear_rss_redis_state(uid)
     try:
         r = get_shared_redis()
-        await r.delete(f"profile_dirty:{uid}", f"profile_summary_timestamp:{uid}")
+        keys = [f"profile_dirty:{uid}", f"profile_summary_timestamp:{uid}"]
+        if lb_handle:
+            keys.extend([f"groupsync:likes_vector:{lb_handle}", f"groupsync:likes_scraped:{lb_handle}"])
+        await r.delete(*keys)
     except Exception as e:
         logger.warning("Failed to clear profile Redis keys for user_id=%s: %s", uid, e)
     return {"status": "deleted", "user_id": uid}
@@ -664,19 +669,33 @@ async def update_preferences(
         user.rss_auto_sync = body.rss_auto_sync
         changed = True
     if "streaming_providers" in body.model_fields_set and body.streaming_providers is not None:
-        if len(body.streaming_providers) > 50 or any((not isinstance(pid, int) or pid <= 0) for pid in body.streaming_providers):
+        if len(body.streaming_providers) > 50 or any(
+            (isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0)
+            for pid in body.streaming_providers
+        ):
             raise HTTPException(status_code=400, detail="streaming_providers must be up to 50 positive integers")
         wanted_ids = sorted(set(body.streaming_providers))
         existing_rows = (
             await db.execute(select(StreamingProvider).where(StreamingProvider.user_id == user.id))
         ).scalars().all()
         existing_ids = sorted({int(r.provider_id) for r in existing_rows if r.is_active})
+        cc = (user.country_code or "ES").upper()
         if wanted_ids != existing_ids:
             await db.execute(delete(StreamingProvider).where(StreamingProvider.user_id == user.id))
-            cc = (user.country_code or "ES").upper()
             for pid in wanted_ids:
                 db.add(StreamingProvider(user_id=user.id, provider_id=pid, country_code=cc, is_active=True))
             changed = True
+        elif any(r.country_code != cc for r in existing_rows):
+            for r in existing_rows:
+                r.country_code = cc
+            changed = True
+    elif body.country_code is not None and changed:
+        cc = (user.country_code or "ES").upper()
+        existing_rows = (
+            await db.execute(select(StreamingProvider).where(StreamingProvider.user_id == user.id))
+        ).scalars().all()
+        for r in existing_rows:
+            r.country_code = cc
     if changed:
         await db.commit()
         from services.cache_service import invalidate_user_cache
@@ -704,9 +723,11 @@ async def link_letterboxd(
     user = await get_user_or_404(db, user_id)
 
     # Check profile liveness via curl_cffi (Cloudflare returns 403 to plain httpx for all profiles).
+    scraper = None
     try:
         from services.scraper_service import ScraperService
-        html = await ScraperService()._fetch_with_curl_cffi(
+        scraper = ScraperService()
+        html = await scraper._fetch_with_curl_cffi(
             f"https://letterboxd.com/{letterboxd_username}/",
             referer="https://letterboxd.com/",
         )
@@ -720,6 +741,9 @@ async def link_letterboxd(
         raise
     except Exception as e:
         logger.warning(f"Could not validate Letterboxd profile: {e}")
+    finally:
+        if scraper is not None:
+            await scraper.close()
 
     previous_handle = user.letterboxd_username
     user.letterboxd_username = letterboxd_username
