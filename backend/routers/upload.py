@@ -60,6 +60,7 @@ _RELEASE_UPLOAD_LOCK_LUA = (
     "if redis.call('get', KEYS[1]) == ARGV[1] "
     "then return redis.call('del', KEYS[1]) else return 0 end"
 )
+_LOCAL_UPLOAD_LOCKS: set[int] = set()
 
 
 async def enrich_movies_background(
@@ -191,6 +192,7 @@ async def enrich_movies_background(
             except Exception as progress_err:
                 logger.warning(f"Failed to record upload error state for task {task_id}: {progress_err}")
     finally:
+        _LOCAL_UPLOAD_LOCKS.discard(user_id)
         if lock_token:
             try:
                 await get_shared_redis().eval(
@@ -273,6 +275,7 @@ async def upload_export(
                 )
 
         lock_token = uuid.uuid4().hex
+        using_local_lock = False
         try:
             r = get_shared_redis()
             acquired = bool(await r.set(f"upload:processing:{user_id}", lock_token, nx=True, ex=1800))
@@ -288,6 +291,16 @@ async def upload_export(
             raise
         except Exception:
             lock_token = None
+            if user_id in _LOCAL_UPLOAD_LOCKS:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "reason": "upload_in_progress",
+                        "message": "An export upload is already being processed.",
+                    },
+                )
+            _LOCAL_UPLOAD_LOCKS.add(user_id)
+            using_local_lock = True
 
         task_store = get_task_store()
         task_id = task_store.generate_task_id()
@@ -302,6 +315,8 @@ async def upload_export(
                 enrich_movies_background, movies_data, user_id, task_id, zip_meta, lock_token
             )
         except Exception:
+            if using_local_lock:
+                _LOCAL_UPLOAD_LOCKS.discard(user_id)
             if lock_token:
                 try:
                     await get_shared_redis().eval(

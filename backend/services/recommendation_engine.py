@@ -254,13 +254,6 @@ GLOBAL_THEMES = [
 ]
 
 # Generic genres deduplicated via utils.genre_utils.GENERIC_GENRES.
-EXCLUSION_PAIRS = [
-    ({"Family", "Animation"}, {"Family", "Animation"}),
-    ({"Documentary"}, {"Documentary"}),
-    ({"Horror"}, {"Horror"}),
-    ({"Musical", "Music"}, {"Musical", "Music"}),
-    ({"Western"}, {"Western"}),
-]
 
 
 def _movie_filter_clauses(filters: Dict = None) -> list:
@@ -817,8 +810,10 @@ class RecommendationEngine:
 
         anchor_tmdb_ids = {m.tmdb_id for _, m, _ in valid_anchors}
         best_by_tmdb: Dict[int, tuple[float, Movie, UserRating]] = {}
-        for anchor_ur, anchor_m, vec in valid_anchors:
-            hits = await qdrant.search_similar(query_vector=list(vec), limit=40, filters=qdrant_filters)
+        search_batches = await asyncio.gather(
+            *[qdrant.search_similar(query_vector=list(vec), limit=40, filters=qdrant_filters) for _, _, vec in valid_anchors]
+        )
+        for (anchor_ur, anchor_m, _), hits in zip(valid_anchors, search_batches):
             for hit in hits:
                 tid = int(hit["movie_id"])
                 if tid in seen_ids or tid in anchor_tmdb_ids:
@@ -1100,6 +1095,7 @@ class RecommendationEngine:
 
             # Order the candidate pool by affinity to user's taste center so quality doesn't surface an identical canon.
             affinity_ids: List[int] = []
+            affinity_scores: Dict[int, float] = {}
             if global_center is not None:
                 try:
                     hits = await self.qdrant.search_similar(
@@ -1112,7 +1108,10 @@ class RecommendationEngine:
                             **({k: v for k, v in (filters or {}).items() if k == "include_tmdb_ids" or k.startswith("mood_")}),
                         },
                     )
-                    affinity_ids = [int((h.get("metadata") or {}).get("tmdb_id") or h["movie_id"]) for h in hits]
+                    for h in hits:
+                        tid = int((h.get("metadata") or {}).get("tmdb_id") or h["movie_id"])
+                        affinity_ids.append(tid)
+                        affinity_scores[tid] = float(h.get("score", 0.5))
                 except Exception as e:
                     logger.warning(f"[Signal C] affinity pool failed, falling back to score order: {e}")
 
@@ -1148,8 +1147,14 @@ class RecommendationEngine:
                 span.set_attribute("result_count", 0)
                 return FeedSection(id="hidden_gems", title="Hidden Gems", items=[])
 
-            candidate_vectors_map = await self.qdrant.get_vectors_batch([m.tmdb_id for m in candidates])
-            sims_by_tmdb = batch_cosine_similarities(candidate_vectors_map, global_center) if global_center is not None else {}
+            sims_by_tmdb: Dict[int, float] = {}
+            if affinity_scores:
+                sims_by_tmdb = affinity_scores
+            elif global_center is not None:
+                candidate_vectors_map = await self.qdrant.get_vectors_batch([m.tmdb_id for m in candidates])
+                sims_by_tmdb = batch_cosine_similarities(candidate_vectors_map, global_center)
+            else:
+                candidate_vectors_map = {}
 
             mmr_candidates = []
             for movie in candidates:
@@ -1166,6 +1171,8 @@ class RecommendationEngine:
             # Re-sort by boosted score
             mmr_candidates.sort(key=lambda x: x["score"], reverse=True)
             mmr_candidates = mmr_candidates[:50] # Limit for MMR pool
+            if affinity_scores and mmr_candidates:
+                candidate_vectors_map = await self.qdrant.get_vectors_batch([c["tmdb_id"] for c in mmr_candidates])
 
             mmr_results = await self._rerank_with_mmr(
                 mmr_candidates, 10, 0.8,
@@ -1368,6 +1375,7 @@ class RecommendationEngine:
         country: str,
         provider_service: ProviderService = None,
         include_shorts: bool = False,
+        excluded_tmdb_ids: Optional[Set[int]] = None,
     ) -> Optional[FeedSection]:
         """Popular on Letterboxd"""
         trending_service = TrendingService(db)
@@ -1405,11 +1413,11 @@ class RecommendationEngine:
         fetched_movies = result.scalars().all()
         movies_map = {m.tmdb_id: m for m in fetched_movies}
 
-        excluded_tmdb_ids = await get_excluded_tmdb_ids(db, user_id)
+        excl_ids = excluded_tmdb_ids if excluded_tmdb_ids is not None else await get_excluded_tmdb_ids(db, user_id)
 
         items = await hydrate_feed_items(
             self,
-            [movies_map[tid] for tid in popular_ids if tid not in excluded_tmdb_ids and tid in movies_map],
+            [movies_map[tid] for tid in popular_ids if tid not in excl_ids and tid in movies_map],
             country,
             tmdb,
             provider_service=provider_service,

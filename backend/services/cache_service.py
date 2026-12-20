@@ -70,3 +70,27 @@ async def invalidate_user_cache(user_id: int) -> None:
             logger.info(f"Invalidated {deleted_count} feed/signal cache keys for user_id={user_id}")
     except Exception as e:
         logger.error(f"Failed to invalidate cache for user {user_id}: {e}")
+
+
+async def consume_ingest_budget(
+    user_id: int,
+    count: int = 1,
+    *,
+    limit: int = 40,
+    ttl: int = 3600,
+) -> bool:
+    """Enforce a per-user hourly cap on user-triggered catalogue ingestions.
+
+    Fails open only when Redis is unreachable so local/hermetic runs stay usable.
+    """
+    if count <= 0:
+        return True
+    try:
+        r = get_shared_redis()
+        key = f"ingest_budget:{user_id}"
+        new_val = await r.incrby(key, count)
+        if new_val == count:
+            await r.expire(key, ttl)
+        return int(new_val) <= limit
+    except Exception:
+        return True

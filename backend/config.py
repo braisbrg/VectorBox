@@ -4,6 +4,7 @@ Database configuration and session management
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import declarative_base
 import os
+import sys
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -70,7 +71,12 @@ ANON_SESSION_SECRET_FALLBACKS: list[str] = [
 # survived three quarters of password-rotation hygiene, and an inactive guest
 # could rack up taste data on a shared device with no expiry pressure.
 ANON_SESSION_MAX_AGE = 30 * 24 * 3600  # 30 days in seconds (2_592_000)
-IS_PRODUCTION = os.getenv("ENVIRONMENT", "development") == "production"
+IS_PRODUCTION = (
+    os.getenv("ENVIRONMENT", "development" if "pytest" in sys.modules else "production")
+    .strip()
+    .lower()
+    not in ("development", "test")
+)
 
 # Refuse to boot in production with a guessable cookie secret. Checking only
 # _ANON_SESSION_DEFAULT was NOT enough: setup.sh/setup.ps1 copy .env.example →

@@ -961,29 +961,32 @@ class ClusteringService:
         else:
             anchors = select_cluster_anchors(scored, recent, n_anchors, {}, {})
 
-        # Per-anchor search + RRF aggregation
+        # Per-anchor search + RRF aggregation (parallelized across anchors)
         rrf_scores: Dict[int, float] = {}
         anchor_count: Dict[int, int] = {}
-        anchors_used = 0
-        for m in anchors:
-            vec = all_vecs_map.get(m.tmdb_id)
-            if not vec:
-                continue
-            anchors_used += 1
-            hits = await self.qdrant.search_similar(
-                query_vector=list(vec),
-                limit=PER_ANCHOR_LIMIT + 5,
-                filters=search_filters,
+        valid_anchors = [(m, all_vecs_map[m.tmdb_id]) for m in anchors if all_vecs_map.get(m.tmdb_id)]
+        anchors_used = len(valid_anchors)
+        if valid_anchors:
+            search_batches = await asyncio.gather(
+                *[
+                    self.qdrant.search_similar(
+                        query_vector=list(vec),
+                        limit=PER_ANCHOR_LIMIT + 5,
+                        filters=search_filters,
+                    )
+                    for _, vec in valid_anchors
+                ]
             )
-            # Drop the anchor itself and already-watched films
-            ranked = [
-                h for h in hits
-                if h["movie_id"] != m.tmdb_id and h["movie_id"] not in watched_tmdb_ids
-            ][:PER_ANCHOR_LIMIT]
-            for rank, h in enumerate(ranked):
-                mid = h["movie_id"]
-                rrf_scores[mid] = rrf_scores.get(mid, 0.0) + 1.0 / (K_RRF + rank)
-                anchor_count[mid] = anchor_count.get(mid, 0) + 1
+            for (m, _), hits in zip(valid_anchors, search_batches):
+                # Drop the anchor itself and already-watched films
+                ranked = [
+                    h for h in hits
+                    if h["movie_id"] != m.tmdb_id and h["movie_id"] not in watched_tmdb_ids
+                ][:PER_ANCHOR_LIMIT]
+                for rank, h in enumerate(ranked):
+                    mid = h["movie_id"]
+                    rrf_scores[mid] = rrf_scores.get(mid, 0.0) + 1.0 / (K_RRF + rank)
+                    anchor_count[mid] = anchor_count.get(mid, 0) + 1
 
         # Fallback if no anchor had a vector or all hits filtered out
         if not rrf_scores:

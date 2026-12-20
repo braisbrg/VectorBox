@@ -7,6 +7,7 @@ from sqlalchemy import select, update, delete
 from sqlalchemy.dialects.postgresql import insert
 
 from models.database import MovieAvailability, Movie
+from utils.countries import normalize_country_code
 from services.tmdb_client import TMDBClient
 
 logger = logging.getLogger(__name__)
@@ -48,7 +49,7 @@ class ProviderService:
         Get providers for a single movie.
         Returns list of dicts: [{"provider_id": 123, "provider_name": "Netflix"}, ...]
         """
-        country_code = (country_code or "ES").upper()
+        country_code = normalize_country_code(country_code)
         # 1. Check DB
         stmt = select(MovieAvailability).where(
             MovieAvailability.movie_id == movie_id,
@@ -136,7 +137,7 @@ class ProviderService:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
-        pending = [mid for mid in movie_ids if (mid, country_code) not in _INFLIGHT_REFRESHES]
+        pending = [mid for mid in movie_ids if (mid, country_code) not in _INFLIGHT_REFRESHES][:100]
         if not pending:
             return
         for mid in pending:
@@ -226,7 +227,7 @@ class ProviderService:
         if not movie_ids:
             return {}
         movie_ids = list(dict.fromkeys(movie_ids))
-        country_code = (country_code or "ES").upper()
+        country_code = normalize_country_code(country_code)
 
         stmt = select(MovieAvailability).where(
             MovieAvailability.movie_id.in_(movie_ids),
@@ -264,7 +265,7 @@ class ProviderService:
         Save providers data directly (without fetching).
         Used during ingestion when data is pre-fetched via super-request.
         """
-        country_code = (country_code or "ES").upper()
+        country_code = normalize_country_code(country_code)
         # Deduplicate and Format (dropping noisy aggregator/channel rows)
         providers_list = []
         for p in providers_raw:

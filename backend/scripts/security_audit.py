@@ -154,6 +154,7 @@ def main():
         if torch_ver:
             print("-" * 50)
             print(f"Auditing torch {torch_ver} by base version (the +cpu wheel is not on PyPI)...")
+            torch_saw_verdict = False
             t = subprocess.run(
                 [sys.executable, "-m", "pip_audit", "--progress-spinner", "off",
                  "--no-deps", "-r", "/dev/stdin",
@@ -166,11 +167,19 @@ def main():
                 low = line.lower()
                 m = re.search(r"found\s+(\d+)\s+known\s+vulnerabilit", low)
                 if m:
-                    saw_verdict = True
+                    torch_saw_verdict = True
                     if int(m.group(1)) > 0:
                         vuln_found = True
                 if "no known vulnerabilities found" in low:
-                    saw_verdict = True
+                    torch_saw_verdict = True
+                if ("error" in low or "traceback" in low) and "warning" not in low:
+                    significant_error = True
+            if not torch_saw_verdict:
+                print("FAIL: pip-audit produced no verdict for torch.")
+                significant_error = True
+            elif t.returncode != 0 and not vuln_found:
+                print(f"FAIL: pip-audit exited {t.returncode} while auditing torch.")
+                significant_error = True
 
         if vuln_found or significant_error:
             # Real vulnerabilities or a genuine audit error → fail closed.

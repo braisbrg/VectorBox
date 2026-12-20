@@ -101,26 +101,49 @@ class RSSService:
         embedding_service: EmbeddingService = None,
         omdb: OMDbClient = None,
     ):
-        from services.upload_pipeline import create_async_llm_client
-
         self.db = db
         self.tmdb = tmdb
         self.omdb = omdb
         self.qdrant = qdrant
         self.embedding_service = embedding_service
-        self.groq_client = create_async_llm_client()
-        self.movie_service = MovieService(db, tmdb=self.tmdb, groq_client=self.groq_client)
+        self._groq_client = None
+        self._groq_client_init = False
+        self._movie_service = None
+
+    @property
+    def groq_client(self):
+        if not self._groq_client_init:
+            from services.upload_pipeline import create_async_llm_client
+
+            self._groq_client = create_async_llm_client()
+            self._groq_client_init = True
+        return self._groq_client
+
+    @groq_client.setter
+    def groq_client(self, value) -> None:
+        self._groq_client = value
+        self._groq_client_init = True
+
+    @property
+    def movie_service(self) -> MovieService:
+        if self._movie_service is None:
+            self._movie_service = MovieService(self.db, tmdb=self.tmdb, groq_client=self.groq_client)
+        return self._movie_service
+
+    @movie_service.setter
+    def movie_service(self, value) -> None:
+        self._movie_service = value
 
     async def aclose(self) -> None:
         """Close owned HTTP/LLM clients so request handlers never leak connections."""
-        if self.movie_service is not None:
+        if self._movie_service is not None:
             try:
-                await self.movie_service.close()
+                await self._movie_service.close()
             except Exception:
                 pass
-        if self.groq_client is not None:
+        if self._groq_client is not None:
             try:
-                await self.groq_client.close()
+                await self._groq_client.close()
             except Exception:
                 pass
 
@@ -384,13 +407,6 @@ class RSSService:
                     await self.db.rollback()
                     logger.error(f"DB commit failed syncing rss item: {e}")
                     raise
-
-                try:
-                    await self.db.commit()
-                except Exception as e:
-                    await self.db.rollback()
-                    logger.error(f"DB commit failed syncing rss item: {e}")
-                    raise
             except Exception as e:
                 logger.error(f"Error processing item {item.get('title')}: {e}")
                 stats["errors"] += 1
@@ -406,7 +422,11 @@ class RSSService:
 
         user = db_user
         if user is None and (sources or {}).get(username) != "letterboxd":
-            user = (await self.db.execute(select(User).where(User.username == username))).scalar_one_or_none()
+            user = (
+                await self.db.execute(
+                    select(User).where(User.username == username, User.is_anonymous.is_(False))
+                )
+            ).scalar_one_or_none()
 
         if user:
             loved_ids = list((await self.db.execute(
@@ -496,7 +516,11 @@ class RSSService:
         db_lookup_names = [u for u in usernames if (sources or {}).get(u) != "letterboxd"]
         db_users: Dict[str, User] = {}
         if db_lookup_names:
-            rows = (await self.db.execute(select(User).where(User.username.in_(db_lookup_names)))).scalars().all()
+            rows = (
+                await self.db.execute(
+                    select(User).where(User.username.in_(db_lookup_names), User.is_anonymous.is_(False))
+                )
+            ).scalars().all()
             db_users = {u.username: u for u in rows}
 
         profiles: Dict[str, Optional[Dict]] = {}
@@ -524,7 +548,12 @@ class RSSService:
                 member_statuses[username] = status
             if profile["loved"] or profile["vector"] is not None:
                 valid_members += 1
-            member_seeds.append({"username": username, "loved": profile["loved"], "user_id": profile["user_id"]})
+            member_seeds.append({
+                "username": username,
+                "loved": profile["loved"],
+                "user_id": profile["user_id"],
+                "watchlist": profile["watchlist"],
+            })
             watchlist_candidates.update(profile["watchlist"])
             for wid in profile["watchlist"]:
                 watchlist_counts[wid] = watchlist_counts.get(wid, 0) + 1
@@ -692,13 +721,15 @@ class RSSService:
                 strength = sum(keys.get(x, 0) for x in (k or []))
                 if strength:
                     key_hits[tid] = strength
-            watchlist = []
-            if m.get("user_id"):
-                watchlist = list((await self.db.execute(
-                    select(Movie.tmdb_id).join(UserRating, Movie.id == UserRating.movie_id).where(
-                        UserRating.user_id == m["user_id"], UserRating.is_watchlist.is_(True)
-                    )
-                )).scalars().all())
+            watchlist = m.get("watchlist")
+            if watchlist is None:
+                watchlist = []
+                if m.get("user_id"):
+                    watchlist = list((await self.db.execute(
+                        select(Movie.tmdb_id).join(UserRating, Movie.id == UserRating.movie_id).where(
+                            UserRating.user_id == m["user_id"], UserRating.is_watchlist.is_(True)
+                        )
+                    )).scalars().all())
             per_member_lists.append(group_fusion.member_lists(
                 neighbours=neighbours,
                 loved=m["loved"],

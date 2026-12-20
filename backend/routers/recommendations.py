@@ -370,18 +370,12 @@ async def get_watchlist(
     provider_ids = _parse_provider_ids(streaming_providers)
 
     if provider_ids:
-        candidates = (await db.execute(stmt)).scalars().all()
-        providers_map = await provider_service.get_providers_batch([m.id for m in candidates], country_code)
-        available = [
-            m for m in candidates
-            if any(p["provider_id"] in provider_ids for p in providers_map.get(m.id, []))
-        ]
-        total_items = len(available)
-        paginated_movies = available[(page - 1) * limit : page * limit]
-    else:
-        total_items = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
-        paginated_movies = (await db.execute(stmt.limit(limit).offset((page - 1) * limit))).scalars().all()
-        providers_map = await provider_service.get_providers_batch([m.id for m in paginated_movies], country_code)
+        from services.recommendation_engine import available_on
+        stmt = stmt.where(available_on(provider_ids, (country_code or "ES").upper()))
+
+    total_items = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
+    paginated_movies = (await db.execute(stmt.limit(limit).offset((page - 1) * limit))).scalars().all()
+    providers_map = await provider_service.get_providers_batch([m.id for m in paginated_movies], country_code)
 
     final_items = await hydrate_feed_items(
         feed_service.engine, paginated_movies, country_code, tmdb,
@@ -785,7 +779,6 @@ async def reroll_cluster(
         await r.setex(rotation_key, 60 * 60 * 24 * 7, str(next_index))
 
         deleted += await scan_and_delete(r, f"section:{FEED_CACHE_VERSION}:{user_id}:niche_picks:*")
-        await scan_and_delete(r, f"feed:{FEED_CACHE_VERSION}:{user_id}:*")
         logger.info(
             f"Niche theme reroll user {user_id}: theme → {next_index} "
             f"({GLOBAL_THEMES[next_index]['title']}), deleted {deleted} niche_picks keys"

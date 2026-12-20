@@ -2,7 +2,7 @@
 CineMatch AI - FastAPI Backend (Refactored to VectorBox)
 """
 import asyncio
-from config import APP_VERSION
+from config import APP_VERSION, IS_PRODUCTION
 import logging
 import os
 import httpx
@@ -136,8 +136,6 @@ async def lifespan(app: FastAPI):
         logger.info("Redis singleton closed.")
     await close_services()
 
-
-IS_PRODUCTION = os.getenv("ENVIRONMENT", "development") == "production"
 
 app = FastAPI(
     title="VectorBox",
@@ -314,29 +312,45 @@ async def health_check(qdrant: QdrantService = Depends(get_qdrant_service)) -> H
     return HealthResponse(**health_status)
 
 
-# Security: Add security headers middleware
-@app.middleware("http")
-async def add_security_headers(request: Request, call_next):
-    response = await call_next(request)
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Frame-Options"] = "DENY"
-    response.headers["X-XSS-Protection"] = "1; mode=block"
-    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    response.headers["Permissions-Policy"] = (
-        "camera=(), microphone=(), geolocation=(), payment=(), usb=(), "
-        "magnetometer=(), gyroscope=(), accelerometer=()"
-    )
-    # `preload` only takes effect once the apex domain is submitted to
-    # https://hstspreload.org — safe to advertise either way.
-    response.headers["Strict-Transport-Security"] = (
-        "max-age=31536000; includeSubDomains; preload"
-    )
-    # API responses never render HTML; the lockdown CSP is correct.
-    # Docs routes (Swagger/ReDoc) are mounted only in non-production and
-    # served by FastAPI itself — if you re-enable them in production,
-    # carve out a route-specific exemption.
-    response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
-    return response
+# Security: Pure ASGI headers middleware (avoids BaseHTTPMiddleware stream/task overhead)
+_SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
+    (b"x-content-type-options", b"nosniff"),
+    (b"x-frame-options", b"DENY"),
+    (b"x-xss-protection", b"1; mode=block"),
+    (b"referrer-policy", b"strict-origin-when-cross-origin"),
+    (
+        b"permissions-policy",
+        b"camera=(), microphone=(), geolocation=(), payment=(), usb=(), "
+        b"magnetometer=(), gyroscope=(), accelerometer=()",
+    ),
+    (b"strict-transport-security", b"max-age=31536000; includeSubDomains; preload"),
+    (b"content-security-policy", b"default-src 'none'; frame-ancestors 'none'"),
+)
+
+
+class _SecurityHeadersMiddleware:
+    def __init__(self, asgi_app):
+        self.app = asgi_app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def _send_with_headers(message):
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers") or [])
+                existing = {k.lower() for k, _ in headers}
+                for key, val in _SECURITY_HEADERS:
+                    if key not in existing:
+                        headers.append((key, val))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, _send_with_headers)
+
+
+app.add_middleware(_SecurityHeadersMiddleware)
 
 # Include routers
 app.include_router(upload.router, prefix="/api/upload", tags=["Upload"])

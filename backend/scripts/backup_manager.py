@@ -4,7 +4,6 @@ import shutil
 import datetime
 import subprocess
 import httpx
-import glob
 import zipfile
 import logging
 from pathlib import Path

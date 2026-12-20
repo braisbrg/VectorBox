@@ -12,6 +12,8 @@ from config import get_db
 from models.database import Movie, UserRating
 from dependencies import get_tmdb_client, get_current_user, get_optional_current_user
 from services.tmdb_client import TMDBClient, extract_extended_tmdb_metadata, pick_primary_trailer_key
+from utils.countries import normalize_country_code
+from services.cache_service import consume_ingest_budget
 from services.movie_service import MovieService
 from services.onboarding_service import maybe_complete_onboarding
 from models.schemas import TokenResponse
@@ -147,6 +149,7 @@ async def get_movie_details(
 ):
     """Fetch complete movie metadata by TMDB ID, prioritizing local DB."""
     try:
+        country = normalize_country_code(country)
         movie = (await db.execute(select(Movie).where(Movie.tmdb_id == tmdb_id))).scalars().first()
         if movie:
             streaming_providers: list[str] = []
@@ -218,7 +221,16 @@ async def rate_movie(
     """Rate a movie, add to watchlist, or like it."""
     movie_service = MovieService(db, tmdb=tmdb)
     try:
-        movie = await movie_service.get_or_create_movie(tmdb_id)
+        existing_movie = (await db.execute(select(Movie).where(Movie.tmdb_id == tmdb_id))).scalars().first()
+        if existing_movie is not None:
+            movie = existing_movie
+        else:
+            if not await consume_ingest_budget(current_user.user_id, count=1):
+                raise HTTPException(
+                    status_code=429,
+                    detail="Hourly new-movie ingestion limit reached. Try again later.",
+                )
+            movie = await movie_service.get_or_create_movie(tmdb_id)
         if not movie:
             raise HTTPException(status_code=404, detail="Movie not found in TMDB.")
 

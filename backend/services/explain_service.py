@@ -87,8 +87,11 @@ async def _read_cached_trident_signals(user_id: int, movie_id: int) -> dict[str,
         target_key = str(movie_id)
         for signal_name in ("vibe", "auteur", "crowd"):
             pattern = f"signal_cache:{user_id}:{signal_name}:*"
-            async for key in r.scan_iter(match=pattern, count=20):
-                raw = await r.get(key)
+            keys = [k async for k in r.scan_iter(match=pattern, count=20)]
+            if not keys:
+                continue
+            values = await r.mget(keys) if hasattr(r, "mget") else [await r.get(k) for k in keys]
+            for raw in values:
                 if not raw:
                     continue
                 try:

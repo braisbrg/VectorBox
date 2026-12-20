@@ -266,7 +266,9 @@ async def get_similar_movies(
                     if len(recommendations) >= limit:
                         break
                 if current_user is not None and to_ingest_background:
-                    background_tasks.add_task(_ingest_similar_background, to_ingest_background, tmdb)
+                    from services.cache_service import consume_ingest_budget
+                    if await consume_ingest_budget(current_user.user_id, count=len(to_ingest_background)):
+                        background_tasks.add_task(_ingest_similar_background, to_ingest_background, tmdb)
 
         recommendations = recommendations[:limit]
 
@@ -362,18 +364,20 @@ async def get_similar_multi(
     # Only signed-in users may trigger synchronous on-demand seed ingestion (bounded to 1).
     missing_ids = [tid for tid in seed_ids if not vectors_map.get(tid)]
     if missing_ids and current_user is not None:
+        from services.cache_service import consume_ingest_budget
         to_ingest = missing_ids[:1]
-        from services.movie_service import MovieService
-        movie_service = MovieService(db, tmdb=tmdb)
-        try:
-            for tid in to_ingest:
-                try:
-                    await movie_service.get_or_create_movie(tid)
-                except Exception as e:
-                    logger.error(f"Failed to ingest missing seed movie {tid}: {e}")
-        finally:
-            await movie_service.close()
-        vectors_map.update(await qdrant.get_vectors_batch(to_ingest))
+        if await consume_ingest_budget(current_user.user_id, count=len(to_ingest)):
+            from services.movie_service import MovieService
+            movie_service = MovieService(db, tmdb=tmdb)
+            try:
+                for tid in to_ingest:
+                    try:
+                        await movie_service.get_or_create_movie(tid)
+                    except Exception as e:
+                        logger.error(f"Failed to ingest missing seed movie {tid}: {e}")
+            finally:
+                await movie_service.close()
+            vectors_map.update(await qdrant.get_vectors_batch(to_ingest))
 
     vectors = [np.array(v) for v in vectors_map.values() if v is not None]
     if not vectors:
@@ -393,9 +397,13 @@ async def get_similar_multi(
 
     fused: dict = {}
     cosines: dict = {}
-    for vec in queries:
-        hits = await qdrant.search_similar(query_vector=vec, limit=per_anchor,
-                                           score_threshold=0.0)
+    search_batches = await asyncio.gather(
+        *[
+            qdrant.search_similar(query_vector=vec, limit=per_anchor, score_threshold=0.0)
+            for vec in queries
+        ]
+    )
+    for hits in search_batches:
         for rank, r in enumerate(hits):
             meta = r.get("metadata", {}) or {}
             rid = int(meta.get("tmdb_id") or r["movie_id"])

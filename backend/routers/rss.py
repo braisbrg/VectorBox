@@ -537,30 +537,38 @@ async def get_group_recommendations(
     finally:
         await rss_service.aclose()
 
-    # Member summaries (DB members get real counts; the rest are RSS guests).
+    # Member summaries (batch lookup; registered accounts only, guests via RSS).
+    db_lookup_names = [u for u in payload.usernames if (payload.sources or {}).get(u) != "letterboxd"]
+    db_users_by_name: Dict[str, User] = {}
+    rating_counts_by_uid: Dict[int, int] = {}
+    if db_lookup_names:
+        user_rows = (
+            await db.execute(
+                select(User).where(User.username.in_(db_lookup_names), User.is_anonymous.is_(False))
+            )
+        ).scalars().all()
+        db_users_by_name = {u.username: u for u in user_rows}
+        if user_rows:
+            count_rows = (
+                await db.execute(
+                    select(UserRating.user_id, func.count())
+                    .where(UserRating.user_id.in_([u.id for u in user_rows]), UserRating.rating.isnot(None))
+                    .group_by(UserRating.user_id)
+                )
+            ).all()
+            rating_counts_by_uid = {uid: int(cnt) for uid, cnt in count_rows}
+
     members = []
     db_member_ids: Dict[str, int] = {}
     for username in payload.usernames:
-        member = None
-        if (payload.sources or {}).get(username) != "letterboxd":
-            member = (
-                await db.execute(select(User).where(User.username == username))
-            ).scalar_one_or_none()
+        member = db_users_by_name.get(username)
         m_status = member_statuses.get(username, "unavailable")
         if member:
             db_member_ids[username] = member.id
-            films = (
-                await db.execute(
-                    select(func.count()).select_from(UserRating).where(
-                        UserRating.user_id == member.id,
-                        UserRating.rating.isnot(None),
-                    )
-                )
-            ).scalar_one()
             members.append({
                 "username": username,
                 "source": "vectorbox",
-                "films": int(films),
+                "films": rating_counts_by_uid.get(member.id, 0),
                 "status": m_status,
             })
         else:

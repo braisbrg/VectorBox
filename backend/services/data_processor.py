@@ -24,16 +24,29 @@ def _is_missing(value) -> bool:
     return False
 
 
-def _read_csv_rows(buf: io.BytesIO) -> List[Dict[str, str]]:
+def _read_csv_rows(buf: io.BytesIO, *, row_budget: Optional[int] = None) -> List[Dict[str, str]]:
     """Decode a UTF-8 (optional BOM) CSV buffer into a list of row dicts via stdlib csv."""
     text_stream = io.TextIOWrapper(buf, encoding="utf-8-sig", newline="")
-    return list(csv.DictReader(text_stream))
+    reader = csv.DictReader(text_stream)
+    if row_budget is None:
+        return list(reader)
+    rows: List[Dict[str, str]] = []
+    for row in reader:
+        if len(rows) >= row_budget:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Export exceeds maximum supported film count ({DataProcessor.MAX_CSV_ROWS} rows)",
+            )
+        rows.append(row)
+    return rows
+
 
 class DataProcessor:
     REQUIRED_FILES = ['ratings.csv', 'watchlist.csv', 'watched.csv']
     OPTIONAL_FILES = ['likes/films.csv', 'diary.csv'] # Sometimes just 'likes.csv' depending on export version
     MAX_ENTRY_SIZE = 50 * 1024 * 1024
     MAX_TOTAL_UNCOMPRESSED = 100 * 1024 * 1024
+    MAX_CSV_ROWS = 20_000
 
     @staticmethod
     def _read_zip_entry(z: zipfile.ZipFile, name: str, remaining_budget: int) -> Tuple[io.BytesIO, int]:
@@ -73,49 +86,46 @@ class DataProcessor:
         movies_map: Dict[str, Dict] = {} # Key: Title+Year, Value: Movie Data
         errors = []
         remaining = DataProcessor.MAX_TOTAL_UNCOMPRESSED
+        rows_remaining = DataProcessor.MAX_CSV_ROWS
 
         try:
             with zipfile.ZipFile(io.BytesIO(content)) as z:
                 file_list = z.namelist()
 
+                def _load_csv(entry_name: str) -> List[Dict[str, str]]:
+                    nonlocal remaining, rows_remaining
+                    buf, used = DataProcessor._read_zip_entry(z, entry_name, remaining)
+                    remaining -= used
+                    rows = _read_csv_rows(buf, row_budget=rows_remaining)
+                    rows_remaining -= len(rows)
+                    return rows
+
                 # 1. Process Ratings (Primary Signal)
                 if 'ratings.csv' in file_list:
-                    buf, used = DataProcessor._read_zip_entry(z, 'ratings.csv', remaining)
-                    remaining -= used
-                    DataProcessor._process_ratings(_read_csv_rows(buf), movies_map)
+                    DataProcessor._process_ratings(_load_csv('ratings.csv'), movies_map)
                 else:
                     errors.append("ratings.csv not found in ZIP")
 
                 # 2. Process Watchlist (Plan to Watch)
                 if 'watchlist.csv' in file_list:
-                    buf, used = DataProcessor._read_zip_entry(z, 'watchlist.csv', remaining)
-                    remaining -= used
-                    DataProcessor._process_watchlist(_read_csv_rows(buf), movies_map)
+                    DataProcessor._process_watchlist(_load_csv('watchlist.csv'), movies_map)
 
                 # 3. Process Watched (History)
                 if 'watched.csv' in file_list:
-                    buf, used = DataProcessor._read_zip_entry(z, 'watched.csv', remaining)
-                    remaining -= used
-                    DataProcessor._process_watched(_read_csv_rows(buf), movies_map)
+                    DataProcessor._process_watched(_load_csv('watched.csv'), movies_map)
 
                 # 4. Process Diary (Accurate Watch Dates + rewatch count)
                 if 'diary.csv' in file_list:
-                    buf, used = DataProcessor._read_zip_entry(z, 'diary.csv', remaining)
-                    remaining -= used
-                    DataProcessor._process_diary(_read_csv_rows(buf), movies_map)
+                    DataProcessor._process_diary(_load_csv('diary.csv'), movies_map)
 
                 # 5. Process Reviews (optional)
                 if 'reviews.csv' in file_list:
-                    buf, used = DataProcessor._read_zip_entry(z, 'reviews.csv', remaining)
-                    remaining -= used
-                    DataProcessor._process_reviews(_read_csv_rows(buf), movies_map)
+                    DataProcessor._process_reviews(_load_csv('reviews.csv'), movies_map)
 
                 # 6. Process Likes — ALWAYS LAST so is_liked is never overwritten
                 likes_file = next((f for f in file_list if 'likes/films.csv' in f or f == 'likes.csv'), None)
                 if likes_file:
-                    buf, used = DataProcessor._read_zip_entry(z, likes_file, remaining)
-                    remaining -= used
-                    DataProcessor._process_likes(_read_csv_rows(buf), movies_map)
+                    DataProcessor._process_likes(_load_csv(likes_file), movies_map)
 
         except HTTPException:
             raise

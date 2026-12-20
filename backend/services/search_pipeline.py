@@ -239,12 +239,12 @@ async def catalogue_selection(
     if genres:
         if require_all_genres:
             for req_g in genres:
-                conds.append(any_(Movie.genres) == req_g)
+                conds.append(Movie.genres.contains([req_g]))
         else:
             conds.append(Movie.genres.overlap(genres))
     if exclude_genres:
         for ex_g in exclude_genres:
-            conds.append(~(any_(Movie.genres) == ex_g))
+            conds.append(~Movie.genres.contains([ex_g]))
     if production_companies:
         conds.append(Movie.production_companies.overlap(production_companies))
     if max_runtime_minutes is not None:
@@ -364,7 +364,13 @@ async def fuzzy_title_rows(db: AsyncSession, needle: str, limit: int = 8) -> lis
                        similarity(lower(COALESCE(original_title, '')), :q)
                    ) AS sim
             FROM movies
-            WHERE is_excluded IS FALSE AND poster_path IS NOT NULL
+            WHERE is_excluded IS FALSE
+              AND poster_path IS NOT NULL
+              AND (
+                  lower(title) % :q
+                  OR lower(COALESCE(title_es, '')) % :q
+                  OR lower(COALESCE(original_title, '')) % :q
+              )
             ORDER BY sim DESC, vectorbox_score DESC NULLS LAST
             LIMIT :lim
             """
@@ -433,26 +439,33 @@ async def relax_and_trim_results(
                 **relaxed_filters(qdrant_filters, dimension),
                 "exclude_tmdb_ids": list(seen_ids | set(watched_tmdb_ids)),
             }
-            extra_dense = [
-                r for r in await qdrant.search_similar(
+            if lexical_terms:
+                raw_dense, raw_lex = await asyncio.gather(
+                    qdrant.search_similar(
+                        query_vector=query_vector,
+                        limit=search_fetch_limit(intent),
+                        score_threshold=0.3,
+                        filters=relaxed_qdrant,
+                    ),
+                    qdrant.search_similar(
+                        query_vector=query_vector,
+                        limit=search_fetch_limit(intent),
+                        score_threshold=0.3,
+                        filters={**relaxed_qdrant, "include_keywords": lexical_terms},
+                    ),
+                )
+            else:
+                raw_dense = await qdrant.search_similar(
                     query_vector=query_vector,
                     limit=search_fetch_limit(intent),
                     score_threshold=0.3,
                     filters=relaxed_qdrant,
                 )
-                if _passes_basic_quality(r, safe_mode=intent.safe_mode)
-            ]
+                raw_lex = []
+            extra_dense = [r for r in raw_dense if _passes_basic_quality(r, safe_mode=intent.safe_mode)]
             extra = trim_to_relevant(extra_dense)
             if lexical_terms:
-                extra_lex = [
-                    r for r in await qdrant.search_similar(
-                        query_vector=query_vector,
-                        limit=search_fetch_limit(intent),
-                        score_threshold=0.3,
-                        filters={**relaxed_qdrant, "include_keywords": lexical_terms},
-                    )
-                    if _passes_basic_quality(r, safe_mode=intent.safe_mode)
-                ]
+                extra_lex = [r for r in raw_lex if _passes_basic_quality(r, safe_mode=intent.safe_mode)]
                 seen_extra = {int(r.get("metadata", {}).get("tmdb_id") or r["movie_id"]) for r in extra}
                 for r in trim_to_relevant(extra_lex):
                     tid = int(r.get("metadata", {}).get("tmdb_id") or r["movie_id"])

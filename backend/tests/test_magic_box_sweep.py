@@ -281,8 +281,8 @@ async def test_catalogue_selection_enforces_oscars_runtime_and_require_all_genre
     sql = str(captured[0].compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
     assert "movies.oscar_wins >= 1" in sql
     assert "movies.runtime <= 100" in sql
-    assert "'Family' = ANY (movies.genres)" in sql
-    assert "'Animation' = ANY (movies.genres)" in sql
+    assert "movies.genres @> ARRAY['Family']" in sql or "'Family' = ANY (movies.genres)" in sql
+    assert "movies.genres @> ARRAY['Animation']" in sql or "'Animation' = ANY (movies.genres)" in sql
     assert "movies.omdb_countries && ARRAY['Italy']" in sql
 
 

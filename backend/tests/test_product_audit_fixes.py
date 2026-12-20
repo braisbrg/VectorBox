@@ -119,7 +119,9 @@ async def test_group_vibe_empty_returns_object_shape():
 
     handler = get_group_recommendations.__wrapped__ if hasattr(get_group_recommendations, "__wrapped__") else get_group_recommendations
     db = MagicMock()
-    db.execute = AsyncMock(return_value=SimpleNamespace(scalar_one_or_none=lambda: None))
+    db.execute = AsyncMock(
+        return_value=SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
+    )
     fake_rss = MagicMock()
     fake_rss.get_group_recommendations_hybrid = AsyncMock(return_value=[])
     fake_rss.aclose = AsyncMock()

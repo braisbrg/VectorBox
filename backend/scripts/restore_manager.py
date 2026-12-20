@@ -4,7 +4,6 @@ import shutil
 import argparse
 import subprocess
 import httpx
-import glob
 import zipfile
 import logging
 from pathlib import Path
@@ -160,30 +159,6 @@ def restore_qdrant(snapshot_file, dry_run=False):
         logger.error(f"Failed to restore Qdrant: {e}")
         return False
 
-def restore_redis(rdb_file, dry_run=False):
-    logger.info("Restoring Redis cache...")
-    if dry_run:
-        logger.info(f"[DRY-RUN] Will copy {rdb_file.name} to redis container and restart it")
-        return True
-
-    # Copy the rdb directly back to the volume via docker cp
-    try:
-        subprocess.run([
-            "docker", "cp",
-            str(rdb_file),
-            "vectorbox-redis:/data/dump.rdb"
-        ], check=True)
-        
-        # Redis needs to restart to load dump.rdb
-        logger.info("Restarting Redis container...")
-        subprocess.run(["docker", "restart", "vectorbox-redis"], check=True)
-        logger.info("Redis restoration completed.")
-        return True
-    except subprocess.CalledProcessError as e:
-        logger.error(f"Failed to restore Redis: {e}")
-        return False
-
-
 def safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
     """Extract zip members into `dest_dir`, blocking Zip Slip traversal."""
     root = dest_dir.resolve()
@@ -218,32 +193,22 @@ def main():
             
         sql_files = list(TEMP_DIR.glob("postgres_dump_*.sql"))
         qdrant_snapshots = list(TEMP_DIR.glob("qdrant_snapshot_*.snapshot"))
-        redis_dumps = list(TEMP_DIR.glob("redis_dump_*.rdb"))
-        
+
         if not sql_files or not qdrant_snapshots:
             logger.error("Invalid backup archive: missing PostgreSQL or Qdrant dump.")
             exit(1)
-            
+
         sql_file = sql_files[0]
         qdrant_snapshot = qdrant_snapshots[0]
-        redis_dump = redis_dumps[0] if redis_dumps else None
-        
+
         pg_status = restore_postgres(sql_file, args.dry_run)
         qd_status = restore_qdrant(qdrant_snapshot, args.dry_run)
-        rd_status = False
-        
-        if redis_dump:
-            rd_status = restore_redis(redis_dump, args.dry_run)
-            
+
         # Summary
         logger.info("====================================")
         logger.info("Restore Summary:")
         logger.info(f"Postgres: {'✅ restored' if pg_status else '❌ failed'}")
         logger.info(f"Qdrant: {'✅ restored' if qd_status else '❌ failed'}")
-        if redis_dump:
-            logger.info(f"Redis: {'✅ restored' if rd_status else '❌ failed'}")
-        else:
-            logger.info("Redis: ⚠️ skipped (no dump found)")
             
         if pg_status and qd_status:
             logger.info("Restore complete ✅")

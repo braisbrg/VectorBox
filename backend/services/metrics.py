@@ -64,18 +64,3 @@ async def bump(redis, event: str, *, lang: str = "-") -> None:
         await redis.expire(key, TTL_SECONDS)
     except Exception as e:
         logger.warning("[metrics] %s falló: %s", key, e)
-
-
-async def read_today(redis, prefix: Optional[str] = None) -> dict:
-    """Los contadores de hoy, con SCAN. Para el script de lectura y los tests."""
-    if redis is None:
-        return {}
-    patron = f"metrics:{date.today().isoformat()}:{prefix or ''}*"
-    out: dict = {}
-    cursor = 0
-    while True:
-        cursor, keys = await redis.scan(cursor, match=patron, count=200)
-        for k in keys:
-            out[k] = await redis.get(k)
-        if cursor == 0:
-            return out

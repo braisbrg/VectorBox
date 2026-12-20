@@ -1,7 +1,8 @@
 """
 Pydantic schemas for request/response validation with security constraints
 """
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, constr, conint, confloat
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, constr, conint, confloat, field_validator
+from utils.countries import normalize_country_code
 from typing import Optional, List, Dict
 from datetime import datetime
 from enum import Enum
@@ -42,7 +43,12 @@ class FilteredSearchRequest(BaseModel):
     min_score: Optional[confloat(ge=0, le=100)] = None  # VBS quality floor Q 0-100
     genres: Optional[List[constr(max_length=50)]] = None
     providers: Optional[List[int]] = None  # TMDB provider IDs to require (match is robust vs names)
-    country_code: constr(min_length=2, max_length=2) = "ES"
+    country_code: constr(min_length=2, max_length=2, pattern=r"^[A-Za-z]{2}$") = "ES"
+
+    @field_validator("country_code")
+    @classmethod
+    def _validate_country_code(cls, value: str) -> str:
+        return normalize_country_code(value, strict=True)
     # Mood: nombre de cuadrante, no rangos sueltos. El cliente no debería poder
     # pedir combinaciones que no hemos mirado — validado contra QUADRANTS.
     mood: Optional[constr(max_length=20)] = None

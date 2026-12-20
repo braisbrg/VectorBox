@@ -340,7 +340,7 @@ async def get_onboarding_movies(
 @limiter.limit("30/minute")
 async def search_onboarding_movies(
     request: Request,
-    q: str,
+    q: str = Query(..., min_length=1, max_length=140),
     db: AsyncSession = Depends(get_db),
 ):
     """

@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import AsyncSessionLocal, FEED_CACHE_VERSION
 from models.database import Movie, MovieAvailability, User, UserRating
+from services.recommendation_engine import available_on
 from models.schemas import FeedResponse, FeedSection
 from services.cache_service import get_shared_redis
 from services.clustering_service import ClusteringService
@@ -152,11 +153,15 @@ async def get_cached_rank(user_id: int, tmdb_id: int) -> Optional[tuple[int, int
     try:
         r = get_shared_redis()
         pattern = f"section:{FEED_CACHE_VERSION}:{user_id}:picked_for_you:*"
-        async for key in r.scan_iter(match=pattern, count=50):
-            key_str = key.decode() if isinstance(key, (bytes, bytearray)) else str(key)
-            if "|flt:" in key_str:
-                continue
-            cached = await r.get(key)
+        keys = [
+            key
+            async for key in r.scan_iter(match=pattern, count=50)
+            if "|flt:" not in (key.decode() if isinstance(key, (bytes, bytearray)) else str(key))
+        ]
+        if not keys:
+            return None
+        values = await r.mget(keys) if hasattr(r, "mget") else [await r.get(k) for k in keys]
+        for cached in values:
             if not cached:
                 continue
             try:
@@ -177,11 +182,15 @@ async def get_cached_feed_tmdb_ids(user_id: int) -> set:
     try:
         r = get_shared_redis()
         pattern = f"section:{FEED_CACHE_VERSION}:{user_id}:*"
-        async for key in r.scan_iter(match=pattern, count=50):
-            key_str = key.decode() if isinstance(key, (bytes, bytearray)) else str(key)
-            if "|flt:" in key_str:
-                continue
-            cached = await r.get(key)
+        keys = [
+            key
+            async for key in r.scan_iter(match=pattern, count=50)
+            if "|flt:" not in (key.decode() if isinstance(key, (bytes, bytearray)) else str(key))
+        ]
+        if not keys:
+            return ids
+        values = await r.mget(keys) if hasattr(r, "mget") else [await r.get(k) for k in keys]
+        for cached in values:
             if not cached:
                 continue
             try:
@@ -195,20 +204,23 @@ async def get_cached_feed_tmdb_ids(user_id: int) -> set:
 
 
 async def _provider_allowed_tmdb_ids(provider_ids: List[int], country: str) -> List[int]:
-    wanted = set(provider_ids)
+    if not provider_ids:
+        return []
     async with AsyncSessionLocal() as session:
         rows = (
             await session.execute(
-                select(MovieAvailability.providers, Movie.tmdb_id)
-                .join(Movie, Movie.id == MovieAvailability.movie_id)
-                .where(MovieAvailability.country_code == country)
+                select(Movie.tmdb_id)
+                .join(MovieAvailability, Movie.id == MovieAvailability.movie_id)
+                .where(
+                    MovieAvailability.country_code == (country or "ES").upper(),
+                    or_(*[
+                        MovieAvailability.providers.contains([{"provider_id": int(p)}])
+                        for p in provider_ids
+                    ]),
+                )
             )
-        ).all()
-    return [
-        tmdb_id
-        for provs, tmdb_id in rows
-        if provs and any(p.get("provider_id") in wanted for p in provs)
-    ]
+        ).scalars().all()
+    return list(rows)
 
 
 async def _post_filter_sections(sections, filters, provider_filter, country, tmdb, wl_ids=None):
@@ -369,9 +381,11 @@ class FeedService:
     async def get_popular_on_letterboxd_section(
         self, user_id: int, db: AsyncSession, tmdb: TMDBClient, country: str,
         provider_service: ProviderService = None, include_shorts: bool = False,
+        excluded_tmdb_ids: Optional[Set[int]] = None,
     ) -> Optional[FeedSection]:
         return await self.engine.get_popular_on_letterboxd_section(
-            user_id, db, tmdb, country, provider_service, include_shorts=include_shorts
+            user_id, db, tmdb, country, provider_service,
+            include_shorts=include_shorts, excluded_tmdb_ids=excluded_tmdb_ids,
         )
 
     @safe_execution(fallback_return=None)
@@ -536,7 +550,8 @@ class FeedService:
 
         section_runners = {
             "popular_letterboxd": lambda s, p: self.get_popular_on_letterboxd_section(
-                user_id, s, tmdb, country_code, p, include_shorts=include_shorts
+                user_id, s, tmdb, country_code, p,
+                include_shorts=include_shorts, excluded_tmdb_ids=watched_tmdb_ids,
             ),
             "picked_for_you": lambda s, p: self.get_hybrid_picks_section(
                 user_id, s, country_code, watched_tmdb_ids.copy(), p,
@@ -593,8 +608,12 @@ class FeedService:
                 filters=db_provider_filter, include_shorts=include_shorts,
                 excluded_movie_ids=pre_excl_movie_ids, genre_preferences=ctx.genre_preferences,
             ),
-            "available_now": lambda s, p: self.get_available_now_section(
-                user_id, s, tmdb, watched_tmdb_ids.copy(), country_code, servicios
+            "available_now": (
+                (lambda s, p: self.get_available_now_section(
+                    user_id, s, tmdb, watched_tmdb_ids.copy(), country_code, servicios
+                ))
+                if servicios
+                else (lambda s, p: asyncio.sleep(0, result=None))
             ),
         }
 
@@ -629,8 +648,24 @@ class FeedService:
         final_sections = [deduped_by_id[sid] for sid in DISPLAY_ORDER if sid in deduped_by_id]
 
         if r and len(final_sections) >= 3:
-            for sid in deduped_by_id:
-                if sid not in prefetched:
+            to_cache = [sid for sid in deduped_by_id if sid not in prefetched]
+            if to_cache and hasattr(r, "pipeline"):
+                try:
+                    pipe = r.pipeline(transaction=False)
+                    for sid in to_cache:
+                        ttl = SECTION_CACHE_TTLS.get(sid, DEFAULT_SECTION_TTL)
+                        if ttl != 0:
+                            pipe.setex(
+                                _section_key(user_id, sid, country_code, prov_str),
+                                ttl,
+                                by_id[sid].model_dump_json(),
+                            )
+                    await pipe.execute()
+                except Exception:
+                    for sid in to_cache:
+                        await _cache_section(r, user_id, by_id[sid], country_code, prov_str)
+            else:
+                for sid in to_cache:
                     await _cache_section(r, user_id, by_id[sid], country_code, prov_str)
 
         return FeedResponse(feed=final_sections, status="ok")

@@ -3,7 +3,7 @@ import logging
 import re
 import unicodedata
 from typing import Dict, List, Literal, Optional
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, constr
 from sqlalchemy import any_, case, func, nulls_last, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -549,6 +549,9 @@ async def _run_natural_search(
                 elif hasattr(intent, field_name):
                     setattr(intent, field_name, None)
 
+        if current_user is None:
+            intent.safe_mode = True
+
         if intent.reference_movie:
             ref_movie = await _pick_reference_movie(db, intent.reference_movie, substring=True)
             ref_id = ref_movie.tmdb_id if ref_movie else None
@@ -807,7 +810,7 @@ async def showcase_search(
 @limiter.limit("60/minute")
 async def autocomplete_search(
     request: Request,
-    q: str,
+    q: str = Query(..., min_length=1, max_length=140),
     tmdb: TMDBClient = Depends(get_tmdb_client),
     db: AsyncSession = Depends(get_db),
 ):
@@ -862,7 +865,7 @@ async def autocomplete_search(
         )
         total = await db.scalar(
             select(func.count()).select_from(
-                select(Movie.id).where(any_(Movie.directors) == person_name, Movie.is_excluded.is_(False)).subquery()
+                select(Movie.id).where(Movie.directors.contains([person_name]), Movie.is_excluded.is_(False)).subquery()
             )
         )
         profile_path = None

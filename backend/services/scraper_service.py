@@ -177,22 +177,6 @@ class ScraperService:
                 return None
         return None
 
-    async def _fetch_with_httpx(self, url: str, headers: Dict[str, str]) -> Optional[str]:
-        """Last-ditch fallback when curl_cffi is missing. Cloudflare will
-        usually block this for letterboxd.com."""
-        try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                resp = await client.get(url, headers=headers, follow_redirects=True)
-                if resp.status_code == 200:
-                    return resp.text
-                if resp.status_code == 404:
-                    return None
-                logger.warning(f"[scraper-httpx] {url} -> {resp.status_code}")
-                return None
-        except Exception as e:
-            logger.error(f"[scraper-httpx] {url}: {e}")
-            return None
-
     # ------------------------------------------------------------------
     # Listing pages (watchlist + likes) — same HTML structure, one parser
     # ------------------------------------------------------------------
@@ -270,12 +254,6 @@ class ScraperService:
             f"{path_suffix} scrape complete for {username}: {len(all_films)} films across {last_page} pages"
         )
         return all_films
-
-    async def scrape_watchlist_recent(self, username: str) -> List[dict]:
-        """Legacy first-page-only scrape. New callers should prefer
-        `scrape_watchlist_all`."""
-        films, _, _ = await self._scrape_listing_page(username, "watchlist", 1)
-        return films
 
     def _parse_poster_containers(self, poster_containers) -> list[dict]:
         """Extract {film_slug, year, title} from a list of poster containers."""

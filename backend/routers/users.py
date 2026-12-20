@@ -18,6 +18,7 @@ from models.schemas import UserResponse, TokenResponse, LinkLetterboxdRequest, U
 from services.mood_axes import HI as MOOD_HI, LO as MOOD_LO
 from services.onboarding_service import real_onboarding_rating_clause
 from services.user_library import get_movie_by_tmdb_or_404, get_user_or_404
+from utils.countries import normalize_country_code
 from utils.scoring import GEM_IMDB_VOTES, GEM_TMDB_VOTES
 
 logger = logging.getLogger(__name__)
@@ -624,7 +625,12 @@ async def delete_my_account(
         r = get_shared_redis()
         keys = [f"profile_dirty:{uid}", f"profile_summary_timestamp:{uid}"]
         if lb_handle:
-            keys.extend([f"groupsync:likes_vector:{lb_handle}", f"groupsync:likes_scraped:{lb_handle}"])
+            other_count = await db.scalar(
+                select(func.count(User.id)).where(User.letterboxd_username == lb_handle)
+            )
+            if not other_count:
+                lb_key = lb_handle.lower()
+                keys.extend([f"groupsync:likes_vector:{lb_key}", f"groupsync:likes_scraped:{lb_key}"])
         await r.delete(*keys)
     except Exception as e:
         logger.warning("Failed to clear profile Redis keys for user_id=%s: %s", uid, e)
@@ -659,9 +665,10 @@ async def update_preferences(
         user.min_vbs = body.min_vbs
         changed = True
     if body.country_code is not None:
-        cc = body.country_code.strip().upper()
-        if not cc.isascii() or not cc.isalpha() or len(cc) != 2:
-            raise HTTPException(status_code=400, detail="country_code must be a 2-letter ISO code")
+        try:
+            cc = normalize_country_code(body.country_code, strict=True)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Unsupported country_code")
         if cc != (user.country_code or "ES"):
             user.country_code = cc
             changed = True

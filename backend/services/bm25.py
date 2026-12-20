@@ -90,18 +90,8 @@ def document_vector(text: str, avg_len: float = DEFAULT_AVG_LEN) -> dict[int, fl
     return {term_index(t): (tf * (K1 + 1.0)) / (tf + norm) for t, tf in counts.items()}
 
 
-def query_vector(text: str) -> dict[int, float]:
-    """Vector sparse de una consulta: presencia, peso 1.
-
-    El peso real lo pone el IDF del servidor al cruzar con el documento. Repetir
-    un término en la consulta no debe contar más — quien pregunta no está
-    ponderando, está describiendo.
-    """
-    return {term_index(t): 1.0 for t in set(tokenize(text))}
-
-
 def payload_text(payload: dict, *, title_boost: int = 3) -> str:
-    """Parity version of `movie_text` built strictly from a Qdrant payload dict."""
+    """BM25 text built strictly from a Qdrant payload dict."""
     parts: list[str] = []
     for _ in range(title_boost):
         parts += [
@@ -125,27 +115,3 @@ def sparse_from_payload(payload: dict):
     if not weights:
         return None
     return SparseVector(indices=list(weights.keys()), values=list(weights.values()))
-
-
-def movie_text(movie, *, title_boost: int = 3) -> str:
-    """El texto por el que se puede encontrar una película.
-
-    El título va repetido: BM25 no tiene campos, así que la única forma de que
-    pese más que la sinopsis es que aparezca más veces. Tres es un punto de
-    partida, no una constante sagrada — el golden set dirá.
-
-    `cinematic_description` es la fuente del vector denso; aquí entra también
-    porque el canal léxico busca la palabra exacta que el denso parafrasea.
-    """
-    parts: list[str] = []
-    for _ in range(title_boost):
-        parts += [movie.title or "", movie.original_title or "", movie.title_es or ""]
-    parts += [
-        " ".join(movie.directors or []),
-        " ".join((movie.cast or [])[:8]),
-        " ".join(movie.keywords or []),
-        " ".join(movie.genres or []),
-        movie.collection_name or "",
-        movie.cinematic_description or movie.overview or "",
-    ]
-    return " ".join(p for p in parts if p)

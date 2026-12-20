@@ -225,6 +225,7 @@ class RecommendationService:
         )
         day_key = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         rotation_seed = int(hashlib.sha256(f"{user_id}:{day_key}".encode()).hexdigest()[:8], 16)
+        candidates_by_id = {m.id: m for lst in candidates_lists for m in lst if getattr(m, "id", None) is not None}
         final_items = await self.hybrid_reranking(
             rrf_scores,
             country,
@@ -236,6 +237,7 @@ class RecommendationService:
             include_shorts=include_shorts,
             rotation_seed=rotation_seed,
             min_vbs=effective_min_vbs,
+            movies_by_id=candidates_by_id,
         )
         for item in final_items:
             seen_ids.add(item.id)
@@ -779,6 +781,7 @@ class RecommendationService:
         include_shorts: bool = False,
         rotation_seed: Optional[int] = None,
         min_vbs: Optional[int] = None,
+        movies_by_id: Optional[Dict[int, Movie]] = None,
     ) -> List[FeedItem]:
         from services.recommendation_engine import movie_quality_gate
 
@@ -801,11 +804,19 @@ class RecommendationService:
         if not rrf_scores:
             return []
 
-        movies = (
-            await self.db.execute(
-                select(Movie).where(Movie.id.in_(list(rrf_scores.keys())), *movie_quality_gate(include_shorts))
-            )
-        ).scalars().all()
+        candidates_by_id = dict(movies_by_id) if movies_by_id else {}
+        missing_ids = [mid for mid in rrf_scores if mid not in candidates_by_id]
+        if missing_ids:
+            fetched = (
+                await self.db.execute(
+                    select(Movie).where(Movie.id.in_(missing_ids), *movie_quality_gate(include_shorts))
+                )
+            ).scalars().all()
+            for m in fetched:
+                candidates_by_id[m.id] = m
+        movies = [candidates_by_id[mid] for mid in rrf_scores if mid in candidates_by_id]
+        if include_shorts is False:
+            movies = [m for m in movies if m.runtime is None or m.runtime <= 0 or m.runtime > 40]
         movies = [m for m in movies if (m.vectorbox_score or 0) >= (min_vbs if min_vbs is not None else TRIDENT_MIN_QUALITY_SCORE)]
 
         scored_rows = [
@@ -967,29 +978,43 @@ class RecommendationService:
         seen_local: Set[int] = set()
         directors_used: List[str] = []
 
-        async def _collect_for_director(name: str, per_cap: int, limit: int):
+        async def _collect_batch(names: List[str], per_cap: int, total_cap: int):
+            if not names:
+                return
             stmt = apply_rail_filters(
                 select(Movie)
-                .where(*gate, Movie.directors.any(name), Movie.id.notin_(excluded_internal), Movie.id.notin_(seen_local))
+                .where(
+                    *gate,
+                    Movie.directors.overlap(names),
+                    Movie.id.notin_(excluded_internal),
+                    Movie.id.notin_(seen_local),
+                )
                 .where(Movie.vectorbox_score >= 60, Movie.vote_count >= 50, Movie.year.isnot(None))
                 .order_by(desc(Movie.vectorbox_score))
-                .limit(limit),
+                .limit(len(names) * 12),
                 filters,
             )
-            added = 0
-            for movie in (await self.db.execute(stmt)).scalars().all():
-                if added >= per_cap or len(all_items) >= 21:
+            pool = (await self.db.execute(stmt)).scalars().all()
+            per_counts: Dict[str, int] = {}
+            for name in names:
+                if len(all_items) >= total_cap:
                     break
-                if movie.tmdb_id in seen_ids or movie.id in seen_local:
-                    continue
-                all_items.append((movie, name))
-                seen_local.add(movie.id)
-                added += 1
-            if added and name not in directors_used:
-                directors_used.append(name)
+                added = 0
+                for movie in pool:
+                    if added >= per_cap or len(all_items) >= total_cap:
+                        break
+                    if name not in (movie.directors or ()):
+                        continue
+                    if movie.tmdb_id in seen_ids or movie.id in seen_local:
+                        continue
+                    all_items.append((movie, name))
+                    seen_local.add(movie.id)
+                    added += 1
+                per_counts[name] = added
+                if added and name not in directors_used:
+                    directors_used.append(name)
 
-        for d in top_directors:
-            await _collect_for_director(d, per_cap=7, limit=12)
+        await _collect_batch(top_directors, per_cap=7, total_cap=21)
 
         if len(directors_used) < 3 or (filters and len(all_items) < 9):
             depth = FILTERED_PERSON_FALLBACK_DEPTH if filters else PERSON_FALLBACK_DEPTH
@@ -997,10 +1022,7 @@ class RecommendationService:
                 n for n, s in sorted(director_scores.items(), key=lambda x: x[1], reverse=True)
                 if s >= 1.5 and n not in top_directors
             ][:depth]
-            for d in extended:
-                if len(all_items) >= 21:
-                    break
-                await _collect_for_director(d, per_cap=7, limit=7)
+            await _collect_batch(extended, per_cap=7, total_cap=21)
 
         anti_vec = precomputed_anti_vector if precomputed_anti_vector is not None else await self._get_anti_vector(user_id)
         all_items, _ = await self._filter_by_anti_vector(all_items, anti_vec)
