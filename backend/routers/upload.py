@@ -94,7 +94,13 @@ async def enrich_movies_background(
                             task_id, int((i / total_movies) * 80), f"Processing Batch {chunk_idx}/{total_chunks}"
                         )
 
-                    results = await asyncio.gather(*[process_single_movie(m, tmdb_client, groq_client=None) for m in chunk])
+                    sem = asyncio.Semaphore(6)
+
+                    async def _bounded_process(m):
+                        async with sem:
+                            return await process_single_movie(m, tmdb_client, groq_client=None)
+
+                    results = await asyncio.gather(*[_bounded_process(m) for m in chunk])
                     movies_to_vectorize_ids = []
                     for movie_data, (movie_id, needs_vector) in zip(chunk, results):
                         if not movie_id:

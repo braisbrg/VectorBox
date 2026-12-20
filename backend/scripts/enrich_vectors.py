@@ -208,10 +208,6 @@ async def enrich_embeddings_parallel(models: list[str], limit: int = None):
     if not os.environ.get("GROQ_API_KEY"):
         logger.error("GROQ_API_KEY not set. Aborting.")
         return
-    client = AsyncOpenAI(api_key=os.environ["GROQ_API_KEY"], base_url="https://api.groq.com/openai/v1", max_retries=0, timeout=40.0)
-    qdrant, embedding_service, embed_lock = QdrantService(), EmbeddingService(), asyncio.Lock()
-    await qdrant.init_collection()
-
     async with AsyncSessionLocal() as db:
         q = select(Movie.id).where(Movie.has_enriched_embedding.is_(False))
         if limit:
@@ -219,6 +215,9 @@ async def enrich_embeddings_parallel(models: list[str], limit: int = None):
         ids = list((await db.execute(q)).scalars().all())
     if not ids:
         return
+    client = AsyncOpenAI(api_key=os.environ["GROQ_API_KEY"], base_url="https://api.groq.com/openai/v1", max_retries=0, timeout=40.0)
+    qdrant, embedding_service, embed_lock = QdrantService(), EmbeddingService(), asyncio.Lock()
+    await qdrant.init_collection()
     queue: asyncio.Queue = asyncio.Queue()
     for mid in ids:
         queue.put_nowait(mid)

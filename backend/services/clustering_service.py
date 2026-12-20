@@ -12,6 +12,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, or_, desc, func
+from sqlalchemy.orm import Load
 import asyncio
 import time
 import functools
@@ -41,16 +42,21 @@ def _nearest_cluster(vec, mean_vec: np.ndarray, proto_vecs: Dict[int, np.ndarray
 
 
 async def _enrich_movie_background(tmdb_id: int):
-    """Background-safe enrichment: creates its own DB session. Never re-raises."""
+    """Background-safe enrichment using singleton TMDB client and isolated session."""
+    from dependencies import get_tmdb_client
     from services.movie_service import MovieService
+    tmdb = await get_tmdb_client()
     async with AsyncSessionLocal() as session:
+        svc = MovieService(session, tmdb=tmdb)
         try:
             movie = (await session.execute(select(Movie).where(Movie.tmdb_id == tmdb_id))).scalar_one_or_none()
             if movie:
-                await MovieService(session).enrich_movie(movie)
+                await svc.enrich_movie(movie)
                 await session.commit()
         except Exception as e:
             logger.error(f"Background enrichment failed for tmdb_id={tmdb_id}: {e}")
+        finally:
+            await svc.close()
 
 # Signal A anchor freshness: reserve up to RECENT_ANCHORS slots for newest watches.
 RECENT_ANCHORS = 2
@@ -446,6 +452,7 @@ class ClusteringService:
         rows = (await db.execute(
             select(UserRating, Movie)
             .join(Movie, UserRating.movie_id == Movie.id)
+            .options(Load(Movie).load_only(Movie.genres))
             .where(UserRating.user_id == user_id)
             .where(or_(UserRating.rating >= min_rating, UserRating.is_liked.is_(True)))
         )).all()
@@ -560,9 +567,9 @@ class ClusteringService:
         if len(ratings_movies) < 5:
             logger.warning(f"User {user_id} has too few rated/liked movies ({len(ratings_movies)}) for clustering")
             return []
-        for _, movie in ratings_movies:
-            if movie.keywords is None and background_tasks:
-                background_tasks.add_task(_enrich_movie_background, movie.tmdb_id)
+        if background_tasks:
+            for tid in list(dict.fromkeys(m.tmdb_id for _, m in ratings_movies if m.keywords is None))[:5]:
+                background_tasks.add_task(_enrich_movie_background, tid)
 
         # Retrieve vectors from Qdrant (batch, no N+1)
         movie_tmdb_ids = [movie.tmdb_id for _, movie in ratings_movies]
@@ -784,15 +791,15 @@ class ClusteringService:
         result = await db.execute(
             select(UserRating, Movie)
             .join(Movie, UserRating.movie_id == Movie.id)
+            .options(Load(Movie).load_only(Movie.id, Movie.tmdb_id, Movie.collection_id, Movie.keywords))
             .where(UserRating.user_id == user_id)
             .where(or_(UserRating.rating >= 4.0, UserRating.is_liked.is_(True)))
         )
         all_ratings = result.all()
 
-        # FIX: Never block path with inline enrichment — background only.
-        for _, movie in all_ratings:
-            if movie.keywords is None and background_tasks:
-                background_tasks.add_task(_enrich_movie_background, movie.tmdb_id)
+        if background_tasks:
+            for tid in list(dict.fromkeys(m.tmdb_id for _, m in all_ratings if m.keywords is None))[:5]:
+                background_tasks.add_task(_enrich_movie_background, tid)
 
         if not all_ratings:
             return []

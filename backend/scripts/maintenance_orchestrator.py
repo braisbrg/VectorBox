@@ -175,23 +175,26 @@ async def phase_embedding_audit(limit: int, dry_run: bool) -> dict:
 
         stats["unmeasurable"] = 0
         qdrant, embedding_service, prog = QdrantService(), EmbeddingService(), _Progress("[Phase 2]", len(movies))
-        for i, movie in enumerate(movies, 1):
-            prog.step(i)
-            # Short overviews produce generic reference texts that loop Phase 3 forever.
-            if not movie.overview or len(movie.overview.strip()) < 100:
-                movie.embedding_quality_score = 1.0
-                stats["unmeasurable"] += 1
-                continue
-            quality = await check_movie_embedding(movie, qdrant, embedding_service)
-            if quality is None:
-                stats["no_vector"] += 1
-                continue
-            movie.embedding_quality_score = quality
-            stats["low_quality"] += quality < 0.35
-            stats["audited"] += 1
-            if (stats["audited"] + stats["unmeasurable"]) % 50 == 0:
-                await db.commit()
-        await db.commit()
+        try:
+            for i, movie in enumerate(movies, 1):
+                prog.step(i)
+                # Short overviews produce generic reference texts that loop Phase 3 forever.
+                if not movie.overview or len(movie.overview.strip()) < 100:
+                    movie.embedding_quality_score = 1.0
+                    stats["unmeasurable"] += 1
+                    continue
+                quality = await check_movie_embedding(movie, qdrant, embedding_service)
+                if quality is None:
+                    stats["no_vector"] += 1
+                    continue
+                movie.embedding_quality_score = quality
+                stats["low_quality"] += quality < 0.35
+                stats["audited"] += 1
+                if (stats["audited"] + stats["unmeasurable"]) % 50 == 0:
+                    await db.commit()
+            await db.commit()
+        finally:
+            await qdrant.aclose()
         stats["remaining"] = (await db.execute(select(func.count(Movie.id)).where(*base_filter))).scalar_one()
     logger.info(f"[Phase 2] Done: {stats}")
     return stats

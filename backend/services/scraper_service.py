@@ -6,7 +6,6 @@ import re
 from typing import Dict, List, Optional
 from urllib.parse import urlparse
 
-import httpx
 import redis.asyncio as aioredis
 from bs4 import BeautifulSoup
 
@@ -108,8 +107,8 @@ class ScraperService:
         try:
             from curl_cffi import requests as curl_requests
         except ImportError:
-            logger.warning("curl_cffi not installed — falling back to httpx")
-            return await self._fetch_with_httpx(url, headers)
+            logger.warning("curl_cffi not installed — cannot fetch letterboxd.com")
+            return None
         async with curl_requests.AsyncSession() as session:
             for attempt in range(max_attempts):
                 try:

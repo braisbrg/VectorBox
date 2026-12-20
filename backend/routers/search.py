@@ -454,7 +454,13 @@ async def _run_natural_search(
                         if res:
                             return res
                     elif not _DIRECTOR_PREFIX_RE.match(search_req.query.strip()):
-                        tmdb_hits = (await tmdb._make_request("/search/movie", {"query": search_req.query}) or {}).get("results") or []
+                        tmdb_hits = await (
+                            tmdb.search_movies_raw(search_req.query)
+                            if hasattr(tmdb, "search_movies_raw")
+                            else tmdb._make_request("/search/movie", {"query": search_req.query})
+                        )
+                        if isinstance(tmdb_hits, dict):
+                            tmdb_hits = tmdb_hits.get("results") or []
                         if tmdb_hits and tmdb_hits[0]["title"].lower() == search_req.query.lower():
                             res = await _item_to_item_search(
                                 tmdb_hits[0]["id"], tmdb_hits[0]["title"], qdrant, watchlist_ids, watched_tmdb_ids, db=db
@@ -691,6 +697,7 @@ async def natural_language_search(
         query=search_req.query,
         use_deep_analysis=search_req.use_deep_analysis,
         country_code=search_req.country_code,
+        cleared_filters=search_req.cleared_filters,
         watchlist=search_req.watchlist,
         forced_intent=None,
     )
@@ -750,6 +757,8 @@ async def autocomplete_search(
         return []
 
     async def by_title():
+        if hasattr(tmdb, "search_movies_raw"):
+            return await tmdb.search_movies_raw(term, include_adult=False)
         data = await tmdb._make_request("/search/movie", {"query": term, "include_adult": "false"})
         return (data or {}).get("results") or []
 

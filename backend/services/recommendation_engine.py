@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, desc, func, or_, and_
 import numpy as np
 
-from utils.anti_vector import most_anti_similar
+from utils.anti_vector import UNSET, most_anti_similar
 from utils.genre_utils import GENERIC_GENRES
 from utils.scoring import batch_cosine_similarities, normalize_film_similarity_score
 
@@ -444,7 +444,7 @@ class RecommendationEngine:
     async def get_because_you_watched_section(
         self, user_id: int, db: AsyncSession, tmdb: TMDBClient, qdrant: QdrantService,
         seen_ids: Set[int], country: str, provider_service: ProviderService = None,
-        background_tasks=None, precomputed_anti_vector=None, filters: Dict = None,
+        background_tasks=None, precomputed_anti_vector=UNSET, filters: Dict = None,
         pool_limit: int = None, include_shorts: bool = False,
     ) -> FeedSection:
         """Signal A: Because you watched [Movie X] — Item-Item Collaborative Filtering."""
@@ -457,12 +457,12 @@ class RecommendationEngine:
                 span.set_attribute("result_count", 0)
                 return await self._get_genre_fallback_section(user_id, db, tmdb, seen_ids, country, provider_service, include_shorts=include_shorts)
 
-            anti_vector = precomputed_anti_vector if precomputed_anti_vector is not None else await self._get_anti_vector(user_id, db, qdrant)
+            anti_vector = precomputed_anti_vector if precomputed_anti_vector is not UNSET else await self._get_anti_vector(user_id, db, qdrant)
             anti_vector_np = np.array(anti_vector) if anti_vector else None
             anchor_vectors_map = await qdrant.get_vectors_batch([m.tmdb_id for _, _, m in scored_candidates[:10]])
             distinctive_genres = await get_distinctive_user_genres(user_id, db)
 
-            for _, user_rating, anchor_movie in scored_candidates:
+            for _, user_rating, anchor_movie in scored_candidates[:10]:
                 anchor_vector = await self._get_anchor_vector(anchor_movie, anchor_vectors_map, qdrant, tmdb)
                 if not anchor_vector:
                     continue
@@ -535,10 +535,10 @@ class RecommendationEngine:
             return await self._get_genre_fallback_section(user_id, db, tmdb, seen_ids, country, provider_service, include_shorts=include_shorts)
 
     async def _demote_by_anti_vector(
-        self, user_id: int, db: AsyncSession, qdrant: QdrantService, tmdb_ids: List[int], *, anti_vector=None
+        self, user_id: int, db: AsyncSession, qdrant: QdrantService, tmdb_ids: List[int], *, anti_vector=UNSET
     ) -> tuple[Optional[Dict[int, list]], Set[int]]:
         """Fetch candidate vectors and return (vectors_map_or_None, demoted_tmdb_ids) against anti-vector."""
-        av = anti_vector if anti_vector is not None else await self._get_anti_vector(user_id, db, qdrant)
+        av = anti_vector if anti_vector is not UNSET else await self._get_anti_vector(user_id, db, qdrant)
         if av is None or not tmdb_ids:
             return None, set()
         anti_np = np.asarray(av)
@@ -551,7 +551,7 @@ class RecommendationEngine:
         self, user_id: int, db: AsyncSession, tmdb: TMDBClient, qdrant: QdrantService,
         seen_ids: Set[int], country: str, provider_service: ProviderService = None,
         filters: Dict = None, include_shorts: bool = False, excluded_movie_ids: Optional[Set[int]] = None,
-        precomputed_anti_vector=None, min_vbs: Optional[int] = None,
+        precomputed_anti_vector=UNSET, min_vbs: Optional[int] = None,
     ) -> Optional[FeedSection]:
         """Historical vault row: films matching favorites watched >365d ago without recency decay."""
         if qdrant is None:
@@ -748,7 +748,7 @@ class RecommendationEngine:
         self, user_id: int, db: AsyncSession, tmdb: TMDBClient, seen_ids: Set[int],
         country: str, provider_service: ProviderService = None, filters: Dict = None,
         pool_limit: int = None, include_shorts: bool = False,
-        excluded_movie_ids: Optional[Set[int]] = None, user_center_vector=None,
+        excluded_movie_ids: Optional[Set[int]] = None, user_center_vector=UNSET,
     ) -> FeedSection:
         """Signal C: Hidden Gems — Score-to-Hype Filtering."""
         with _tracer.start_as_current_span("trident.signal_c.hidden_gems") as span:
@@ -759,7 +759,7 @@ class RecommendationEngine:
             )).scalar() or 0
             thresholds = _get_signal_c_thresholds(user_movie_count)
             excluded_internal_ids = excluded_movie_ids if excluded_movie_ids is not None else await get_excluded_movie_ids(db, user_id)
-            global_center = user_center_vector if user_center_vector is not None else await self._user_center_vector(user_id, db)
+            global_center = user_center_vector if user_center_vector is not UNSET else await self._user_center_vector(user_id, db)
 
             # Order the candidate pool by affinity to user's taste center so quality doesn't surface an identical canon.
             affinity_ids: List[int] = []
@@ -809,6 +809,7 @@ class RecommendationEngine:
                 logger.info(f"[Signal C] affinity pool {len(affinity_ids)} -> {len(candidates)} survived filters")
                 if len(candidates) < 20:
                     logger.warning("[Signal C] affinity pool starved; widening to score order")
+                    affinity_scores.clear()
                     candidates = (await db.execute(base_gems_q.limit(200))).scalars().all()
 
             if not candidates:
@@ -1038,7 +1039,7 @@ class RecommendationEngine:
 
     async def get_upcoming_section(
         self, user_id: int, db: AsyncSession, tmdb: TMDBClient, seen_ids: Set[int], country: str,
-        provider_service: ProviderService = None, user_center_vector=None, genre_preferences=None,
+        provider_service: ProviderService = None, user_center_vector=UNSET, genre_preferences=None,
     ) -> FeedSection:
         """Upcoming movies personalized to the user's dominant genres and taste center."""
         from sqlalchemy.dialects.postgresql import ARRAY
@@ -1052,7 +1053,7 @@ class RecommendationEngine:
         )
         if user_genres:
             query = query.where(Movie.genres.overlap(cast(user_genres, ARRAY(String))))
-        candidates = (await db.execute(query.order_by(desc(Movie.popularity)))).scalars().all()
+        candidates = (await db.execute(query.order_by(desc(Movie.popularity).nullslast()).limit(200))).scalars().all()
 
         def _local_release(m):
             if cc == "ES": return m.release_date_es
@@ -1070,7 +1071,7 @@ class RecommendationEngine:
         headline_ids = {m.tmdb_id for m in headlines}
         tail = [m for m in candidates if m.tmdb_id not in headline_ids]
         if tail:
-            center = user_center_vector if user_center_vector is not None else await self._user_center_vector(user_id, db)
+            center = user_center_vector if user_center_vector is not UNSET else await self._user_center_vector(user_id, db)
             if center is not None and (vecs := await self.qdrant.get_vectors_batch([m.tmdb_id for m in tail])):
                 sims = batch_cosine_similarities(vecs, center)
                 tail = sorted(tail, key=lambda m: sims.get(m.tmdb_id, -1.0), reverse=True)

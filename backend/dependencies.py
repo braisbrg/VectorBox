@@ -50,7 +50,7 @@ async def get_embedding_service() -> EmbeddingService:
 
 async def close_services():
     """Cleanup all singleton connections"""
-    global _tmdb_client, _omdb_client
+    global _tmdb_client, _omdb_client, _qdrant_service
     
     if _tmdb_client:
         await _tmdb_client.aclose()
@@ -59,6 +59,10 @@ async def close_services():
     if _omdb_client:
         await _omdb_client.aclose()
         _omdb_client = None
+
+    if _qdrant_service:
+        await _qdrant_service.aclose()
+        _qdrant_service = None
 
     try:
         from services.nlp_search import close_llm_client
@@ -401,7 +405,11 @@ async def get_current_user(
                 await db.rollback()
                 logger.debug("Failed to touch last_active_at for user_id=%s: %s", user.id, e)
 
-        return await _build_token_response(db, user, bearer)
+        token_resp = await _build_token_response(db, user, bearer)
+        in_tx = getattr(db, "in_transaction", None)
+        if callable(in_tx) and in_tx() is True:
+            await db.rollback()
+        return token_resp
     except HTTPException:
         raise
     except Exception as e:
@@ -519,5 +527,9 @@ async def get_current_or_anonymous_user(
 
     anon_user = await get_anonymous_user(request, db)
     if anon_user is not None:
-        return TokenResponse(token="", user_id=anon_user.id, username=anon_user.username, has_data=False, letterboxd_username=None)
+        token_resp = TokenResponse(token="", user_id=anon_user.id, username=anon_user.username, has_data=False, letterboxd_username=None)
+        in_tx = getattr(db, "in_transaction", None)
+        if callable(in_tx) and in_tx() is True:
+            await db.rollback()
+        return token_resp
     raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")

@@ -270,6 +270,20 @@ class TMDBClient:
             self.cb_state = "OPEN"
             logger.critical("CIRCUIT OPEN: TMDB API is unresponsive.")
 
+    async def search_movies_raw(self, query: str, *, include_adult: bool = False) -> List[Dict]:
+        """Cached TMDB /search/movie results for autocomplete and exact-title lookups."""
+        q = (query or "").strip()[:500]
+        if not q:
+            return []
+        params = {"query": q, "include_adult": "true" if include_adult else "false"}
+        key = f"tmdb:search_raw:v1:{int(include_adult)}:{q.lower()}"
+
+        async def _fetch():
+            res = ((await self._make_request("/search/movie", params)) or {}).get("results") or []
+            return res or None
+
+        return await self._cached_fetch(key, timedelta(days=7), _fetch, default=[])
+
     async def search_movie(self, title: str, year: Optional[int] = None, *, strict: bool = False) -> Optional[Dict]:
         title = title.strip()[:500]
 

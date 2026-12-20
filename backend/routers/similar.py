@@ -142,7 +142,13 @@ async def get_similar_movies(
         elif current_user is None:
             raise HTTPException(status_code=404, detail="Movie not in catalogue")
         else:
+            from services.cache_service import consume_ingest_budget
             from services.movie_service import MovieService
+            if not await consume_ingest_budget(current_user.user_id, count=1):
+                raise HTTPException(
+                    status_code=429,
+                    detail="Hourly new-movie ingestion limit reached. Try again later.",
+                )
             movie_service = MovieService(db, tmdb=tmdb)
             try:
                 source_movie = await movie_service.get_or_create_movie(tmdb_id)

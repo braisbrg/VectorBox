@@ -7,6 +7,7 @@ from typing import Dict, List, Optional, Set
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from models.database import Movie, MovieAvailability
 from services.tmdb_client import TMDBClient
@@ -91,7 +92,7 @@ class ProviderService:
     async def _fetch_and_upsert_ids(self, movie_ids: List[int], country_code: str) -> Dict[int, List[Dict]]:
         if not movie_ids:
             return {}
-        movies = (await self.db.execute(select(Movie).where(Movie.id.in_(movie_ids)))).scalars().all()
+        movies = (await self.db.execute(select(Movie).options(load_only(Movie.id, Movie.tmdb_id)).where(Movie.id.in_(movie_ids)))).scalars().all()
         await self.db.commit()  # release read locks before external HTTP fan-out
         sem = asyncio.Semaphore(6)
 
@@ -151,7 +152,7 @@ class ProviderService:
         for mid in movie_ids:
             if avail := avail_map.get(mid):
                 final_results[mid] = avail.providers or []
-                if avail.last_updated <= cutoff:
+                if avail.last_updated is not None and avail.last_updated <= cutoff:
                     stale_ids.append(mid)
             else:
                 missing_ids.append(mid)

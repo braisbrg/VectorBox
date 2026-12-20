@@ -24,6 +24,7 @@ from services.user_library import (
     get_excluded_tmdb_ids,
     get_watchlist_tmdb_ids,
 )
+from utils.anti_vector import UNSET
 from utils.decorators import safe_execution
 
 logger = logging.getLogger(__name__)
@@ -38,8 +39,8 @@ class FeedUserContext:
     min_vbs: int = 62
     excluded_tmdb_ids: Set[int] = field(default_factory=set)
     excluded_movie_ids: Set[int] = field(default_factory=set)
-    anti_vector: Optional[list] = None
-    user_center_vector: Any = None
+    anti_vector: Any = UNSET
+    user_center_vector: Any = UNSET
     genre_preferences: Optional[List[Tuple[str, float]]] = None
 
 SECTION_CACHE_TTLS: dict[str, int] = {

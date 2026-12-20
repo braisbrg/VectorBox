@@ -637,7 +637,10 @@ async def link_letterboxd(
             detail="Invalid Letterboxd username — must be 2–15 lowercase letters, digits, or underscores.",
         )
 
-    user = await get_user_or_404(db, user_id)
+    await get_user_or_404(db, user_id)
+    in_tx = getattr(db, "in_transaction", None)
+    if callable(in_tx) and in_tx() is True:
+        await db.rollback()
 
     # Check profile liveness via curl_cffi (Cloudflare returns 403 to plain httpx for all profiles).
     scraper = None
@@ -662,6 +665,7 @@ async def link_letterboxd(
         if scraper is not None:
             await scraper.close()
 
+    user = await get_user_or_404(db, user_id)
     previous_handle = user.letterboxd_username
     user.letterboxd_username = letterboxd_username
     if previous_handle and previous_handle != letterboxd_username:

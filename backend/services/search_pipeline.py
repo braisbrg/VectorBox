@@ -59,17 +59,19 @@ def build_qdrant_filters(intent: MovieSearchIntent, watchlist_ids: List[int], wa
 
 
 def _format_movie_result(meta: dict, tid: int, db_movie: Optional[Movie], score: Optional[float], **extra) -> dict:
+    poster_path = extra.pop("poster_path", meta.get("poster_path"))
+    fallback_vbs = extra.pop("fallback_vbs", None)
     return {
         "movie_id": tid,
         "title": meta.get("title", "Unknown"),
         "overview": meta.get("overview", ""),
-        "poster_path": extra.pop("poster_path", meta.get("poster_path")),
+        "poster_path": poster_path,
         "score": score,
         "year": meta.get("year"),
         "runtime": meta.get("runtime"),
         "genres": meta.get("genres", []),
         "vote_average": meta.get("vote_average"),
-        "vectorbox_score": db_movie.vectorbox_score if db_movie else extra.pop("fallback_vbs", None),
+        "vectorbox_score": db_movie.vectorbox_score if db_movie else fallback_vbs,
         "imdb_rating": db_movie.imdb_rating if db_movie else None,
         "metacritic_rating": db_movie.metacritic_rating if db_movie else None,
         "title_es": db_movie.title_es if db_movie else None,

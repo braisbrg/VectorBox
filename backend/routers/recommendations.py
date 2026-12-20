@@ -147,7 +147,6 @@ async def get_feed(
     country_code: str = Query("ES", pattern=r"^[A-Za-z]{2}$"),
     streaming_providers: str = "",
     force_refresh: bool = False,
-    db: AsyncSession = Depends(get_db),
     tmdb: TMDBClient = Depends(get_tmdb_client),
     qdrant: QdrantService = Depends(get_qdrant_service),
     embedding: EmbeddingService = Depends(get_embedding_service),
@@ -331,15 +330,20 @@ async def get_random_row(
     feed_service = FeedService(qdrant=qdrant, embedding_service=embedding)
     try:
         if scope == "watchlist":
-            watchlist_movies = (await db.execute(select(Movie).join(UserRating, Movie.id == UserRating.movie_id).where(*_watchlist_where(user_id)))).scalars().all()
-            if not watchlist_movies:
+            wl_ids = (await db.execute(select(Movie.id).join(UserRating, Movie.id == UserRating.movie_id).where(*_watchlist_where(user_id)))).scalars().all()
+            if not wl_ids:
                 raise HTTPException(status_code=404, detail="Watchlist empty")
-            selected = random.sample(list(watchlist_movies), min(10, len(watchlist_movies)))
+            picked_ids = random.sample(list(wl_ids), min(10, len(wl_ids)))
+            selected = (await db.execute(select(Movie).where(Movie.id.in_(picked_ids)))).scalars().all()
             items = await hydrate_feed_items(feed_service.engine, selected, country_code, tmdb, provider_service=ProviderService(db, tmdb))
             return FeedSection(id="random_watchlist", title="Shuffle: From Your Watchlist", type="watchlist_random", items=items)
         from services.feed_service import get_cached_feed_tmdb_ids
         seen_ids = await get_cached_feed_tmdb_ids(user_id)
-        section = await feed_service.get_wildcard_section(user_id, db, tmdb, seen_ids, country_code) or await feed_service.get_random_recommendations_section(user_id, db, tmdb, seen_ids, country_code)
+        prov_svc = ProviderService(db, tmdb)
+        section = (
+            await feed_service.get_wildcard_section(user_id, db, tmdb, seen_ids, country_code, provider_service=prov_svc)
+            or await feed_service.get_random_recommendations_section(user_id, db, tmdb, seen_ids, country_code, provider_service=prov_svc)
+        )
         if not section:
             raise HTTPException(status_code=404, detail="Could not generate wildcard recommendations")
         return section

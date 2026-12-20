@@ -238,6 +238,8 @@ async def _resolve_watchlist_tmdb_id(item: dict, scraper: ScraperService, tmdb: 
 
 from services.cache_service import acquire_lock, release_lock
 
+_LOCAL_SYNC_LOCKS: set[int] = set()
+
 
 async def _run_sync_background(
     user_id: int,
@@ -355,13 +357,11 @@ async def _run_sync_background(
             if rss_service is not None:
                 await rss_service.aclose()
             try:
-                r = get_shared_redis()
                 if lock_token:
-                    await release_lock(r, f"rss:syncing:{user_id}", lock_token)
-                else:
-                    await r.delete(f"rss:syncing:{user_id}")
+                    await release_lock(get_shared_redis(), f"rss:syncing:{user_id}", lock_token)
             except Exception:
                 pass
+            _LOCAL_SYNC_LOCKS.discard(user_id)
 
 
 @router.get("/sync-status")
@@ -407,7 +407,7 @@ async def sync_user_data(
     # Weekly safety-net full scrape catches removals masked by equal additions.
     from services.cache_service import get_shared_redis
     force_reconcile = False
-    lock_token = uuid.uuid4().hex
+    lock_token: str | None = uuid.uuid4().hex
     try:
         r = get_shared_redis()
         if not await acquire_lock(r, f"rss:syncing:{user.id}", lock_token, ex=600):
@@ -416,8 +416,18 @@ async def sync_user_data(
                 "stats": {},
                 "message": f"Sync already in progress for {letterboxd_profile}",
             }
-        force_reconcile = bool(await r.set(f"rss:reconcile:{user.id}", "1", nx=True, ex=604800))
+        try:
+            force_reconcile = bool(await r.set(f"rss:reconcile:{user.id}", "1", nx=True, ex=604800))
+        except Exception:
+            force_reconcile = False
     except Exception:
+        if user.id in _LOCAL_SYNC_LOCKS:
+            return {
+                "status": "already_running",
+                "stats": {},
+                "message": f"Sync already in progress for {letterboxd_profile}",
+            }
+        _LOCAL_SYNC_LOCKS.add(user.id)
         lock_token = None
 
     background_tasks.add_task(
@@ -524,6 +534,10 @@ async def get_group_recommendations(
 
     # Inline ingest only for the small set of misses (cap to 5 to bound latency)
     missing = [res['tmdb_id'] for res in scored_results[:20] if res['tmdb_id'] not in movie_map][:5]
+    if missing:
+        from services.cache_service import consume_ingest_budget
+        if not await consume_ingest_budget(current_user.user_id, count=len(missing)):
+            missing = []
     if missing:
         from services.movie_service import MovieService
         movie_svc = MovieService(db, tmdb=tmdb)

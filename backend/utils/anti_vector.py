@@ -17,6 +17,7 @@ HALF_LIFE_DAYS = 365
 MIN_NEGATIVE_FILMS = 3       # below this the signal is too noisy — return None
 MAX_NEGATIVE_FILMS = 50      # cap query cost; older entries drop off via decay
 MIN_EFFECTIVE_WEIGHT = 0.05  # films whose decayed weight falls below this are skipped
+UNSET = object()             # distinguishes "not precomputed" from "precomputed as None"
 
 
 # Relative decile so penalty stays self-calibrated across users (unlike fixed cosine thresholds).

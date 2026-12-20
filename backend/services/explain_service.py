@@ -6,6 +6,7 @@ from fastapi import HTTPException
 import numpy as np
 from sqlalchemy import desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from models.database import Movie, User, UserCluster, UserRating
 from services.cache_service import get_shared_redis
@@ -218,7 +219,7 @@ async def build_why_explanation(
     if target_vec is not None and clusters:
         medoid_ids = [c.medoid_movie_id for c in clusters if c.medoid_movie_id]
         if medoid_ids:
-            medoid_movies = (await db.execute(select(Movie).where(Movie.id.in_(medoid_ids)))).scalars().all()
+            medoid_movies = (await db.execute(select(Movie).options(load_only(Movie.id, Movie.tmdb_id)).where(Movie.id.in_(medoid_ids)))).scalars().all()
             medoid_tmdb = {m.id: m.tmdb_id for m in medoid_movies}
             medoid_vecs = await qdrant.get_vectors_batch(list(medoid_tmdb.values()))
             t = np.asarray(target_vec, dtype=np.float32)
@@ -353,7 +354,7 @@ async def build_vector_space(user_id: int, db: AsyncSession, qdrant: QdrantServi
     medoid_ids = [c.medoid_movie_id for c in clusters if c.medoid_movie_id]
     medoid_tmdb: Dict[int, int] = {}
     if medoid_ids:
-        medoid_movies = (await db.execute(select(Movie).where(Movie.id.in_(medoid_ids)))).scalars().all()
+        medoid_movies = (await db.execute(select(Movie).options(load_only(Movie.id, Movie.tmdb_id)).where(Movie.id.in_(medoid_ids)))).scalars().all()
         medoid_tmdb = {m.id: m.tmdb_id for m in medoid_movies}
     medoid_vecs = await qdrant.get_vectors_batch(list(medoid_tmdb.values())) if medoid_tmdb else {}
 

@@ -259,7 +259,7 @@ async def get_onboarding_movies(
                 raise HTTPException(status_code=400, detail="Invalid exclude_ids parameter")
 
         candidates = await _query_onboarding_pool(
-            db, set(shown_ids) | rated_movie_ids, avoided_tags_list, 100, desc(Movie.popularity)
+            db, set(shown_ids) | rated_movie_ids, avoided_tags_list, 100, desc(Movie.popularity).nullslast()
         )
         return [_movie_to_dict(m) for m in _apply_diversity_filters(candidates, limit=15)]
 

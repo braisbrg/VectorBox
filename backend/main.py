@@ -7,6 +7,7 @@ import logging
 import os
 import httpx
 from contextlib import asynccontextmanager
+from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -101,10 +102,12 @@ async def lifespan(app: FastAPI):
     redis_url = os.getenv("REDIS_URL", "redis://localhost:6379")
     redis = aioredis.from_url(redis_url, encoding="utf8", decode_responses=True)
     app.state.redis = redis
-    logger.info(f"Redis singleton initialized at {redis_url}")
+    _p = urlparse(redis_url)
+    _redis_log = f"{_p.scheme}://{_p.hostname}:{_p.port}" if _p.hostname else _p.scheme
+    logger.info(f"Redis singleton initialized at {_redis_log}")
     
-    # Initialize Qdrant collection
-    qdrant = QdrantService()
+    # Initialize Qdrant collection using shared singleton (closed in close_services).
+    qdrant = await get_qdrant_service()
     await qdrant.init_collection()
     
     # Start Scheduler
