@@ -102,7 +102,7 @@ const clerkHandler = clerkMiddleware(async (auth, request) => {
     );
 });
 
-export default function middleware(request: NextRequest, event: NextFetchEvent) {
+export default async function middleware(request: NextRequest, event: NextFetchEvent) {
     if (!hasClerkAuthState(request)) {
         const { detectedLocale, finalize } = negotiateLocale(request);
         if (!isPublicRoute(request)) {
@@ -114,7 +114,23 @@ export default function middleware(request: NextRequest, event: NextFetchEvent) 
                 : NextResponse.next()
         );
     }
-    return clerkHandler(request, event);
+    const res = await clerkHandler(request, event);
+    const loc = res?.headers.get("location");
+    if (loc && loc.includes(".clerk.accounts.dev/v1/client/handshake")) {
+        const { detectedLocale, finalize } = negotiateLocale(request);
+        const hasSessionOrUat =
+            Boolean(request.cookies.get("__session")?.value) ||
+            (request.cookies.get("__client_uat")?.value ?? "0") !== "0";
+        if (!isPublicRoute(request) && !hasSessionOrUat) {
+            return finalize(NextResponse.redirect(new URL("/login", request.url)));
+        }
+        return finalize(
+            detectedLocale
+                ? NextResponse.next({ request: { headers: request.headers } })
+                : NextResponse.next()
+        );
+    }
+    return res;
 }
 
 export const config = {
