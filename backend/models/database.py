@@ -25,6 +25,7 @@ class User(Base):
     include_shorts = Column(Boolean, nullable=False, server_default="false")
     min_vbs = Column(Integer, nullable=True)  # NULL = adaptive median floor [45..62]
     rss_auto_sync = Column(Boolean, nullable=False, server_default="true")
+    group_discoverable = Column(Boolean, nullable=False, server_default="true")
     tag_preferences = Column(JSONB, nullable=True)
     onboarding_completed = Column(Boolean, nullable=False, server_default="false")
     onboarding_ratings_count = Column(Integer, nullable=False, server_default="0")

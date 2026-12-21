@@ -70,6 +70,7 @@ class UserResponse(BaseModel):
     min_vbs: Optional[int] = None
     streaming_providers: List[int] = Field(default_factory=list)
     rss_auto_sync: bool = True
+    group_discoverable: bool = True
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -81,6 +82,7 @@ class UserPreferencesRequest(BaseModel):
     country_code: Optional[constr(min_length=2, max_length=2)] = None
     streaming_providers: Optional[List[StrictInt]] = None
     rss_auto_sync: Optional[bool] = None
+    group_discoverable: Optional[bool] = None
 
 
 class TokenResponse(BaseModel):

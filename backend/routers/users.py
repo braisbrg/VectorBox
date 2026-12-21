@@ -436,6 +436,7 @@ async def _serialize_user(db: AsyncSession, user: User) -> dict:
         "min_vbs": user.min_vbs,
         "streaming_providers": sorted({int(pid) for pid in provider_rows}),
         "rss_auto_sync": bool(getattr(user, "rss_auto_sync", True)),
+        "group_discoverable": bool(getattr(user, "group_discoverable", True)),
     }
 
 
@@ -584,6 +585,9 @@ async def update_preferences(
             changed = True
     if body.rss_auto_sync is not None and body.rss_auto_sync != getattr(user, "rss_auto_sync", True):
         user.rss_auto_sync = body.rss_auto_sync
+        changed = True
+    if body.group_discoverable is not None and body.group_discoverable != getattr(user, "group_discoverable", True):
+        user.group_discoverable = body.group_discoverable
         changed = True
     if "streaming_providers" in body.model_fields_set and body.streaming_providers is not None:
         if len(body.streaming_providers) > 50 or any(

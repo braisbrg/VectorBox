@@ -12,7 +12,7 @@ import { useLanguage } from "@/components/language-provider";
 import { LanguageToggle } from "@/components/language-toggle";
 import { syncRSS, getRssSyncStatus } from "@/lib/api";
 import { useVectorboxLogout } from "@/hooks/useVectorboxLogout";
-import { PRIMARY_NAV, SETTINGS_NAV, navLabel, isActive } from "@/components/shell/nav";
+import { PRIMARY_NAV, SETTINGS_NAV, navLabel, isActive, isNavItemActive } from "@/components/shell/nav";
 import { cn } from "@/lib/utils";
 
 interface SidebarProps {
@@ -60,7 +60,7 @@ export function Sidebar({ collapsed, onToggleCollapse, letterboxdUsername }: Sid
                 {/* Prototype .sidebar nav: lowercase labels, 3px lime left edge + bg-3 when active, lime icon */}
                 {PRIMARY_NAV.map((item) => {
                     const Icon = item.icon;
-                    const active = isActive(pathname, item.href);
+                    const active = isNavItemActive(pathname, item.href);
                     return (
                         <Link
                             key={item.href}

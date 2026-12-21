@@ -4,10 +4,9 @@
 // ponytail: bars are CSS, no chart dependency. ACID is already rectangles;
 // recharts would ship ~90kb to draw a div with a width.
 
-import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { getMyStats, StatsResponse } from "@/lib/api";
-import { SubScreenHeader } from "@/components/shell/sub-screen-header";
+import { YouHubTabs } from "@/components/you-hub-tabs";
 import { useLanguage } from "@/components/language-provider";
 import { cn } from "@/lib/utils";
 
@@ -156,16 +155,19 @@ export default function StatsPage() {
 
     if (isLoading || !data) {
         return (
-            <div className="flex items-center justify-center py-32 font-mono text-xs uppercase tracking-widest text-fg-3">
-                {t("stats.loading")}
+            <div className="space-y-5 pt-6">
+                <YouHubTabs />
+                <div className="flex items-center justify-center py-24 font-mono text-xs uppercase tracking-widest text-fg-3">
+                    {t("stats.loading")}
+                </div>
             </div>
         );
     }
 
     if (!data.films) {
         return (
-            <div className="pt-6">
-                <SubScreenHeader crumb="crumbs.stats" />
+            <div className="space-y-5 pt-6">
+                <YouHubTabs />
                 <div className="border border-dashed border-border-2 p-8 text-center">
                     <p className="font-display text-3xl text-primary">◫</p>
                     <p className="mt-3 font-display text-lg uppercase text-fg">{t("stats.empty")}</p>
@@ -187,19 +189,9 @@ export default function StatsPage() {
 
     return (
         <div className="space-y-5 pt-6">
-            <SubScreenHeader crumb="crumbs.stats" />
+            <YouHubTabs />
 
             <div>
-                {/* Desktop back: the other sub-screens sit in the sidebar, so lg
-                    users navigate away from them there. /stats does not, which
-                    left it with no way out above lg. */}
-                <Link
-                    href="/you"
-                    className="mb-2 hidden items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-fg-3 transition-colors hover:text-primary lg:inline-flex"
-                >
-                    <span className="font-display text-sm leading-none text-primary">←</span>
-                    {t("crumbs.stats")}
-                </Link>
                 <h1 className="font-display text-2xl uppercase tracking-[-0.02em] text-fg">{t("stats.title")}</h1>
                 <p className="tiny mt-1">{t("stats.subtitle")}</p>
             </div>

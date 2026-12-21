@@ -2,11 +2,11 @@
 
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import Link from "next/link";
 import { SlidersHorizontal, X, RotateCw } from "lucide-react";
 import { MovieCarousel } from "./movie-carousel";
 import { FeedHero } from "@/components/feed-hero";
 import { FeedInlineInspector } from "@/components/feed-inline-inspector";
-import { UploadZone } from "@/components/upload-zone";
 import { AcidError } from "@/components/ui/acid-error";
 import { InfoTooltip } from "./info-tooltip";
 import { BracketToggle } from "@/components/ui/bracket-toggle";
@@ -353,12 +353,19 @@ export function FeedContainer({
                         {isIncomplete ? t("feed_meta.data_incomplete_body") : t("feed_meta.data_missing_body")}
                     </p>
                 </div>
-                <div className="w-full max-w-xl border border-border-2 bg-bg-2 p-6 shadow-acid">
-                    <UploadZone
-                        registeredUsers={registeredUsers || [{ id: userId, username: "" }]}
-                        activeSessionUserId={userId}
-                        onUploadSuccess={() => window.location.reload()}
-                    />
+                <div className="flex w-full max-w-md flex-col gap-3 border border-border-2 bg-bg-2 p-6 shadow-acid sm:flex-row">
+                    <Link
+                        href="/import?step=import"
+                        className="flex flex-1 items-center justify-center border border-primary bg-primary px-4 py-3 font-display text-xs font-bold uppercase tracking-[0.08em] text-primary-ink transition-colors hover:bg-transparent hover:text-primary"
+                    >
+                        {t("feed_meta.cta_import")}
+                    </Link>
+                    <Link
+                        href="/onboarding"
+                        className="flex flex-1 items-center justify-center border border-border-2 px-4 py-3 font-display text-xs font-bold uppercase tracking-[0.08em] text-fg-2 transition-colors hover:border-primary hover:text-primary"
+                    >
+                        {t("feed_meta.cta_rate")}
+                    </Link>
                 </div>
             </div>
         );

@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Request
 from sqlalchemy.orm import Session
-from sqlalchemy import select, func
+from sqlalchemy import select, func, or_
 from typing import List, Dict
 from pydantic import BaseModel, Field, conlist, constr, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -473,6 +473,7 @@ async def get_group_recommendations(
                 "max_runtime": payload.max_runtime,
             } if hay_filtros else None,
             member_statuses=member_statuses,
+            requester_user_id=current_user.user_id,
         )
     finally:
         await rss_service.aclose()
@@ -484,7 +485,11 @@ async def get_group_recommendations(
     if db_lookup_names:
         user_rows = (
             await db.execute(
-                select(User).where(User.username.in_(db_lookup_names), User.is_anonymous.is_(False))
+                select(User).where(
+                    User.username.in_(db_lookup_names),
+                    User.is_anonymous.is_(False),
+                    or_(User.group_discoverable.is_(True), User.id == current_user.user_id),
+                )
             )
         ).scalars().all()
         db_users_by_name = {u.username: u for u in user_rows}

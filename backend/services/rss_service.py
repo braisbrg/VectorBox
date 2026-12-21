@@ -367,8 +367,19 @@ class RSSService:
                 
         return stats
 
+    @staticmethod
+    def _discoverable_filter(requester_user_id: Optional[int]):
+        if requester_user_id is not None:
+            return or_(User.group_discoverable.is_(True), User.id == requester_user_id)
+        return User.group_discoverable.is_(True)
+
     async def _collect_member_profile(
-        self, username: str, sources: Optional[Dict[str, str]], *, db_user: Optional[User] = None
+        self,
+        username: str,
+        sources: Optional[Dict[str, str]],
+        *,
+        db_user: Optional[User] = None,
+        requester_user_id: Optional[int] = None,
     ) -> Optional[Dict]:
         """Load one member's taste vector, loved seeds, watchlist IDs, and excluded IDs."""
         from services.user_library import get_watched_tmdb_ids, get_watchlist_tmdb_ids
@@ -377,7 +388,11 @@ class RSSService:
         if user is None and (sources or {}).get(username) != "letterboxd":
             user = (
                 await self.db.execute(
-                    select(User).where(User.username == username, User.is_anonymous.is_(False))
+                    select(User).where(
+                        User.username == username,
+                        User.is_anonymous.is_(False),
+                        self._discoverable_filter(requester_user_id),
+                    )
                 )
             ).scalar_one_or_none()
 
@@ -458,6 +473,7 @@ class RSSService:
         limit: int = 50,
         session_filters: Optional[Dict] = None,
         member_statuses: Optional[Dict[str, str]] = None,
+        requester_user_id: Optional[int] = None,
     ) -> List[Dict]:
         """Group Vibe: fuse per-member ranked lists when neighbor table exists, else centroid fallback."""
         user_data: List[Dict] = []
@@ -471,7 +487,11 @@ class RSSService:
         if db_lookup_names:
             rows = (
                 await self.db.execute(
-                    select(User).where(User.username.in_(db_lookup_names), User.is_anonymous.is_(False))
+                    select(User).where(
+                        User.username.in_(db_lookup_names),
+                        User.is_anonymous.is_(False),
+                        self._discoverable_filter(requester_user_id),
+                    )
                 )
             ).scalars().all()
             db_users = {u.username: u for u in rows}
@@ -480,7 +500,12 @@ class RSSService:
         guest_names: List[str] = []
         for username in usernames:
             if username in db_users:
-                profiles[username] = await self._collect_member_profile(username, sources, db_user=db_users[username])
+                profiles[username] = await self._collect_member_profile(
+                    username,
+                    sources,
+                    db_user=db_users[username],
+                    requester_user_id=requester_user_id,
+                )
             else:
                 guest_names.append(username)
 

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Sparkles } from "lucide-react";
-import { MOBILE_TABS, MOBILE_SUBSCREENS, tabLabel, isActive, type NavItem } from "@/components/shell/nav";
+import { MOBILE_TABS, MOBILE_SUBSCREENS, tabLabel, isActive, isYouHubRoute, type NavItem } from "@/components/shell/nav";
 import { openMagicBox } from "@/components/magic-box";
 import { useLanguage } from "@/components/language-provider";
 import { cn } from "@/lib/utils";
@@ -33,7 +33,7 @@ export function MobileTabBar() {
                 item={you}
                 pathname={pathname}
                 label={tabLabel(t, you)}
-                forceActive={isActive(pathname, "/watch") || isActive(pathname, "/set")}
+                forceActive={isActive(pathname, "/watch") || isActive(pathname, "/set") || isYouHubRoute(pathname)}
             />
         </nav>
     );
