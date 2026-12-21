@@ -10,6 +10,13 @@ not just what changed. Where a number appears, it was taken from the running sys
 
 ## [Unreleased]
 
+### Security
+- **Patched `semver` (`GHSA-rfgr-cjwv-66j6`) & dependency cleanup (`feature/block-0-deps-security`):**
+  - Added `semver: '>=7.8.6'` override in `frontend/pnpm-workspace.yaml` and updated frontend dependencies from Dependabot PR `#141` (`@clerk/nextjs 7.15.3`, `@tanstack/react-query 5.108.4`, `axios 1.22.0`, `framer-motion 14.14.0`, `lucide-react 1.84.0`, `tailwind-merge 3.7.1`, `tailwindcss`/`@tailwindcss/postcss 4.3.5`, `postcss ^8.5.34`, `@playwright/test 1.66.1`, `@types/node 26.6.11`, `@types/react 19.3.3`), removing the redundant direct `@clerk/shared` pin (single deduplicated `@clerk/shared@4.55.0` in lockfile). Verified `pnpm -C frontend audit --audit-level=low` reports **0 vulnerabilities**, `tsc --noEmit` exits `0`, and `pnpm -C frontend build` completes `25/25`.
+  - Updated 20 backend dependencies from Dependabot PR `#143` (`fastapi 0.168.0`, `uvicorn 0.56.0`, `httpx 0.29.0`, `sqlalchemy 2.1.10`, `psycopg 3.3.10`, `pydantic 2.14.4`, `pytest-asyncio 1.5.0`, `tqdm 4.70.1`, `pip-audit 2.10.1`, `feedparser 6.0.14`, `beautifulsoup4 4.15.0`, `apscheduler 3.11.3`, `curl_cffi 0.17.1`, and OpenTelemetry `1.46.1` / `0.67b1`) and recompiled hash-pinned `backend/requirements.lock` (`142` packages, `torch==2.15.0+cpu`, zero CUDA packages).
+  - Kept `qdrant-client==1.19.0` locked with `qdrant/qdrant:v1.18.0` and held `scikit-learn==1.9.1` (`1.10.0` requires Python `>=3.12`); added Dependabot ignores for `python >=3.12` (Docker `/backend`) and `qdrant-client` (pip `/backend`) in `.github/dependabot.yml`.
+  - Verified `opentelemetry-instrumentation-sqlalchemy==0.67b1` now supports `sqlalchemy >= 1.4.3, < 2.2.0` (restoring SQLAlchemy 2.1 instrumentation compatibility). Rebuilt `letterboxrecommender-backend` and verified `pytest -q` (**`768 passed, 46 deselected`**) and `scripts/security_audit.py` (**0 vulnerabilities**).
+
 ### Changed & Fixed
 - **Final backend audit, hardening, perf optimization & >=25% LOC pruning (`feature/backend-final-audit-pruning`):**
   - **Codebase pruning & deduplication (`90` backend files, excluding `alembic/` & `tests/`):** reduced total backend LOC from `raw=29,440` / `non_blank=25,796` (`prod=20,059`, `scripts=5,737`) to **`raw=22,029` (`-25.17%`)** / **`non_blank=19,327` (`-25.08%`)** (`prod=15,867`, `scripts=3,460`) via consolidated helpers, script/enricher deduplication, `QdrantService._dense_of` reuse, shared `acquire_lock`/`release_lock`, `_demote_by_anti_vector`, and `_watchlist_where`.
