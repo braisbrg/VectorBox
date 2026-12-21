@@ -12,6 +12,7 @@ import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getMyProfile, getSpace, getTMDBImageUrl, getLetterboxdUrl, unrateFilm, SpaceResponse } from "@/lib/api";
 import { TasteCardModal } from "@/components/taste-card";
+import { YouHubTabs } from "@/components/you-hub-tabs";
 import { useShell } from "@/components/shell/shell-context";
 import { useLanguage } from "@/components/language-provider";
 import { useVectorboxLogout } from "@/hooks/useVectorboxLogout";
@@ -142,8 +143,11 @@ export default function ProfilePage() {
 
     if (isLoading || !profile) {
         return (
-            <div className="flex items-center justify-center py-32 font-mono text-xs uppercase tracking-widest text-fg-3">
-                {t("you2.loading")}
+            <div className="space-y-5 pt-6">
+                <YouHubTabs />
+                <div className="flex items-center justify-center py-24 font-mono text-xs uppercase tracking-widest text-fg-3">
+                    {t("you2.loading")}
+                </div>
             </div>
         );
     }
@@ -157,7 +161,9 @@ export default function ProfilePage() {
     ];
 
     return (
-        <div className="grid grid-cols-1 gap-6 pt-6 lg:grid-cols-[380px_1fr]">
+        <div className="space-y-5 pt-6">
+            <YouHubTabs />
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-[380px_1fr]">
             {/* LEFT — editorial card */}
             <div className="border border-border-2 bg-bg-2 p-6">
                 <div className="mb-3.5 flex size-[60px] items-center justify-center bg-primary font-display text-3xl font-bold text-primary-ink">
@@ -248,18 +254,6 @@ export default function ProfilePage() {
                         {t("you2.share")}
                     </button>
                     <Link
-                        href="/space"
-                        className="flex min-h-[36px] items-center justify-center border border-border-2 px-3.5 py-2 font-mono text-[11px] uppercase text-fg-2 transition-colors hover:border-primary hover:text-primary"
-                    >
-                        {t("you2.space")}
-                    </Link>
-                    <Link
-                        href="/stats"
-                        className="flex min-h-[36px] items-center justify-center border border-border-2 px-3.5 py-2 font-mono text-[11px] uppercase text-fg-2 transition-colors hover:border-primary hover:text-primary"
-                    >
-                        {t("you2.stats")}
-                    </Link>
-                    <Link
                         href="/set"
                         className="flex min-h-[36px] items-center justify-center border border-border-2 px-3.5 py-2 font-mono text-[11px] uppercase text-fg-2 transition-colors hover:border-primary hover:text-primary"
                     >
@@ -336,6 +330,7 @@ export default function ProfilePage() {
             </div>
 
             {shareOpen && <TasteCardModal profile={profile} onClose={() => setShareOpen(false)} />}
+            </div>
         </div>
     );
 }

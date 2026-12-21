@@ -62,6 +62,7 @@ export interface VectorboxUser {
     min_vbs?: number | null;
     streaming_providers?: number[];
     rss_auto_sync?: boolean;
+    group_discoverable?: boolean;
 }
 
 export interface UserPreferencesPatch {
@@ -70,6 +71,7 @@ export interface UserPreferencesPatch {
     country_code?: string;
     streaming_providers?: number[];
     rss_auto_sync?: boolean;
+    group_discoverable?: boolean;
 }
 
 // v1.1: Task progress tracking

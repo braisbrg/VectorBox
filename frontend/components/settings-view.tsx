@@ -1,22 +1,33 @@
 "use client";
 
-// Settings — handoff screens-v3/settings-full.jsx structure: sub-page tab rail
-// with app-wide shared state. Providers/country live in the persistent right
-// rail (per provider-rail.jsx), so the tabs here are: account · import · taste
-// · appearance · privacy · advanced. All pre-migration functionality preserved:
-// RSS sync, web-watches CSV export (F-22), ZIP re-upload, rejected-list undo,
-// content-preference tags, about, legal.
+// Settings — consolidated 4-tab layout:
+// account (identity · group discoverability · privacy/GDPR · session)
+// library (RSS sync + auto-sync · ZIP re-upload via ImportWizard · web-watches CSV)
+// discovery (region/providers · min_vbs quality floor · shorts · rejected undo)
+// appearance (themes/custom accent · language · about/credits)
 
 import Link from "next/link";
 import Image from "next/image";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2, RefreshCw, Undo2 } from "lucide-react";
 import { useLanguage } from "@/components/language-provider";
 import { LanguageToggle } from "@/components/language-toggle";
 import { APP_VERSION } from "@/lib/version";
-import { syncRSS, unlinkLetterboxd, VectorboxUser, getRejectedMovies, unrejectMovie, getTMDBImageUrl, USER_SESSION_KEY, deleteAccount, api } from "@/lib/api";
-import { UploadZone } from "@/components/upload-zone";
+import {
+    syncRSS,
+    unlinkLetterboxd,
+    getUsers,
+    updatePreferences,
+    VectorboxUser,
+    UserPreferencesPatch,
+    getRejectedMovies,
+    unrejectMovie,
+    getTMDBImageUrl,
+    USER_SESSION_KEY,
+    deleteAccount,
+} from "@/lib/api";
+import { ImportWizard } from "@/components/onboarding/import-wizard";
 import { WebWatchesPanel } from "@/components/web-watches-panel";
 import { useVectorboxLogout } from "@/hooks/useVectorboxLogout";
 import { useShell } from "@/components/shell/shell-context";
@@ -26,16 +37,13 @@ import { HEX_RE, applyCustomAccent, resolveAccent } from "@/lib/accent";
 import { AccentPicker } from "@/components/ui/accent-picker";
 import { cn } from "@/lib/utils";
 
-type Tab = "account" | "import" | "providers" | "taste" | "appearance" | "privacy" | "advanced";
+type Tab = "account" | "library" | "discovery" | "appearance";
 
 const TABS: { k: Tab; key: string }[] = [
     { k: "account", key: "set.account" },
-    { k: "import", key: "set.import" },
-    { k: "providers", key: "set.providers" },
-    { k: "taste", key: "set.taste" },
+    { k: "library", key: "set.library" },
+    { k: "discovery", key: "set.discovery" },
     { k: "appearance", key: "set.appearance" },
-    { k: "privacy", key: "set.privacy" },
-    { k: "advanced", key: "set.advanced" },
 ];
 
 // The 6 locked accent palettes (kit-acid.css). The swatch uses the SAME oklch
@@ -52,6 +60,7 @@ const THEMES = [
 
 const THEME_KEY = "vb_theme";
 const ACCENT_KEY = "vb_accent";
+const DEFAULT_MANUAL_VBS = 55;
 
 function Section({ title, note, children }: { title: string; note?: string; children: React.ReactNode }) {
     return (
@@ -65,34 +74,58 @@ function Section({ title, note, children }: { title: string; note?: string; chil
 
 export function SettingsView() {
     const { t } = useLanguage();
+    const { session } = useShell();
     const [mounted, setMounted] = useState(false);
     useEffect(() => {
         setMounted(true);
     }, []);
     const [tab, setTab] = useState<Tab>("account");
     const [letterboxdUsername, setLetterboxdUsername] = useState<string | null>(null);
-    const [currentUser, setCurrentUser] = useState<VectorboxUser | null>(null);
     const [syncMessage, setSyncMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
     const [showReupload, setShowReupload] = useState(false);
     const [theme, setThemeState] = useState("acid");
     const [custom, setCustom] = useState<string | null>(null);
-    const [draft, setDraft] = useState(""); // empty until the user picks their own — the chip must not echo the active preset
-    const [seed, setSeed] = useState("#f7e800"); // where the colour well opens from while no custom is set
+    const [draft, setDraft] = useState("");
+    const [seed, setSeed] = useState("#f7e800");
+    const [confirmUnlink, setConfirmUnlink] = useState(false);
     const queryClient = useQueryClient();
     const handleLogout = useVectorboxLogout();
+
+    const { data: userList } = useQuery<VectorboxUser[]>({
+        queryKey: ["user-prefs"],
+        queryFn: getUsers,
+        staleTime: 60_000,
+    });
+    const userPrefs = userList?.[0] ?? null;
+
+    const prefsMutation = useMutation({
+        mutationFn: (patch: UserPreferencesPatch) => updatePreferences(patch),
+        onMutate: async (patch) => {
+            await queryClient.cancelQueries({ queryKey: ["user-prefs"] });
+            const previous = queryClient.getQueryData<VectorboxUser[]>(["user-prefs"]);
+            if (previous?.[0]) {
+                queryClient.setQueryData<VectorboxUser[]>(["user-prefs"], [
+                    { ...previous[0], ...patch },
+                    ...previous.slice(1),
+                ]);
+            }
+            return { previous };
+        },
+        onSuccess: (updated) => {
+            queryClient.setQueryData<VectorboxUser[]>(["user-prefs"], [updated]);
+            queryClient.invalidateQueries({ queryKey: ["feed"] });
+        },
+        onError: (_err, _patch, context) => {
+            if (context?.previous) {
+                queryClient.setQueryData(["user-prefs"], context.previous);
+            }
+        },
+    });
 
     useEffect(() => {
         try {
             const user = JSON.parse(localStorage.getItem(USER_SESSION_KEY) || "{}");
             setLetterboxdUsername(user?.letterboxd_username ?? null);
-            if (user?.id) {
-                setCurrentUser({
-                    id: Number(user.id),
-                    username: user.username ?? "",
-                    has_data: user.has_data ?? true,
-                    letterboxd_username: user.letterboxd_username ?? undefined,
-                });
-            }
         } catch {
             setLetterboxdUsername(null);
         }
@@ -101,14 +134,15 @@ export function SettingsView() {
         const valid = saved && HEX_RE.test(saved) ? saved : null;
         setCustom(valid);
         setDraft(valid ?? "");
-        setSeed(resolveAccent()); // layout.tsx already applied theme + custom pre-paint
+        setSeed(resolveAccent());
     }, []);
+
+    const effectiveLetterboxd = userPrefs ? userPrefs.letterboxd_username ?? null : letterboxdUsername;
 
     const setTheme = (k: string) => {
         setThemeState(k);
         localStorage.setItem(THEME_KEY, k);
         document.documentElement.dataset.theme = k;
-        // a preset drops the custom accent — otherwise the inline --primary keeps winning
         clearAccent();
     };
 
@@ -120,9 +154,6 @@ export function SettingsView() {
         setSeed(resolveAccent());
     };
 
-    // The colour well and the hex field share one draft; only a complete #rrggbb
-    // applies, so half-typed values neither paint nor persist. Emptying the field
-    // hands the accent back to the selected preset.
     const setAccent = (raw: string) => {
         const v = raw.startsWith("#") ? raw : `#${raw}`;
         if (v === "#") return clearAccent();
@@ -133,14 +164,11 @@ export function SettingsView() {
         setCustom(v);
     };
 
-    const [confirmUnlink, setConfirmUnlink] = useState(false);
-
     const unlinkMutation = useMutation({
         mutationFn: () => unlinkLetterboxd(),
         onSuccess: () => {
             setLetterboxdUsername(null);
             setConfirmUnlink(false);
-            setCurrentUser((prev) => (prev ? { ...prev, letterboxd_username: undefined } : prev));
             try {
                 const raw = localStorage.getItem(USER_SESSION_KEY);
                 if (raw) {
@@ -151,10 +179,11 @@ export function SettingsView() {
                 // ignore storage errors
             }
             setSyncMessage({ type: "success", text: t("setb.unlink_lbxd_done") });
+            queryClient.invalidateQueries({ queryKey: ["user-prefs"] });
             queryClient.invalidateQueries({ queryKey: ["feed"] });
             queryClient.invalidateQueries({ queryKey: ["profile"] });
         },
-        onError: (error: Error) => setSyncMessage({ type: "error", text: error.message || "Failed to unlink Letterboxd." }),
+        onError: (error: Error) => setSyncMessage({ type: "error", text: error.message || t("setb.unlink_lbxd_failed") }),
     });
 
     const syncMutation = useMutation({
@@ -164,9 +193,9 @@ export function SettingsView() {
                 setSyncMessage({ type: "success", text: t("setb.rss_already_running") });
                 return;
             }
-            setSyncMessage({ type: "success", text: "Sync started — your feed will update shortly." });
+            setSyncMessage({ type: "success", text: t("setb.rss_started") });
         },
-        onError: (error: Error) => setSyncMessage({ type: "error", text: error.message || "Sync failed. Please try again." }),
+        onError: (error: Error) => setSyncMessage({ type: "error", text: error.message || t("setb.rss_failed") }),
     });
 
     const { data: rejectedMovies, isLoading: rejectedLoading } = useQuery({
@@ -201,13 +230,14 @@ export function SettingsView() {
             <h1 className="mb-1 font-display text-2xl uppercase tracking-[-0.02em] text-fg">{t("settings.title")}</h1>
             <p className="tiny mb-5">{t("settings.subtitle")}</p>
 
-            <div className="grid grid-cols-1 gap-5 lg:grid-cols-[170px_1fr]">
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-[190px_1fr]">
                 {/* tab rail */}
                 <nav className="flex gap-0 overflow-x-auto border border-border-2 scrollbar-hide lg:flex-col lg:self-start">
                     {TABS.map((tb) => (
                         <button
                             key={tb.k}
                             onClick={() => setTab(tb.k)}
+                            aria-current={tab === tb.k ? "page" : undefined}
                             className={cn(
                                 "shrink-0 border-r border-border-2 px-4 py-2.5 text-left font-mono text-[11px] uppercase tracking-[0.08em] transition-colors last:border-r-0 lg:border-b lg:border-r-0 lg:last:border-b-0",
                                 tab === tb.k ? "bg-primary font-bold text-primary-ink" : "text-fg-2 hover:bg-bg-2 hover:text-fg"
@@ -225,13 +255,13 @@ export function SettingsView() {
                             <Section title={t("setb.identity")}>
                                 <div className="space-y-1 font-mono text-xs text-fg-2">
                                     <div>
-                                        username · <span className="text-fg">{currentUser?.username ?? "—"}</span>
+                                        username · <span className="text-fg">{userPrefs?.username ?? session?.username ?? "—"}</span>
                                     </div>
                                     <div>
                                         letterboxd ·{" "}
-                                        <span className="text-fg">{letterboxdUsername ? `@${letterboxdUsername}` : t("ui.not_linked")}</span>
+                                        <span className="text-fg">{effectiveLetterboxd ? `@${effectiveLetterboxd}` : t("ui.not_linked")}</span>
                                     </div>
-                                    {letterboxdUsername && (
+                                    {effectiveLetterboxd && (
                                         <div className="pt-2">
                                             {!confirmUnlink ? (
                                                 <button
@@ -263,6 +293,36 @@ export function SettingsView() {
                                     )}
                                 </div>
                             </Section>
+
+                            {userPrefs && (
+                                <Section
+                                    title={t("setb.group_discoverable")}
+                                    note={t("setb.group_discoverable_note")}
+                                >
+                                    <div className="flex items-center justify-between gap-4">
+                                        <span className="font-mono text-xs text-fg-2">{t("setb.group_discoverable_label")}</span>
+                                        <BracketToggle
+                                            checked={userPrefs.group_discoverable !== false}
+                                            onChange={(next) => prefsMutation.mutate({ group_discoverable: next })}
+                                            disabled={prefsMutation.isPending}
+                                            label={t("setb.group_discoverable_label")}
+                                        />
+                                    </div>
+                                </Section>
+                            )}
+
+                            <Section title={t("setb.your_data")} note={t("setb.your_data_note")}>
+                                <div className="flex gap-3 font-mono text-[11px] uppercase tracking-[0.08em]">
+                                    <Link href="/privacy" className="text-fg-2 underline underline-offset-4 hover:text-primary">
+                                        {t("ui.privacy_policy")}
+                                    </Link>
+                                    <span className="text-border-2">·</span>
+                                    <Link href="/terms" className="text-fg-2 underline underline-offset-4 hover:text-primary">
+                                        {t("ui.terms_of_service")}
+                                    </Link>
+                                </div>
+                            </Section>
+
                             <Section title={t("setb.session")}>
                                 <button
                                     onClick={handleLogout}
@@ -271,95 +331,121 @@ export function SettingsView() {
                                     {t("ui.logout")}
                                 </button>
                             </Section>
+
+                            <DeleteAccountSection />
                         </>
                     )}
 
-                    {tab === "import" && (
+                    {tab === "library" && (
                         <>
-                            {letterboxdUsername && (
+                            {effectiveLetterboxd && (
                                 <Section
                                     title={t("setb.lb_sync")}
-                                    note={`${t("setb.lb_sync_note_1")} @${letterboxdUsername}.`}
+                                    note={`${t("setb.lb_sync_note_1")} @${effectiveLetterboxd}.`}
                                 >
-                                    <button
-                                        onClick={() => syncMutation.mutate(letterboxdUsername)}
-                                        disabled={syncMutation.isPending}
-                                        className="flex items-center gap-2 border border-primary px-4 py-2 font-mono text-[11px] uppercase tracking-[0.05em] text-primary transition-colors hover:bg-primary hover:text-primary-ink disabled:cursor-not-allowed disabled:opacity-50"
-                                    >
-                                        {syncMutation.isPending ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
-                                        {t("ui.sync_now")}
-                                    </button>
-                                    {syncMessage && (
-                                        <p className={cn("mt-2 font-mono text-[11px]", syncMessage.type === "success" ? "text-primary" : "text-danger")}>
-                                            {syncMessage.text}
-                                        </p>
-                                    )}
+                                    <div className="space-y-4">
+                                        <button
+                                            onClick={() => syncMutation.mutate(effectiveLetterboxd)}
+                                            disabled={syncMutation.isPending}
+                                            className="flex items-center gap-2 border border-primary px-4 py-2 font-mono text-[11px] uppercase tracking-[0.05em] text-primary transition-colors hover:bg-primary hover:text-primary-ink disabled:cursor-not-allowed disabled:opacity-50"
+                                        >
+                                            {syncMutation.isPending ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
+                                            {t("ui.sync_now")}
+                                        </button>
+                                        {userPrefs && (
+                                            <div className="flex items-center justify-between gap-4 border-t border-border pt-3">
+                                                <div className="min-w-0">
+                                                    <span className="block font-mono text-xs text-fg-2">{t("setb.rss_auto_label")}</span>
+                                                    <span className="block font-mono text-[10px] text-fg-3">{t("setb.rss_auto_note")}</span>
+                                                </div>
+                                                <BracketToggle
+                                                    checked={userPrefs.rss_auto_sync !== false}
+                                                    onChange={(next) => prefsMutation.mutate({ rss_auto_sync: next })}
+                                                    disabled={prefsMutation.isPending}
+                                                    label={t("setb.rss_auto_label")}
+                                                />
+                                            </div>
+                                        )}
+                                        {syncMessage && (
+                                            <p className={cn("font-mono text-[11px]", syncMessage.type === "success" ? "text-primary" : "text-danger")}>
+                                                {syncMessage.text}
+                                            </p>
+                                        )}
+                                    </div>
                                 </Section>
                             )}
 
-                            {/* F-22: web watches → Letterboxd CSV export — its designed home */}
-                            <WebWatchesPanel />
-
-                            {currentUser && (
-                                <Section
-                                    title={t("setb.lb_data")}
-                                    note={t("setb.lb_data_note")}
-                                >
-                                    {!showReupload ? (
-                                        <div className="flex flex-wrap gap-2">
-                                            <button
-                                                onClick={() => setShowReupload(true)}
-                                                className="border border-border-2 px-3 py-1.5 font-mono text-[11px] uppercase text-fg-2 transition-colors hover:border-primary hover:text-primary"
-                                            >
-                                                {t("ui.reupload_export")}
-                                            </button>
-                                            {/* Antes decía "open import screen →" y hacía LO MISMO
-                                                que el botón de al lado, sólo que llevándote al
-                                                asistente de 5 pasos del onboarding — parecías estar
-                                                a medio registro. Ahora cada puerta tiene su trabajo:
-                                                aquí se re-sube el ZIP, y el asistente queda para lo
-                                                único que la subida en línea no hace, re-vincular la
-                                                cuenta. Entra por ?step=identify, que ya estaba
-                                                soportado y no lo usaba nadie. */}
-                                            <Link
-                                                href="/import?step=identify"
-                                                className="border border-border-2 px-3 py-1.5 font-mono text-[11px] uppercase text-fg-2 transition-colors hover:border-primary hover:text-primary"
-                                            >
-                                                {t("setb.relink")}
-                                            </Link>
-                                        </div>
-                                    ) : (
-                                        <div className="space-y-3">
-                                            <button
-                                                onClick={() => setShowReupload(false)}
-                                                className="font-mono text-[11px] uppercase text-fg-3 transition-colors hover:text-fg"
-                                            >
-                                                {t("ui.cancel")}
-                                            </button>
-                                            <UploadZone
-                                                onUploadSuccess={() => {
+                            <Section title={t("setb.lb_data")} note={t("setb.lb_data_note")}>
+                                {!showReupload ? (
+                                    <div className="flex flex-wrap gap-2">
+                                        <button
+                                            onClick={() => setShowReupload(true)}
+                                            className="border border-border-2 px-3 py-1.5 font-mono text-[11px] uppercase text-fg-2 transition-colors hover:border-primary hover:text-primary"
+                                        >
+                                            {t("ui.reupload_export")}
+                                        </button>
+                                        <Link
+                                            href="/import?step=identify"
+                                            className="border border-border-2 px-3 py-1.5 font-mono text-[11px] uppercase text-fg-2 transition-colors hover:border-primary hover:text-primary"
+                                        >
+                                            {t("setb.relink")}
+                                        </Link>
+                                    </div>
+                                ) : (
+                                    <div className="space-y-3">
+                                        <button
+                                            onClick={() => setShowReupload(false)}
+                                            className="font-mono text-[11px] uppercase text-fg-3 transition-colors hover:text-fg"
+                                        >
+                                            {t("ui.cancel")}
+                                        </button>
+                                        {session && (
+                                            <ImportWizard
+                                                session={session}
+                                                initialStep="import"
+                                                onComplete={() => {
                                                     setShowReupload(false);
                                                     queryClient.invalidateQueries({ queryKey: ["feed"] });
+                                                    queryClient.invalidateQueries({ queryKey: ["profile"] });
+                                                    queryClient.invalidateQueries({ queryKey: ["user-prefs"] });
                                                 }}
-                                                registeredUsers={[currentUser]}
-                                                activeSessionUserId={currentUser.id}
                                             />
-                                        </div>
-                                    )}
-                                </Section>
-                            )}
+                                        )}
+                                    </div>
+                                )}
+                            </Section>
+
+                            <WebWatchesPanel />
                         </>
                     )}
 
-                    {tab === "providers" && <ProvidersSection />}
-
-                    {tab === "taste" && (
+                    {tab === "discovery" && (
                         <>
-                            <ShortFilmsSection />
-                            <Section
-                                title={t("setb.not_interested")}
-                                note={t("setb.not_interested_note")}
-                            >
+                            <ProvidersSection />
+
+                            {userPrefs && (
+                                <QualityFloorSection
+                                    minVbs={userPrefs.min_vbs ?? null}
+                                    saving={prefsMutation.isPending}
+                                    onSave={(next) => prefsMutation.mutate({ min_vbs: next })}
+                                />
+                            )}
+
+                            {userPrefs && (
+                                <Section title={t("setb.shorts")} note={t("setb.shorts_note")}>
+                                    <div className="flex items-center justify-between gap-4">
+                                        <span className="font-mono text-xs text-fg-2">{t("setb.shorts_label")}</span>
+                                        <BracketToggle
+                                            checked={Boolean(userPrefs.include_shorts)}
+                                            onChange={(next) => prefsMutation.mutate({ include_shorts: next })}
+                                            disabled={prefsMutation.isPending}
+                                            label={t("setb.shorts_label")}
+                                        />
+                                    </div>
+                                </Section>
+                            )}
+
+                            <Section title={t("setb.not_interested")} note={t("setb.not_interested_note")}>
                                 {rejectedLoading ? (
                                     <div className="flex items-center gap-2 font-mono text-xs text-fg-3">
                                         <Loader2 className="size-3 animate-spin" /> {t("ui.loading")}
@@ -423,9 +509,6 @@ export function SettingsView() {
                                         </button>
                                     ))}
 
-                                    {/* seventh chip: the presets are the base, this picks anything else.
-                                        Dashed while unset and labelled "custom" — echoing the active
-                                        preset's hex here made it read as a duplicate swatch. */}
                                     <div
                                         className={cn(
                                             "flex items-center gap-2 border px-3 py-2 font-mono text-[11px] lowercase transition-colors focus-within:border-primary",
@@ -454,47 +537,26 @@ export function SettingsView() {
                                     </div>
                                 </div>
                             </Section>
+
                             <Section title={t("setb.language")}>
                                 <LanguageToggle isCollapsed={false} />
                             </Section>
-                        </>
-                    )}
 
-                    {tab === "privacy" && (
-                        <>
-                            <Section
-                                title={t("setb.your_data")}
-                                note={t("setb.your_data_note")}
-                            >
-                                <div className="flex gap-3 font-mono text-[11px] uppercase tracking-[0.08em]">
-                                    <Link href="/privacy" className="text-fg-2 underline underline-offset-4 hover:text-primary">
-                                        {t("ui.privacy_policy")}
-                                    </Link>
-                                    <span className="text-border-2">·</span>
-                                    <Link href="/terms" className="text-fg-2 underline underline-offset-4 hover:text-primary">
-                                        {t("ui.terms_of_service")}
-                                    </Link>
+                            <Section title={t("settings.about.title")} note={t("settings.about.desc")}>
+                                <p className="font-mono text-[11px] text-fg-3">{`v${APP_VERSION}`}</p>
+                                <div className="mt-4 space-y-2 border-t border-border-2 pt-4 font-mono text-[10px] text-fg-3">
+                                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                                    <img src="/tmdb.svg" alt="TMDB" width={80} height={10} className="h-2.5 w-auto" />
+                                    <p>{t("settings.about.credits_tmdb")}</p>
+                                    <p>{t("settings.about.credits_justwatch")}</p>
+                                    <p>
+                                        {t("settings.about.credits_omdb")}{" "}
+                                        <a href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-primary">CC BY-NC 4.0</a>
+                                    </p>
+                                    <p>{t("settings.about.credits_letterboxd")}</p>
                                 </div>
                             </Section>
-                            <DeleteAccountSection />
                         </>
-                    )}
-
-                    {tab === "advanced" && (
-                        <Section title={t("settings.about.title")} note={t("settings.about.desc")}>
-                            <p className="font-mono text-[11px] text-fg-3">{`v${APP_VERSION}`}</p>
-                            <div className="mt-4 space-y-2 border-t border-border-2 pt-4 font-mono text-[10px] text-fg-3">
-                                {/* eslint-disable-next-line @next/next/no-img-element */}
-                                <img src="/tmdb.svg" alt="TMDB" width={80} height={10} className="h-2.5 w-auto" />
-                                <p>{t("settings.about.credits_tmdb")}</p>
-                                <p>{t("settings.about.credits_justwatch")}</p>
-                                <p>
-                                    {t("settings.about.credits_omdb")}{" "}
-                                    <a href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-primary">CC BY-NC 4.0</a>
-                                </p>
-                                <p>{t("settings.about.credits_letterboxd")}</p>
-                            </div>
-                        </Section>
                     )}
                 </div>
             </div>
@@ -502,12 +564,113 @@ export function SettingsView() {
     );
 }
 
-/**
- * PROVIDERS — handoff settings-full.jsx Settings_Providers: region selector +
- * provider toggle cards (active = lime left edge). SAME state as the right
- * rail via useShell (single source of truth — prototype cross-reference note).
- * Per-provider film counts omitted: no backend aggregate (documented deviation).
- */
+function QualityFloorSection({
+    minVbs,
+    saving,
+    onSave,
+}: {
+    minVbs: number | null;
+    saving: boolean;
+    onSave: (next: number | null) => void;
+}) {
+    const { t } = useLanguage();
+    const isAuto = minVbs === null;
+    const [sliderVal, setSliderVal] = useState<number>(minVbs ?? DEFAULT_MANUAL_VBS);
+    const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    useEffect(() => {
+        if (minVbs !== null) setSliderVal(minVbs);
+    }, [minVbs]);
+
+    useEffect(() => {
+        return () => {
+            if (debounceRef.current) clearTimeout(debounceRef.current);
+        };
+    }, []);
+
+    const scheduleSave = (val: number) => {
+        if (debounceRef.current) clearTimeout(debounceRef.current);
+        debounceRef.current = setTimeout(() => onSave(val), 350);
+    };
+
+    const handleSliderChange = (val: number) => {
+        setSliderVal(val);
+        scheduleSave(val);
+    };
+
+    const commitSlider = () => {
+        if (debounceRef.current) {
+            clearTimeout(debounceRef.current);
+            debounceRef.current = null;
+        }
+        if (minVbs !== sliderVal) onSave(sliderVal);
+    };
+
+    return (
+        <Section title={t("setb.min_vbs_title")} note={t("setb.min_vbs_note")}>
+            <div className="space-y-3">
+                <div className="flex w-fit border border-border-2 bg-bg">
+                    <button
+                        type="button"
+                        onClick={() => {
+                            if (debounceRef.current) clearTimeout(debounceRef.current);
+                            onSave(null);
+                        }}
+                        disabled={saving}
+                        aria-pressed={isAuto}
+                        className={cn(
+                            "border-r border-border-2 px-3 py-1.5 font-mono text-[11px] uppercase tracking-[0.06em] transition-colors",
+                            isAuto ? "bg-primary font-bold text-primary-ink" : "text-fg-2 hover:bg-bg-3 hover:text-fg"
+                        )}
+                    >
+                        {t("setb.min_vbs_auto")}
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => onSave(sliderVal)}
+                        disabled={saving}
+                        aria-pressed={!isAuto}
+                        className={cn(
+                            "px-3 py-1.5 font-mono text-[11px] uppercase tracking-[0.06em] transition-colors",
+                            !isAuto ? "bg-primary font-bold text-primary-ink" : "text-fg-2 hover:bg-bg-3 hover:text-fg"
+                        )}
+                    >
+                        {t("setb.min_vbs_manual")}
+                    </button>
+                </div>
+
+                {isAuto ? (
+                    <p className="font-mono text-[11px] text-fg-3">{t("setb.min_vbs_auto_desc")}</p>
+                ) : (
+                    <div className="space-y-2">
+                        <div className="flex items-center gap-3">
+                            <input
+                                type="range"
+                                min={0}
+                                max={85}
+                                step={1}
+                                value={sliderVal}
+                                aria-label={t("setb.min_vbs_title")}
+                                onChange={(e) => handleSliderChange(Number(e.target.value))}
+                                onPointerUp={commitSlider}
+                                onBlur={commitSlider}
+                                className="h-2 flex-1 cursor-pointer appearance-none border border-border-2 bg-bg-3 accent-primary"
+                            />
+                            <span className="w-12 border border-primary bg-bg px-2 py-1 text-center font-display text-sm text-primary">
+                                {`Q${sliderVal}`}
+                            </span>
+                        </div>
+                        <div className="flex justify-between font-mono text-[9px] uppercase text-fg-3">
+                            <span>{t("setb.min_vbs_low")}</span>
+                            <span>{t("setb.min_vbs_high")}</span>
+                        </div>
+                    </div>
+                )}
+            </div>
+        </Section>
+    );
+}
+
 function ProvidersSection() {
     const { t } = useLanguage();
     const { countryCode, streamingProviders, setCountryCode, toggleProvider } = useShell();
@@ -534,10 +697,7 @@ function ProvidersSection() {
                     ))}
                 </div>
             </Section>
-            <Section
-                title={t("setb.active_providers")}
-                note={t("setb.active_providers_note")}
-            >
+            <Section title={t("setb.active_providers")} note={t("setb.active_providers_note")}>
                 <div className="grid max-w-[560px] grid-cols-1 gap-2 sm:grid-cols-2">
                     {providers.map((p) => {
                         const on = streamingProviders.includes(p.id);
@@ -565,55 +725,6 @@ function ProvidersSection() {
                 </p>
             </Section>
         </>
-    );
-}
-
-/**
- * SHORT FILMS — el feed omite los cortos (<= 40 min) salvo que se active aquí.
- * El PATCH invalida el feed cacheado en el backend, así que el cambio se ve en
- * la siguiente carga sin esperar al TTL de la fila.
- */
-function ShortFilmsSection() {
-    const { t } = useLanguage();
-    const queryClient = useQueryClient();
-    const [on, setOn] = useState<boolean | null>(null);
-    const [saving, setSaving] = useState(false);
-
-    useEffect(() => {
-        api.get("/api/users")
-            .then((res) => setOn(Boolean(res.data?.[0]?.include_shorts)))
-            .catch(() => setOn(false));
-    }, []);
-
-    const toggle = async (next: boolean) => {
-        const previous = on;
-        setOn(next);          // optimista
-        setSaving(true);
-        try {
-            await api.patch("/api/users/me/preferences", { include_shorts: next });
-            queryClient.invalidateQueries({ queryKey: ["feed"] });
-        } catch (e) {
-            console.error("Failed to save short-film preference:", e);
-            setOn(previous);  // revertir: el feed no cambió, el interruptor tampoco debe mentir
-        } finally {
-            setSaving(false);
-        }
-    };
-
-    if (on === null) return null;
-
-    return (
-        <Section title={t("setb.shorts")} note={t("setb.shorts_note")}>
-            <div className="flex items-center justify-between gap-4">
-                <span className="font-mono text-xs text-fg-2">{t("setb.shorts_label")}</span>
-                <BracketToggle
-                    checked={on}
-                    onChange={toggle}
-                    disabled={saving}
-                    label={t("setb.shorts_label")}
-                />
-            </div>
-        </Section>
     );
 }
 

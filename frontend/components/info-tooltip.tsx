@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
-import { Bookmark, Clapperboard, Info, Layers, Orbit, Sparkles, Users, X, type LucideIcon } from "lucide-react";
+import { Bookmark, Clapperboard, Info, Layers, Sparkles, UserCircle, Users, X, type LucideIcon } from "lucide-react";
 import { useLanguage } from "@/components/language-provider";
 import { useDialogA11y } from "@/hooks/useDialogA11y";
 
@@ -103,9 +103,9 @@ export function AppTooltip({ isCollapsed }: { isCollapsed?: boolean }) {
     const guideRows: { icon: LucideIcon; label: string; desc: string }[] = [
         { icon: Clapperboard, label: "sidebar.feed", desc: "guide.feed" },
         { icon: Layers, label: "sidebar.more_like_this", desc: "guide.similars" },
-        { icon: Orbit, label: "sidebar.space", desc: "guide.space" },
         { icon: Users, label: "sections.group_vibe", desc: "guide.groups" },
         { icon: Bookmark, label: "sidebar.watchlist", desc: "guide.watchlist" },
+        { icon: UserCircle, label: "sidebar.profile", desc: "guide.you" },
         { icon: Sparkles, label: "sidebar.magic_box", desc: "guide.magic_box" },
     ];
 

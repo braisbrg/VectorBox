@@ -1,10 +1,7 @@
 "use client";
 
 // Authed 5-step import wizard — handoff ONB_STEPS: identify → import → taste →
-// enrich → ready. Replaces the old "jail" UploadZone card and powers /import.
-// Reuses the exact mutations/LS behavior of upload-zone (linkLetterboxd,
-// uploadExportZIP + vectorbox_upload_task_id recovery, syncRSS) and the shared
-// useTaskProgress polling. UploadZone itself remains for settings re-upload.
+// enrich → ready. Replaces the old "jail" UploadZone card and powers /import and /set re-upload.
 
 import { useState, useEffect, useMemo, useRef } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -260,8 +257,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                         <>
                             <h2 className="font-display text-2xl uppercase tracking-[-0.01em] text-fg">{t("wiz.identify_title")}</h2>
                             <p className="mt-2 font-mono text-[11px] leading-relaxed text-fg-3">
-                                letterboxd is a data source, never an identity provider — we read your public diary,
-                                nothing is posted.
+                                {t("wiz.identify_note")}
                             </p>
                             <div className="mt-5 flex gap-2">
                                 <input
@@ -279,7 +275,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                                     disabled={!handle.trim()}
                                     className="bg-primary px-4 py-2.5 font-display text-xs font-bold uppercase tracking-[0.08em] text-primary-ink disabled:cursor-not-allowed disabled:opacity-40"
                                 >
-                                    link →
+                                    {t("wiz.link_btn")}
                                 </button>
                             </div>
                         </>
@@ -290,8 +286,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                                 <p className="break-all px-4 font-display text-3xl tracking-tight text-primary">@{handle}</p>
                             </div>
                             <p className="mt-3 font-mono text-[11px] leading-relaxed text-fg-3">
-                                this account's public diary becomes your taste source. make sure it's yours —
-                                imports replace your current data.
+                                {t("wiz.confirm_note")}
                             </p>
                             <div className="mt-4 flex gap-2">
                                 <button
@@ -300,21 +295,21 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                                     className="flex items-center gap-2 bg-primary px-5 py-2.5 font-display text-xs font-bold uppercase tracking-[0.08em] text-primary-ink disabled:opacity-50"
                                 >
                                     {linkMutation.isPending && <Loader2 className="size-3.5 animate-spin" />}
-                                    yes, that&apos;s me
+                                    {t("wiz.confirm_yes")}
                                 </button>
                                 <button
                                     onClick={() => setConfirming(false)}
                                     disabled={linkMutation.isPending}
                                     className="border border-border-2 px-4 py-2.5 font-mono text-xs uppercase text-fg-2 transition-colors hover:border-fg-3"
                                 >
-                                    go back
+                                    {t("wiz.go_back")}
                                 </button>
                             </div>
                         </>
                     )}
                     {linkMutation.isError && (
                         <p className="mt-3 font-mono text-[11px] text-danger">
-                            {linkMutation.error instanceof Error ? linkMutation.error.message : "Failed to link account"}
+                            {linkMutation.error instanceof Error ? linkMutation.error.message : t("wiz.link_failed")}
                         </p>
                     )}
                 </m.div>
@@ -326,7 +321,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                     <div className="border border-border-2 bg-bg-2 p-6">
                         <h2 className="font-display text-2xl uppercase tracking-[-0.01em] text-fg">{t("wiz.import_title")}</h2>
                         <p className="mt-1 font-mono text-[11px] text-fg-3">
-                            importing for <span className="text-primary">@{linkedHandle}</span>
+                            {t("wiz.importing_for")} <span className="text-primary">@{linkedHandle}</span>
                         </p>
 
                         {/* ZIP drop */}
@@ -364,7 +359,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                                     <>
                                         <p className="font-mono text-sm text-fg-2">{t("wiz.drop")}</p>
                                         <p className="font-mono text-[10px] uppercase tracking-[0.08em] text-fg-3">
-                                            or tap to browse · letterboxd.com → settings → data
+                                            {t("wiz.drop_hint")}
                                         </p>
                                     </>
                                 )}
@@ -377,14 +372,14 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                                 <div className="flex items-center gap-2">
                                     <span className="font-mono text-xs text-fg">{t("wiz.rss_auto")}</span>
                                     <span className="bg-primary px-1.5 py-0.5 font-display text-[8px] font-bold uppercase tracking-[0.12em] text-primary-ink">
-                                        recommended
+                                        {t("wiz.recommended")}
                                     </span>
                                 </div>
                                 <p className="mt-0.5 font-mono text-[10px] text-fg-3">
-                                    keep pulling new diary entries automatically
+                                    {t("wiz.rss_auto_note")}
                                 </p>
                             </div>
-                            <BracketToggle checked={rssAutoSync} onChange={handleRssAutoSyncChange} label="RSS auto-sync" />
+                            <BracketToggle checked={rssAutoSync} onChange={handleRssAutoSyncChange} label={t("wiz.rss_auto")} />
                         </div>
                     </div>
 
@@ -393,7 +388,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                             onClick={() => setStep("taste")}
                             className="font-mono text-[11px] uppercase tracking-[0.08em] text-fg-3 transition-colors hover:text-fg-2"
                         >
-                            skip import for now →
+                            {t("wiz.skip_import")}
                         </button>
                         <button
                             onClick={startImport}
@@ -401,7 +396,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                             className="flex items-center gap-2 bg-primary px-6 py-2.5 font-display text-xs font-bold uppercase tracking-[0.08em] text-primary-ink shadow-acid-fg disabled:cursor-not-allowed disabled:opacity-40"
                         >
                             {(uploadMutation.isPending || rssMutation.isPending) && <Loader2 className="size-3.5 animate-spin" />}
-                            {file ? "start import →" : "sync via rss →"}
+                            {file ? t("wiz.start_import") : t("wiz.sync_rss")}
                         </button>
                     </div>
                     {(uploadMutation.isError || rssMutation.isError) && (
@@ -431,7 +426,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                         <h2 className="font-display text-2xl uppercase tracking-[-0.01em] text-fg">{t("wiz.taste_title")}</h2>
                         <p className="mt-1 font-mono text-[11px] text-fg-3">
                             {t("wiz.taste_onboarding_note")}
-                            {taskId || rssPolling ? " · your import is running in the background" : ""}
+                            {taskId || rssPolling ? ` · ${t("wiz.running_bg")}` : ""}
                         </p>
                         <div className="mt-4">
                             <TagSelector value={tagStates} onChange={handleTagChange} />
@@ -445,7 +440,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                             onClick={() => setStep(taskId || rssPolling ? "enrich" : "ready")}
                             className="bg-primary px-6 py-2.5 font-display text-xs font-bold uppercase tracking-[0.08em] text-primary-ink shadow-acid-fg"
                         >
-                            continue →
+                            {t("wiz.continue")}
                         </button>
                     </div>
                 </m.div>
@@ -457,11 +452,11 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                     <h2 className="font-display text-2xl uppercase tracking-[-0.01em] text-fg">{t("wiz.enrich_title")}</h2>
                     <p className="mt-1 font-mono text-[11px] text-fg-3">
                         {taskError
-                            ? "import failed"
+                            ? t("wiz.enrich_failed")
                             : taskStatus?.step ||
                               (importKind === "rss"
-                                  ? "syncing your public diary…"
-                                  : "parsing entries · matching TMDB · computing taste embeddings…")}
+                                  ? t("wiz.syncing_diary")
+                                  : t("wiz.parsing_entries"))}
                     </p>
 
                     <div className="relative mt-5 h-2.5 overflow-hidden border border-border-2 bg-bg-3">
@@ -472,7 +467,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                         />
                     </div>
                     <div className="mt-1.5 flex justify-between font-mono text-[10px] uppercase tracking-[0.1em] text-fg-3">
-                        <span>{taskError ? "error" : taskStatus?.status || "starting"}</span>
+                        <span>{taskError ? t("wiz.status_error") : taskStatus?.status || t("wiz.status_starting")}</span>
                         <span className="font-display text-primary">{taskStatus?.progress || 0}%</span>
                     </div>
 
@@ -486,7 +481,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                                 }}
                                 className="border border-border-2 px-3 py-1.5 font-mono text-[10px] uppercase text-fg-2 hover:border-primary hover:text-primary"
                             >
-                                retry import
+                                {t("wiz.retry_import")}
                             </button>
                         </div>
                     ) : !taskId ? (
@@ -494,14 +489,14 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                             <p className="flex items-center gap-2 font-mono text-[11px] text-fg-3">
                                 {rssPolling && <Loader2 className="size-3.5 animate-spin text-primary" />}
                                 {rssPolling
-                                    ? "syncing your public diary and watchlist…"
-                                    : "no import running — rss rolling sync will fill your library."}
+                                    ? t("wiz.syncing_diary_wl")
+                                    : t("wiz.no_import_running")}
                             </p>
                             <button
                                 onClick={() => setStep("ready")}
                                 className="bg-primary px-4 py-2 font-display text-xs font-bold uppercase text-primary-ink"
                             >
-                                continue →
+                                {t("wiz.continue")}
                             </button>
                         </div>
                     ) : null}
@@ -515,14 +510,16 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                     <h2 className="mt-3 font-display text-2xl uppercase tracking-[-0.01em] text-fg">{t("wiz.ready_title")}</h2>
                     <p className="mt-2 font-mono text-[11px] text-fg-3">
                         {space && space.total > 0
-                            ? `${space.total} films placed · ${space.clusters.length} clusters · ◆ = you`
-                            : "your space is calibrating — it sharpens as films are enriched"}
+                            ? t("wiz.ready_stats")
+                                  .replace("{total}", String(space.total))
+                                  .replace("{clusters}", String(space.clusters.length))
+                            : t("wiz.ready_calibrating")}
                     </p>
                     <button
                         onClick={onComplete}
                         className="mt-6 bg-primary px-8 py-3 font-display text-sm font-bold uppercase tracking-[0.08em] text-primary-ink shadow-acid-fg transition-transform hover:-translate-x-px hover:-translate-y-px"
                     >
-                        enter feed →
+                        {t("wiz.enter_feed")}
                     </button>
                 </m.div>
             )}
@@ -533,7 +530,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                         onClick={onSkip}
                         className="font-mono text-xs uppercase tracking-wider text-fg-3 underline decoration-border-2 underline-offset-4 transition-colors hover:text-fg-2"
                     >
-                        skip for now — browse without imports
+                        {t("wiz.skip_all_now")}
                     </button>
                 </div>
             )}

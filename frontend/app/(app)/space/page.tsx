@@ -11,7 +11,7 @@ import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { getSpace, SpacePoint } from "@/lib/api";
 import { QuickLook, QuickLookFilm } from "@/components/quick-look";
-import { SubScreenHeader } from "@/components/shell/sub-screen-header";
+import { YouHubTabs } from "@/components/you-hub-tabs";
 import { resolveAccent, resolveDisplayFont } from "@/lib/accent";
 import { useLanguage } from "@/components/language-provider";
 import { cn } from "@/lib/utils";
@@ -272,35 +272,39 @@ export default function SpacePage() {
 
     if (isLoading) {
         return (
-            <div className="flex items-center justify-center py-32 font-mono text-xs uppercase tracking-widest text-fg-3">
-                PROJECTING_TASTE_MAP…
+            <div className="space-y-5 pt-6">
+                <YouHubTabs />
+                <div className="flex items-center justify-center py-24 font-mono text-xs uppercase tracking-widest text-fg-3">
+                    PROJECTING_TASTE_MAP…
+                </div>
             </div>
         );
     }
     if (!data || data.points.length === 0) {
         return (
-            <div className="py-24">
-                <div className="mx-auto max-w-md border border-border-2 bg-bg-2 p-8 text-center shadow-acid">
-                    <p className="font-display text-4xl text-primary">◐</p>
-                    <h1 className="mt-4 font-display text-2xl uppercase tracking-tight text-fg">{t("ui.vector_space")}</h1>
-                    <p className="mt-3 text-xs uppercase tracking-widest text-fg-3">
-                        {t("ui.space_rate_hint")}
-                    </p>
+            <div className="space-y-5 pt-6">
+                <YouHubTabs />
+                <div className="py-16">
+                    <div className="mx-auto max-w-md border border-border-2 bg-bg-2 p-8 text-center shadow-acid">
+                        <p className="font-display text-4xl text-primary">◐</p>
+                        <h1 className="mt-4 font-display text-2xl uppercase tracking-tight text-fg">{t("ui.vector_space")}</h1>
+                        <p className="mt-3 text-xs uppercase tracking-widest text-fg-3">
+                            {t("ui.space_rate_hint")}
+                        </p>
+                    </div>
                 </div>
             </div>
         );
     }
 
     return (
-        <div className="grid grid-cols-1 gap-4 pt-4 lg:grid-cols-[1fr_300px]">
-            {/* /space is a mobile sub-screen (tab bar hidden) — back row first */}
-            <div className="lg:hidden">
-                <SubScreenHeader crumb="crumbs.space" fallback="/you" />
-            </div>
+        <div className="space-y-4 pt-6">
+            <YouHubTabs />
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_300px]">
             {/* canvas */}
             <div
                 ref={wrapRef}
-                className="relative h-[52dvh] min-h-[380px] overflow-hidden border border-border-2 bg-bg lg:h-[calc(100vh-140px)]"
+                className="relative h-[52dvh] min-h-[380px] overflow-hidden border border-border-2 bg-bg lg:h-[calc(100vh-196px)]"
             >
                 <canvas ref={canvasRef} role="img" aria-label={t("aria.space_canvas")} className="size-full" />
                 {/* HUD */}
@@ -434,6 +438,7 @@ export default function SpacePage() {
             </div>
 
             <QuickLook film={quickLook} context="space" onClose={() => setQuickLook(null)} />
+            </div>
         </div>
     );
 }

@@ -10,9 +10,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { ImportWizard } from "@/components/onboarding/import-wizard";
 import { SubScreenHeader } from "@/components/shell/sub-screen-header";
 import { useShell } from "@/components/shell/shell-context";
+import { useLanguage } from "@/components/language-provider";
 
 function ImportContent() {
     const { session } = useShell();
+    const { t } = useLanguage();
     const queryClient = useQueryClient();
     const router = useRouter();
     const searchParams = useSearchParams();
@@ -24,8 +26,8 @@ function ImportContent() {
             <div className="w-full max-w-2xl">
                 {/* /import is a mobile sub-screen (tab bar hidden) — back row first */}
                 <SubScreenHeader crumb="crumbs.import" fallback="/you" />
-                <h1 className="mb-1 font-display text-2xl uppercase tracking-[-0.02em] text-fg">import</h1>
-                <p className="tiny mb-5">letterboxd zip export · account link · rolling rss sync</p>
+                <h1 className="mb-1 font-display text-2xl uppercase tracking-[-0.02em] text-fg">{t("wiz.page_title")}</h1>
+                <p className="tiny mb-5">{t("wiz.page_sub")}</p>
             </div>
             <ImportWizard
                 session={session}
