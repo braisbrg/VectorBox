@@ -1,5 +1,5 @@
 import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
-import { NextResponse } from "next/server";
+import { NextResponse, type NextFetchEvent, type NextRequest } from "next/server";
 import { resolveLocale } from "@/lib/i18n";
 
 const isPublicRoute = createRouteMatcher([
@@ -21,14 +21,10 @@ const isPublicRoute = createRouteMatcher([
     "/api(.*)",
 ]);
 
-export default clerkMiddleware(async (auth, request) => {
-    const { userId } = await auth();
-
-    // UI language: an explicit NEXT_LOCALE cookie (set by a prior visit or the
-    // user's manual switch) always wins. Otherwise negotiate from the browser/OS
-    // Accept-Language header — never geo-IP. We set it on BOTH the forwarded
-    // request (so the server render + first paint already use the right locale,
-    // no flash of English) and the response (so it persists for the browser).
+// UI language: an explicit NEXT_LOCALE cookie always wins; otherwise negotiate
+// from Accept-Language and mirror onto both forwarded request and response so
+// SSR renders the right locale on first paint.
+function negotiateLocale(request: NextRequest) {
     const detectedLocale = request.cookies.get("NEXT_LOCALE")
         ? null
         : resolveLocale(request.headers.get("accept-language"));
@@ -47,22 +43,48 @@ export default clerkMiddleware(async (auth, request) => {
         return res;
     };
 
+    return { detectedLocale, finalize };
+}
+
+// True when the request already carries Clerk auth state or is returning from a
+// Clerk OAuth/handshake redirect. Requests without any of these can skip
+// `clerkMiddleware` in development so Clerk does not bounce cookieless browsers
+// through `*.clerk.accounts.dev/v1/client/handshake` (`dev-browser-missing`).
+function hasClerkAuthState(request: NextRequest): boolean {
+    if (request.cookies.get("__session")?.value) return true;
+    if (request.cookies.get("__clerk_db_jwt")?.value) return true;
+    const uat = request.cookies.get("__client_uat")?.value;
+    if (uat && uat !== "0") return true;
+    for (const key of request.nextUrl.searchParams.keys()) {
+        if (key.startsWith("__clerk")) return true;
+    }
+    return false;
+}
+
+const clerkHandler = clerkMiddleware(async (auth, request) => {
+    const { userId } = await auth();
+    const { detectedLocale, finalize } = negotiateLocale(request);
+
     // Logueado en la landing: a /feed desde aquí, que ya sabe quién es. Así la
     // landing se pinta en el servidor para todos los demás en vez de esperar a que
     // cargue Clerk en el navegador para decidir.
-    if (userId && request.nextUrl.pathname === '/') {
-        return finalize(NextResponse.redirect(new URL('/feed', request.url)));
+    if (userId && request.nextUrl.pathname === "/") {
+        return finalize(NextResponse.redirect(new URL("/feed", request.url)));
     }
 
     // Logueado en /login o /register: pasa por /login?migrate=true, que reclama la
     // sesión de invitado (si la hay) y luego manda a /feed. Ir directo a /feed
     // dejaba sin reclamar a quien llegaba aquí ya con la sesión de Clerk puesta.
-    if (userId && (request.nextUrl.pathname.startsWith('/login') ||
-        request.nextUrl.pathname.startsWith('/register'))) {
-        const isMigrate = request.nextUrl.pathname.startsWith('/login') &&
-            request.nextUrl.searchParams.get('migrate') === 'true';
+    if (
+        userId &&
+        (request.nextUrl.pathname.startsWith("/login") ||
+            request.nextUrl.pathname.startsWith("/register"))
+    ) {
+        const isMigrate =
+            request.nextUrl.pathname.startsWith("/login") &&
+            request.nextUrl.searchParams.get("migrate") === "true";
         if (!isMigrate) {
-            return finalize(NextResponse.redirect(new URL('/login?migrate=true', request.url)));
+            return finalize(NextResponse.redirect(new URL("/login?migrate=true", request.url)));
         }
     }
 
@@ -70,7 +92,7 @@ export default clerkMiddleware(async (auth, request) => {
     // (no a la página hosted de Clerk) para que el guest pueda elegir
     // "Rate Films" sin pasar por sign-in.
     if (!isPublicRoute(request) && !userId) {
-        return finalize(NextResponse.redirect(new URL('/login', request.url)));
+        return finalize(NextResponse.redirect(new URL("/login", request.url)));
     }
 
     return finalize(
@@ -79,6 +101,21 @@ export default clerkMiddleware(async (auth, request) => {
             : NextResponse.next()
     );
 });
+
+export default function middleware(request: NextRequest, event: NextFetchEvent) {
+    if (!hasClerkAuthState(request)) {
+        const { detectedLocale, finalize } = negotiateLocale(request);
+        if (!isPublicRoute(request)) {
+            return finalize(NextResponse.redirect(new URL("/login", request.url)));
+        }
+        return finalize(
+            detectedLocale
+                ? NextResponse.next({ request: { headers: request.headers } })
+                : NextResponse.next()
+        );
+    }
+    return clerkHandler(request, event);
+}
 
 export const config = {
     matcher: [
