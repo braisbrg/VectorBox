@@ -6,6 +6,10 @@ updates:
     schedule:
       interval: "monthly"
     open-pull-requests-limit: 10
+    ignore:
+      # Subir el runtime de Python se hace a propósito (3.15 rompe wheels ML como torch/scikit-learn).
+      - dependency-name: "python"
+        versions: [">=3.12"]
 
   - package-ecosystem: "docker"
     directory: "/frontend"
@@ -44,6 +48,8 @@ updates:
         versions: [">=3"]
       - dependency-name: "curl-cffi"
         versions: [">=1"]
+      # Va a la par del servidor qdrant/qdrant en docker-compose.yml.
+      - dependency-name: "qdrant-client"
 
   - package-ecosystem: "npm"
     directory: "/frontend"
