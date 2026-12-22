@@ -1,9 +1,11 @@
 "use client";
 
 import { FeedContainer } from "@/components/feed-container";
+import { useLanguage } from "@/components/language-provider";
 import { useShell } from "@/components/shell/shell-context";
 
 export default function FeedPage() {
+    const { t } = useLanguage();
     const {
         session,
         users,
@@ -15,23 +17,28 @@ export default function FeedPage() {
         closeInspector,
         filteredResults,
         isFiltering,
+        retryFilter,
         clearFilterResults,
     } = useShell();
 
     return (
-        <FeedContainer
-            userId={session.id}
-            scope={scope}
-            countryCode={countryCode}
-            streamingProviders={streamingProviders}
-            initialData={null}
-            registeredUsers={users}
-            onInspect={inspect}
-            inspected={inspected}
-            onCloseInspect={closeInspector}
-            filteredResults={filteredResults}
-            isFiltering={isFiltering}
-            onClearFilterResults={clearFilterResults}
-        />
+        <>
+            <h1 className="sr-only">{t("sidebar.feed")}</h1>
+            <FeedContainer
+                userId={session.id}
+                scope={scope}
+                countryCode={countryCode}
+                streamingProviders={streamingProviders}
+                initialData={null}
+                registeredUsers={users}
+                onInspect={inspect}
+                inspected={inspected}
+                onCloseInspect={closeInspector}
+                filteredResults={filteredResults}
+                isFiltering={isFiltering}
+                onRetryFilter={retryFilter}
+                onClearFilterResults={clearFilterResults}
+            />
+        </>
     );
 }

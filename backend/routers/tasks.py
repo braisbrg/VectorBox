@@ -35,7 +35,7 @@ async def get_task_status(
     # Security: IDOR Check
     # If the task has a user_id recorded, check against current_user
     task_owner = status.get("user_id")
-    if task_owner and task_owner != current_user.user_id:
+    if task_owner is None or task_owner != current_user.user_id:
         logger.warning(f"IDOR Attempt: User {current_user.user_id} tried to access Task {task_id} owned by {task_owner}")
         raise HTTPException(
             status_code=403,

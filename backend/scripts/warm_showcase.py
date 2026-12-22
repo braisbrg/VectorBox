@@ -1,24 +1,4 @@
-"""Fill the showcase cache — Fase 1.4 of the landing plan.
-
-`/api/search/showcase` is a pure cache reader: on a miss it returns 503 instead
-of computing, which is what keeps the landing's input set closed. Something has
-to put the answers there, and this is it.
-
-It drives `/api/search/try` — the SAME public door a visitor typing their own
-sentence would hit — so what gets cached is exactly what that visitor would have
-received. Warming through the authenticated `/natural` instead would quietly
-cache answers from a wider budget than the landing actually offers.
-
-Run it on deploy, and after any change to SHOWCASE_QUERIES, the embeddings, or
-the ranking:
-
-    docker compose exec backend python scripts/warm_showcase.py
-    docker compose exec backend python scripts/warm_showcase.py --dry-run
-    docker compose exec backend python scripts/warm_showcase.py --slug grief
-
-The daily Groq budget is 200k tokens; this spends one parse per slug per
-language (6 calls for 3 slugs), so it is cheap enough to run on every deploy.
-"""
+"""Pre-warm Redis showcase cache via public POST /api/search/try."""
 import argparse
 import asyncio
 import os
@@ -54,23 +34,8 @@ async def warm_one(client: httpx.AsyncClient, redis, slug: str, lang: str, dry: 
     results = data.get("results") or []
     intent = data.get("intent") or {}
 
-    # Fase 1.5 — what to do when the run is not healthy.
-    #
-    # A parser failure still returns results (pure semantic search), but the
-    # answer is measurably worse on anything with era or country constraints.
-    # Two rules keep a bad run from poisoning the landing for a whole week:
-    #
-    #   1. Too few results is not "degraded but usable", it is a broken row.
-    #   2. A degraded run must never REPLACE a healthy cached answer. Warming
-    #      runs on every deploy; without this, one deploy during a Groq outage
-    #      would quietly downgrade a page that was working.
+    # Never cache broken/short runs or overwrite a healthy entry with a degraded parse.
     degraded = "All models failed" in str(intent.get("reasoning", ""))
-
-    # No confidence check here. There was one — mean `score` against a floor of
-    # 55 — and it could never fire, because `score` floors at 60. See
-    # showcase_service.py for why no threshold replaces it: the honest signal
-    # does not separate the good rows from the bad ones either. Gross breakage
-    # is what the checks below catch; the rows still need a human look.
     if len(results) < showcase_service.MIN_RESULTS:
         print(f"  ! {slug}/{lang}: solo {len(results)} resultados "
               f"(mínimo {showcase_service.MIN_RESULTS}), no se cachea")

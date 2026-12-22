@@ -89,7 +89,7 @@ export function AccentPicker({
                 id="accent-pop"
                 popover="auto"
                 onToggle={onToggle}
-                className="fixed m-0 w-[220px] border border-border-2 bg-bg-2 p-2.5 shadow-[4px_4px_0_0_var(--border)]"
+                className="fixed m-0 w-[220px] border border-border-2 bg-bg-2 p-2.5 shadow-acid"
             >
                 <div
                     role="slider"

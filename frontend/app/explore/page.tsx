@@ -1,42 +1,33 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { Wordmark } from "@/components/ui/wordmark";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { FeedContainer } from "@/components/feed-container";
-import { api, markWatched, rejectMovie, type FeedItem } from "@/lib/api";
+import { api, type FeedItem } from "@/lib/api";
+import { useInspectorActions } from "@/hooks/useInspectorActions";
 import { useQueryClient } from "@tanstack/react-query";
 import { scheduleFeedInvalidation } from "@/lib/feed-invalidation";
 import { useLanguage } from "@/components/language-provider";
 import { LanguageToggle } from "@/components/language-toggle";
 import { RightConsole } from "@/components/right-console";
+import { useSliderFilters } from "@/hooks/useSliderFilters";
 import { cn } from "@/lib/utils";
 
-export default function ExplorePage() {
+function ExplorePageInner() {
     const { push } = useRouter();
     const { t } = useLanguage();
     const searchParams = useSearchParams();
     const queryClient = useQueryClient();
     const [userId, setUserId] = useState<number | null>(null);
     const [isReady, setIsReady] = useState(false);
+    const sliders = useSliderFilters();
 
     // Inspector-only rail (like the watchlist): the DATA_INSPECTOR appears when a
     // card's info is pressed and hides on close — no persistent filter console.
     const [inspected, setInspected] = useState<{ movie: FeedItem; sectionId?: string } | null>(null);
-    const [actionLoading, setActionLoading] = useState<"watched" | "rejected" | null>(null);
-    const handleMarkWatched = async (tmdbId: number) => {
-        setActionLoading("watched");
-        try { await markWatched(tmdbId); scheduleFeedInvalidation(queryClient); setInspected(null); }
-        catch (e) { console.error("mark watched failed:", e); }
-        finally { setActionLoading(null); }
-    };
-    const handleReject = async (tmdbId: number) => {
-        setActionLoading("rejected");
-        try { await rejectMovie(tmdbId); scheduleFeedInvalidation(queryClient); setInspected(null); }
-        catch (e) { console.error("reject failed:", e); }
-        finally { setActionLoading(null); }
-    };
+    const { loading: actionLoading, handleMarkWatched, handleReject } = useInspectorActions(() => setInspected(null));
 
     useEffect(() => {
         const initSession = async () => {
@@ -70,17 +61,21 @@ export default function ExplorePage() {
             {/* Top bar */}
             <header className="shrink-0 border-b border-border-2 px-4 py-3">
                 <div className="mx-auto flex max-w-[1600px] items-center justify-between">
-                    <Link href="/explore" className="font-display text-lg uppercase tracking-tight">
+                    <Link href="/" className="font-display text-lg uppercase tracking-tight">
                         <Wordmark />
                     </Link>
                     <div className="flex items-center gap-2">
                         <span className="mr-1 hidden font-mono text-[9px] uppercase tracking-[0.18em] text-fg-3 sm:inline">
                             {t("explore.guest_session")}
                         </span>
-                        <LanguageToggle />
+                        {/* Toggle and sign-in hidden on phones, as on /try: the header
+                            measured 408px at 375 in Spanish. */}
+                        <div className="hidden sm:block">
+                            <LanguageToggle />
+                        </div>
                         <Link
                             href="/login"
-                            className="border border-border-2 px-3 py-1.5 font-mono text-xs uppercase text-fg-2 transition-colors hover:border-fg-3 hover:text-fg"
+                            className="hidden border border-border-2 px-3 py-1.5 font-mono text-xs uppercase text-fg-2 transition-colors hover:border-fg-3 hover:text-fg sm:inline-block"
                         >
                             {t("explore.signin")}
                         </Link>
@@ -125,7 +120,7 @@ export default function ExplorePage() {
                     <div className="flex items-center justify-center py-20">
                         <div className="space-y-4 text-center">
                             <div className="mx-auto size-8 animate-spin border-2 border-primary border-t-transparent" />
-                            <p className="font-mono text-xs uppercase tracking-widest text-fg-3">initializing_session…</p>
+                            <p className="font-mono text-xs uppercase tracking-widest text-fg-3">{t("explore.initializing")}</p>
                         </div>
                     </div>
                 ) : userId ? (
@@ -148,6 +143,7 @@ export default function ExplorePage() {
                 inspected; the FeedContainer renders the inline inspector on mobile. */}
             {inspected && (
                 <RightConsole
+                    sliders={sliders}
                     selectedMovie={inspected.movie}
                     selectedSectionId={inspected.sectionId}
                     onCloseInspector={() => setInspected(null)}
@@ -165,5 +161,13 @@ export default function ExplorePage() {
                 />
             )}
         </div>
+    );
+}
+
+export default function ExplorePage() {
+    return (
+        <Suspense fallback={<div className="min-h-screen bg-bg" />}>
+            <ExplorePageInner />
+        </Suspense>
     );
 }

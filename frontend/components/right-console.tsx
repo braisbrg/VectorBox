@@ -1,19 +1,21 @@
 "use client";
 
-import { X, Check, Loader2, Plus } from "lucide-react";
+import { X } from "lucide-react";
 import { m, AnimatePresence } from "framer-motion";
 import Image from "next/image";
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { FeedItem, getTMDBImageUrl, FilterSearchParams } from "@/lib/api";
 import { WhyThisFilm } from "@/components/why-this-film";
 import { FilterForm } from "@/components/filter-form";
-import { MoodChips } from "@/components/mood-chips";
+import type { SliderFiltersState } from "@/hooks/useSliderFilters";
+import { InspectorActions, InspectorProviders } from "@/components/inspector-parts";
 import { useLanguage } from "@/components/language-provider";
 import { cn } from "@/lib/utils";
 import { APP_VERSION } from "@/lib/version";
 
 interface RightConsoleProps {
+    sliders: SliderFiltersState;
     selectedMovie: FeedItem | null;
     selectedSectionId?: string;
     onCloseInspector: () => void;
@@ -34,6 +36,7 @@ interface RightConsoleProps {
 }
 
 export function RightConsole({
+    sliders,
     selectedMovie,
     selectedSectionId,
     onCloseInspector,
@@ -65,6 +68,10 @@ export function RightConsole({
     // había que bajar muchísimo para llegar a lo accionable. Se pliega por encima
     // de este umbral, no siempre — plegar tres líneas es ruido.
     const [overviewExpanded, setOverviewExpanded] = useState(false);
+    useEffect(() => {
+        setScoreExpanded(false);
+        setOverviewExpanded(false);
+    }, [inspectedMovie?.id]);
     const overviewIsLong = (displayOverview?.length ?? 0) > 240;
 
     return (
@@ -84,8 +91,8 @@ export function RightConsole({
                         </div>
 
                         <div className="flex-1 overflow-y-auto p-4 scrollbar-hide">
-                            <MoodChips />
                             <FilterForm
+                                sliders={sliders}
                                 countryCode={countryCode}
                                 onCountryChange={onCountryChange}
                                 streamingProviders={streamingProviders}
@@ -124,8 +131,8 @@ export function RightConsole({
                             </div>
                             <button
                                 onClick={onCloseInspector}
-                                className="border border-transparent p-1 transition-colors hover:border-primary hover:text-primary"
-                                aria-label="Close inspector"
+                                className="-m-1 flex size-7 items-center justify-center border border-transparent transition-colors hover:border-primary hover:text-primary"
+                                aria-label={t("aria.close_inspector")}
                             >
                                 <X size={16} />
                             </button>
@@ -159,15 +166,14 @@ export function RightConsole({
                                     </div>
 
                                     {/* VB Score */}
-                                    <div
-                                        className="cursor-pointer select-none border border-border-2 bg-bg-3 p-4"
+                                    <button
+                                        type="button"
+                                        aria-expanded={scoreExpanded}
                                         onClick={() => setScoreExpanded((v) => !v)}
-                                        onKeyDown={(e) => { if (e.key === "Enter") setScoreExpanded((v) => !v); }}
-                                        role="button"
-                                        tabIndex={0}
+                                        className="w-full cursor-pointer select-none border border-border-2 bg-bg-3 p-4 text-left"
                                     >
                                         <div className="mb-1 flex items-center justify-between">
-                                            <span className="text-[10px] font-bold uppercase italic text-fg-3">VECTORBOX_SCORE</span>
+                                            <span className="text-[10px] font-bold uppercase text-fg-3">VECTORBOX_SCORE</span>
                                             <div className="flex items-center gap-2">
                                                 {/* No fallback to match_score: that is a
                                                     SIMILARITY, and this box is labelled
@@ -200,7 +206,8 @@ export function RightConsole({
                                                         <span className="text-fg-2">{inspectedMovie.metacritic_rating}/100</span>
                                                     </div>
                                                 )}
-                                                {inspectedMovie.rating != null && (
+                                                {/* TMDB pone 0 cuando nadie ha votado: no es una nota. */}
+                                                {inspectedMovie.rating != null && inspectedMovie.rating > 0 && (
                                                     <div className="flex justify-between text-[10px]">
                                                         <span className="text-fg-3">TMDB</span>
                                                         <span className="text-fg-2">{inspectedMovie.rating.toFixed(1)}/10</span>
@@ -208,7 +215,7 @@ export function RightConsole({
                                                 )}
                                             </div>
                                         )}
-                                    </div>
+                                    </button>
 
                                     {/* Synopsis */}
                                     <div className="space-y-2">
@@ -221,7 +228,7 @@ export function RightConsole({
                                                 overviewIsLong && !overviewExpanded && "line-clamp-4"
                                             )}
                                         >
-                                            {displayOverview || "NO OVERVIEW DATA AVAILABLE IN LOCAL_CACHE."}
+                                            {displayOverview || t("insp.no_overview")}
                                         </p>
                                         {overviewIsLong && (
                                             <button
@@ -234,24 +241,21 @@ export function RightConsole({
                                     </div>
 
                                     {/* Available on (handoff renderRailInspector) */}
-                                    <div className="space-y-2">
-                                        <span className="block border-b border-border pb-2 text-[10px] uppercase tracking-widest text-fg-3">
-                                            {">"} {t("insp.available_on")} · {countryCode}
-                                        </span>
-                                        {inspectedMovie.streaming_providers && inspectedMovie.streaming_providers.length > 0 ? (
-                                            <div className="flex flex-wrap gap-1.5">
-                                                {inspectedMovie.streaming_providers.map((p) => (
-                                                    <span key={p} className="border border-primary bg-primary/10 px-2 py-0.5 text-[10px] uppercase tracking-wide text-primary">
-                                                        {p}
-                                                    </span>
-                                                ))}
-                                            </div>
-                                        ) : (
-                                            <p className="text-[10px] uppercase tracking-wide text-fg-3">not streaming in {countryCode}</p>
-                                        )}
-                                        {/* TMDB API ToS: JustWatch credit wherever provider data renders */}
-                                        <p className="text-[9px] normal-case text-fg-3/70">{t("insp.justwatch")}</p>
-                                    </div>
+                                    {inspectedMovie.streaming_providers && inspectedMovie.streaming_providers.length > 0 ? (
+                                        <InspectorProviders
+                                            providers={inspectedMovie.streaming_providers}
+                                            countryCode={countryCode}
+                                            max={inspectedMovie.streaming_providers.length}
+                                        />
+                                    ) : (
+                                        <div className="space-y-2">
+                                            <span className="block border-b border-border pb-2 text-[10px] uppercase tracking-widest text-fg-3">
+                                                {">"} {t("insp.available_on")} · {countryCode}
+                                            </span>
+                                            <p className="text-[10px] uppercase tracking-wide text-fg-3">{t("insp.not_streaming")} {countryCode}</p>
+                                            <p className="text-[9px] normal-case text-fg-3">{t("insp.justwatch")}</p>
+                                        </div>
+                                    )}
 
                                     {/* Why this film — density 1 */}
                                     <div className="mt-3 border-t border-border pt-3">
@@ -265,41 +269,18 @@ export function RightConsole({
                                         {t("ql.full_page")}
                                     </Link>
 
-                                    {/* Actions */}
-                                    <div className="space-y-2 pt-4">
-                                        {/* La watchlist faltaba aquí y es la acción
-                                            más probable al inspeccionar algo que no
-                                            has visto: decidir verla luego. */}
-                                        {onWatchlist && (
-                                            <button
-                                                onClick={() => onWatchlist(inspectedMovie.id)}
-                                                disabled={inspectorActionLoading !== null}
-                                                className="flex w-full items-center justify-center gap-2 border border-border-2 py-3 text-fg-2 transition-colors hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
-                                            >
-                                                {inspectorActionLoading === "watchlist" ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}
-                                                <span className="text-[10px] font-bold uppercase tracking-widest">{">"} {t("insp.watchlist")}</span>
-                                            </button>
-                                        )}
-                                        <button
-                                            onClick={() => onMarkWatched?.(inspectedMovie.id)}
-                                            disabled={inspectorActionLoading !== null}
-                                            className="flex w-full items-center justify-center gap-2 border border-border-2 py-3 text-fg-2 transition-colors hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
-                                        >
-                                            {inspectorActionLoading === "watched" ? <Loader2 size={12} className="animate-spin" /> : <Check size={12} />}
-                                            <span className="text-[10px] font-bold uppercase tracking-widest">{">"} {t("insp.mark_watched")}</span>
-                                        </button>
-                                        <button
-                                            onClick={() => onReject?.(inspectedMovie.id)}
-                                            disabled={inspectorActionLoading !== null}
-                                            className="flex w-full items-center justify-center gap-2 border border-border-2 py-3 text-fg-3 transition-colors hover:border-danger hover:text-danger disabled:cursor-not-allowed disabled:opacity-50"
-                                        >
-                                            {inspectorActionLoading === "rejected" ? <Loader2 size={12} className="animate-spin" /> : <X size={12} />}
-                                            <span className="text-[10px] font-bold uppercase tracking-widest">{">"} {t("insp.not_interested")}</span>
-                                        </button>
+                                    <div className="pt-4">
+                                        <InspectorActions
+                                            tmdbId={inspectedMovie.id}
+                                            onWatchlist={onWatchlist}
+                                            onMarkWatched={onMarkWatched}
+                                            onReject={onReject}
+                                            actionLoading={inspectorActionLoading}
+                                        />
                                     </div>
                                 </>
                             ) : (
-                                <div className="py-20 text-center uppercase italic tracking-widest text-fg-3">
+                                <div className="py-20 text-center uppercase tracking-widest text-fg-3">
                                     ERROR: FAILED_TO_FETCH_METADATA
                                 </div>
                             )}

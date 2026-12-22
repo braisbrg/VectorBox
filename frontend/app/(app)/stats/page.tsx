@@ -4,10 +4,10 @@
 // ponytail: bars are CSS, no chart dependency. ACID is already rectangles;
 // recharts would ship ~90kb to draw a div with a width.
 
-import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
+import { AcidError } from "@/components/ui/acid-error";
 import { getMyStats, StatsResponse } from "@/lib/api";
-import { SubScreenHeader } from "@/components/shell/sub-screen-header";
+import { YouHubTabs } from "@/components/you-hub-tabs";
 import { useLanguage } from "@/components/language-provider";
 import { cn } from "@/lib/utils";
 
@@ -124,7 +124,7 @@ function MoodPlane({ mood, t }: { mood: StatsResponse["mood"]; t: (k: string) =>
                 </div>
                 {mood.gravedad !== null && (
                     <span
-                        className="absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary ring-2 ring-bg"
+                        className="absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rotate-45 bg-primary ring-2 ring-bg"
                         style={{ left: `${x}%`, top: `${y}%` }}
                         title={`${t("stats.mood_centre")}: ${mood.gravedad} / ${mood.humanidad}`}
                     />
@@ -148,24 +148,36 @@ function MoodPlane({ mood, t }: { mood: StatsResponse["mood"]; t: (k: string) =>
 
 export default function StatsPage() {
     const { t, language } = useLanguage();
-    const { data, isLoading } = useQuery<StatsResponse>({
+    const { data, isLoading, isError, refetch } = useQuery<StatsResponse>({
         queryKey: ["stats"],
         queryFn: getMyStats,
         staleTime: 5 * 60 * 1000,
     });
 
+    if (isError && !data) {
+        return (
+            <div className="space-y-5 pt-6">
+                <YouHubTabs />
+                <AcidError onRetry={() => refetch()} />
+            </div>
+        );
+    }
+
     if (isLoading || !data) {
         return (
-            <div className="flex items-center justify-center py-32 font-mono text-xs uppercase tracking-widest text-fg-3">
-                {t("stats.loading")}
+            <div className="space-y-5 pt-6">
+                <YouHubTabs />
+                <div className="flex items-center justify-center py-24 font-mono text-xs uppercase tracking-widest text-fg-3">
+                    {t("stats.loading")}
+                </div>
             </div>
         );
     }
 
     if (!data.films) {
         return (
-            <div className="pt-6">
-                <SubScreenHeader crumb="crumbs.stats" />
+            <div className="space-y-5 pt-6">
+                <YouHubTabs />
                 <div className="border border-dashed border-border-2 p-8 text-center">
                     <p className="font-display text-3xl text-primary">◫</p>
                     <p className="mt-3 font-display text-lg uppercase text-fg">{t("stats.empty")}</p>
@@ -187,19 +199,9 @@ export default function StatsPage() {
 
     return (
         <div className="space-y-5 pt-6">
-            <SubScreenHeader crumb="crumbs.stats" />
+            <YouHubTabs />
 
             <div>
-                {/* Desktop back: the other sub-screens sit in the sidebar, so lg
-                    users navigate away from them there. /stats does not, which
-                    left it with no way out above lg. */}
-                <Link
-                    href="/you"
-                    className="mb-2 hidden items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-fg-3 transition-colors hover:text-primary lg:inline-flex"
-                >
-                    <span className="font-display text-sm leading-none text-primary">←</span>
-                    {t("crumbs.stats")}
-                </Link>
                 <h1 className="font-display text-2xl uppercase tracking-[-0.02em] text-fg">{t("stats.title")}</h1>
                 <p className="tiny mt-1">{t("stats.subtitle")}</p>
             </div>
@@ -268,29 +270,18 @@ export default function StatsPage() {
                     )}
                 </Panel>
 
-                <Panel label={t("stats.decades")}>
-                    <Bars rows={data.decades.map((d) => ({ name: `${d.decade}s`, films: d.films }))} />
-                </Panel>
-
-                <Panel label={t("stats.genres")}>
-                    <Bars rows={data.genres} />
-                </Panel>
-
-                <Panel label={t("stats.directors")}>
-                    <Bars rows={data.directors} />
-                </Panel>
-
-                <Panel label={t("stats.actors")} note={t("stats.leads_only")}>
-                    <Bars rows={data.actors} />
-                </Panel>
-
-                <Panel label={t("stats.languages")}>
-                    <Bars rows={data.languages} />
-                </Panel>
-
-                <Panel label={t("stats.countries")}>
-                    <Bars rows={data.countries} />
-                </Panel>
+                {[
+                    { key: "decades", rows: data.decades.map((d) => ({ name: `${d.decade}s`, films: d.films })) },
+                    { key: "genres", rows: data.genres },
+                    { key: "directors", rows: data.directors },
+                    { key: "actors", rows: data.actors, note: t("stats.leads_only") },
+                    { key: "languages", rows: data.languages },
+                    { key: "countries", rows: data.countries },
+                ].map((panel) => (
+                    <Panel key={panel.key} label={t(`stats.${panel.key}`)} note={panel.note}>
+                        <Bars rows={panel.rows} />
+                    </Panel>
+                ))}
 
                 <Panel label={t("stats.decade_ratings")} note={t("stats.scale_0_5")}>
                     {data.decade_ratings.length ? (

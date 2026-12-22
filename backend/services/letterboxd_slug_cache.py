@@ -1,20 +1,4 @@
-"""Redis cache for Letterboxd slug -> TMDB ID resolution.
-
-Letterboxd slugs are effectively immutable (the platform never silently
-renames them), so once we have a slug->tmdb_id mapping we can keep it for a
-long time. The cache eliminates two distinct round-trips:
-
-    1. The Letterboxd film-page scrape used by `ScraperService.get_tmdb_id`.
-    2. The TMDB `/search/movie` call used by the fuzzy-fallback path in
-       `routers/rss.py` when the film page is unreachable.
-
-Cache key:   letterboxd:slug2tmdb:{slug}
-Value:       "{tmdb_id}"  (positive hit)  |  "MISS"  (negative hit)
-TTL:         30d positive  |  7d negative
-
-Negative TTL is shorter because Letterboxd or TMDB might gain coverage of
-a film that wasn't matchable last time we asked.
-"""
+"""Redis cache for Letterboxd slug -> TMDB ID (30d hit / 7d MISS sentinel)."""
 from __future__ import annotations
 
 import logging

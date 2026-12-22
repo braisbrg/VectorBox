@@ -3,6 +3,7 @@ Get similar movie recommendations based on a specific movie
 """
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, BackgroundTasks
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import DataError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from typing import List, Optional
@@ -16,86 +17,64 @@ from models.database import Movie
 from services.qdrant_service import QdrantService
 from services.tmdb_client import TMDBClient
 from services.embedding_service import EmbeddingService
+from services.provider_service import ProviderService
+from services.clustering_service import _unit_vec
+from services.recommendation_engine import movie_quality_gate
+from utils.scoring import normalize_film_similarity_score
 from dependencies import get_tmdb_client, get_qdrant_service, get_optional_current_user, get_embedding_service
 
+_SIMILAR_GATE = movie_quality_gate(include_shorts=True)
 from models.schemas import TokenResponse
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
-
-# Both endpoints below quality-gate the Qdrant hits in Postgres, on columns that
-# are not in the vector payload (VBS ≥ 55, ≥ 100 votes, a poster). Only 38.9% of
-# the catalogue clears that gate, and a film's neighbours are correlated with it
-# — an obscure film has obscure neighbours — so the survivors of a narrow fetch
-# are far fewer than the average would suggest.
-#
-# Measured 2026-07-29 over 40 random catalogue films asking for 12 similars:
-#
-#   fetch  limit×2 (24)   8.6 of 12 on average · 12 of 40 shelves full · 1 empty
-#   fetch  limit×8 (96)  11.9 of 12 on average · 39 of 40 shelves full · 0 empty
-#
-# So the rail was quietly a third short most of the time. Over-fetching is the
-# whole fix here.
-#
-# What this comment used to claim — "score_threshold still decides what is
-# genuinely similar, and a film with few real neighbours correctly returns few"
-# — is false, measured 2026-08-03. Two RANDOM films sit at cosine 0.482 in this
-# space, so a 0.45 floor is below chance: it cut 0.0% of real results, and the
-# 400th neighbour of a film is still at 0.677. The thresholds are gone from this
-# router; a real floor would have to be a percentile of the observed
-# distribution, not an absolute.
 QUALITY_GATE_OVERFETCH = 8
-
-# Reciprocal-rank fusion constant for the multi-seed blend. 60 is the standard
-# value and the one the group path already uses (services/group_fusion.py);
-# K=10 measured worse there.
 RRF_K = 60
-
-# A blend's coherence decides how to search it. Measured 2026-08-06 over 720
-# held-out blends (a film the user loves, hidden; its neighbours as the seeds):
-#
-#   coherence   recall@12 centroid/RRF   a seed left unrepresented, centroid/RRF
-#   < 0.52           0% /  0%                        91% / 29%     (k=5)
-#   0.62-0.68       26% / 16%                        19% / 30%
-#
-# The two methods win in OPPOSITE regimes and the crossover is clean, so the
-# answer is neither on its own: average the vectors when the seeds already
-# belong together, fuse per-anchor lists when they do not. Switching keeps the
-# centroid's accuracy (+5.6pt over pure RRF at k=3, +3.6pt at k=5, both REAL on
-# 720 cases that took no part in choosing the cut) at RRF's coverage — 8.1% of
-# blends leave a seed with nothing, against the centroid's 25.0%.
-#
-# The cut is a COHERENCE, not a similarity floor: two random films in this space
-# sit at cosine 0.482 (anisotropy — see the note above on the removed 0.45
-# threshold), so 0.58 means "measurably closer to each other than chance".
-# Re-measure it if the embedding recipe changes; an absolute cosine means
-# nothing on its own here.
 SEED_COHERENCE_CUT = 0.58
 
 
 def blend_queries(vectors: List[np.ndarray]) -> List[list]:
-    """The query vectors to search with: one centroid, or one per seed."""
-    unit = [v / np.linalg.norm(v) for v in vectors]
+    """Return one centroid query if coherent, else one query per seed vector."""
+    unit = [u for v in vectors if (u := _unit_vec(v, dtype=np.float64)) is not None]
+    if not unit:
+        return []
     if len(unit) > 1:
         sims = [float(a @ b) for i, a in enumerate(unit) for b in unit[i + 1:]]
         if sum(sims) / len(sims) < SEED_COHERENCE_CUT:
             return [u.tolist() for u in unit]
-    centroid = np.mean(unit, axis=0)
-    return [(centroid / np.linalg.norm(centroid)).tolist()]
+    centroid = _unit_vec(np.mean(unit, axis=0), dtype=np.float64)
+    return [(centroid if centroid is not None else unit[0]).tolist()]
 
-# The gate's vote floor was 100, which is not a quality signal — it is a fame
-# signal, and it was deleting the best neighbours. Measured 2026-07-31 on "The 47"
-# (tmdb 1174481): the 5 nearest neighbours (0.776..0.752 — Gloria Mundi, Nasir,
-# Crows and Sparrows, Give Me Liberty, My Brother's Wedding) all cleared VBS≥55
-# and had posters, and all died on votes (99, 4, 9, 66, 21). What survived to the
-# top of the rail instead was Good Will Hunting.
-#
-# Across the catalogue the floor of 100 drops 4,535 films that already clear
-# VBS≥55 + poster, to catch 5 with an empty overview. VBS≥55 is NULL-false, so
-# the phantom stubs the gate was written for (VBS=None, no poster) are already
-# excluded by the other two clauses. 20 keeps the tail honest without charging
-# arthouse for being arthouse.
-MIN_VOTE_COUNT = 20
+MIN_VOTE_COUNT = 20  # Keeps obscure arthouse neighbours while VBS>=55 + poster filter phantom stubs
+
+
+async def _fetch_gated_similar_movies(db: AsyncSession, tmdb_ids: List[int]) -> dict[int, Movie]:
+    if not tmdb_ids:
+        return {}
+    stmt = (
+        select(Movie)
+        .where(Movie.tmdb_id.in_(tmdb_ids), *_SIMILAR_GATE)
+        .where(Movie.vectorbox_score >= 55, Movie.vote_count >= MIN_VOTE_COUNT, Movie.poster_path.isnot(None))
+    )
+    return {m.tmdb_id: m for m in (await db.execute(stmt)).scalars().all()}
+
+
+def _serialize_similar_movie(movie: Movie, similarity_pct: Optional[int]) -> dict:
+    return {
+        "movie_id": movie.tmdb_id, "title": movie.title, "poster_path": movie.poster_path,
+        "year": movie.year, "similarity_score": min(similarity_pct, 100) if similarity_pct is not None else None,
+        "streaming_providers": [], "overview": movie.overview, "vote_average": movie.vote_average,
+        "vectorbox_score": movie.vectorbox_score, "imdb_rating": movie.imdb_rating,
+        "metacritic_rating": movie.metacritic_rating, "title_es": movie.title_es, "overview_es": movie.overview_es,
+    }
+
+
+def _passes_local_similar_gate(movie: Movie) -> bool:
+    return (
+        not bool(movie.is_excluded) and not bool(movie.is_adult) and not bool(movie.is_upcoming)
+        and movie.year is not None and (movie.vectorbox_score or 0) >= 55
+        and (movie.vote_count or 0) >= MIN_VOTE_COUNT and movie.poster_path is not None
+    )
 
 
 async def _ingest_similar_background(tmdb_ids: List[int], tmdb: TMDBClient) -> None:
@@ -128,6 +107,7 @@ async def get_similar_movies(
     tmdb_id: int,
     background_tasks: BackgroundTasks,
     limit: int = Query(12, ge=1, le=50),
+    country_code: str = Query("ES", pattern=r"^[A-Za-z]{2}$"),
     current_user: Optional[TokenResponse] = Depends(get_optional_current_user),
     db: AsyncSession = Depends(get_db),
     tmdb: TMDBClient = Depends(get_tmdb_client),
@@ -159,224 +139,141 @@ async def get_similar_movies(
         source_movie = result.scalar_one_or_none()
         
         if source_movie:
-            movie_title = source_movie.title
-            overview = source_movie.overview
-            genres = source_movie.genres
-            # We might need keywords, but let's start with what we have
+            movie_title, overview, genres = source_movie.title, source_movie.overview, source_movie.genres
+        elif current_user is None:
+            raise HTTPException(status_code=404, detail="Movie not in catalogue")
         else:
-            # Fetch from TMDB via MovieService (Ensures full enrichment)
-            logger.info(f"Movie {tmdb_id} not found locally, fetching via MovieService")
+            from services.cache_service import consume_ingest_budget
             from services.movie_service import MovieService
+            if not await consume_ingest_budget(current_user.user_id, count=1):
+                raise HTTPException(
+                    status_code=429,
+                    detail="Hourly new-movie ingestion limit reached. Try again later.",
+                )
             movie_service = MovieService(db, tmdb=tmdb)
-
-            source_movie = await movie_service.get_or_create_movie(tmdb_id)
-            
+            try:
+                source_movie = await movie_service.get_or_create_movie(tmdb_id)
+            finally:
+                await movie_service.close()
             if not source_movie:
                 raise HTTPException(status_code=404, detail="Movie not found in TMDB")
-            
-            movie_title = source_movie.title
-            overview = source_movie.overview
-            genres = source_movie.genres
-            # Keywords are fetched inside MovieService, but we need them for the query vector below
-            # Since we just ingested it, we could fetch them again or trust the embedding service to handle it if we passed the movie object?
-            # Actually, MovieService generates the embedding for storage.
-            # Here we need to generate a QUERY vector (without title).
-            # We can fetch keywords from TMDB again or just use what we have.
+            movie_title, overview, genres = source_movie.title, source_movie.overview, source_movie.genres
             keywords = await tmdb.get_movie_keywords(tmdb_id)
 
-        # Prefer the stored Qdrant vector — built from cinematic_description, no title.
-        # Fresh on-the-fly encoding from overview+genres+keywords lives in a different
-        # vector space than the catalogue and produces off-theme neighbours.
         query_vector = await qdrant.get_vector(tmdb_id)
-
         if not query_vector:
-            text_override = source_movie.cinematic_description if source_movie.cinematic_description else None
+            text_override = source_movie.cinematic_description or None
             loop = asyncio.get_running_loop()
             query_vector = await loop.run_in_executor(
                 None,
-                lambda: embedding_service.generate_embedding({
-                    "title": movie_title,
-                    "overview": overview,
-                    "genres": genres,
-                    "keywords": keywords,
-                }, text_override=text_override).tolist()
+                lambda: embedding_service.generate_embedding(
+                    {"title": movie_title, "overview": overview, "genres": genres, "keywords": keywords},
+                    text_override=text_override,
+                ).tolist(),
             )
 
-        # 3. Search Qdrant
+        excluded_tmdb_ids: set[int] = set()
+        if current_user is not None:
+            from services.user_library import get_excluded_tmdb_ids
+            excluded_tmdb_ids = await get_excluded_tmdb_ids(db, current_user.user_id)
+
+        qdrant_exclude = sorted({tmdb_id} | excluded_tmdb_ids)
         similar_results = await qdrant.search_similar(
             query_vector=query_vector,
             limit=limit * QUALITY_GATE_OVERFETCH,
-            score_threshold=0.0,   # explicit: the helper defaults to 0.5, which
-                                   # would be STRICTER than the 0.45 removed here
+            score_threshold=0.0,
+            filters={"exclude_tmdb_ids": qdrant_exclude},
+            with_payload=False,
         )
-        
-        recommendations = []
-        seen_ids = {tmdb_id} # Exclude source movie
-        
-        # Process local results
-        # Process local results
-        # Batch fetch from DB to ensure fresh metadata (especially VectorBox Score)
-        similar_tmdb_ids = []
+
+        ordered_hits: List[tuple[int, float]] = []
+        seen_ids = {tmdb_id} | excluded_tmdb_ids
         for r in similar_results:
-            metadata = r.get("metadata", {})
-            r_tmdb_id = metadata.get("tmdb_id") or r["movie_id"]
+            r_tmdb_id = int(r["movie_id"])
             if r_tmdb_id not in seen_ids:
-                similar_tmdb_ids.append(r_tmdb_id)
                 seen_ids.add(r_tmdb_id)
+                ordered_hits.append((r_tmdb_id, r["score"]))
 
-        # Fetch from DB
-        db_movies_map = {}
-        if similar_tmdb_ids:
-            # Quality gate — mirror /similar/multi. Without it, metadata-less
-            # phantom entries (empty overview → hallucinated embedding, VBS=None,
-            # 0 votes, no poster) surface as top neighbours (a duplicate "Wolf
-            # Totem" stub scored 0.81 to Nausicaä). Gated-out films fall out of
-            # this map and are skipped in the build loop below.
-            stmt = (
-                select(Movie)
-                .where(Movie.tmdb_id.in_(similar_tmdb_ids))
-                .where(Movie.vectorbox_score >= 55)
-                .where(Movie.vote_count >= MIN_VOTE_COUNT)
-                .where(Movie.poster_path.isnot(None))
-            )
-            result = await db.execute(stmt)
-            for m in result.scalars().all():
-                db_movies_map[m.tmdb_id] = m
+        db_movies_map = await _fetch_gated_similar_movies(db, [tid for tid, _ in ordered_hits])
+        recommendations = [
+            _serialize_similar_movie(db_movies_map[tid], round(normalize_film_similarity_score(score)))
+            for tid, score in ordered_hits
+            if tid in db_movies_map
+        ]
 
-        for r in similar_results:
-            metadata = r.get("metadata", {})
-            r_tmdb_id = metadata.get("tmdb_id") or r["movie_id"]
-            
-            # Skip if already processed in the loop above (it was added to seen_ids)
-            # Wait, we need to preserve order of similar_results
-            # We used seen_ids to filter duplicates, but we need to iterate similar_results again
-            
-            # Let's rebuild the loop correctly
-            pass 
-
-        # Re-iterate to build recommendations in order
-        seen_ids_final = {tmdb_id} # Reset seen_ids for final list
-        
-        for r in similar_results:
-            metadata = r.get("metadata", {})
-            r_tmdb_id = int(metadata.get("tmdb_id") or r["movie_id"])
-            
-            if r_tmdb_id in seen_ids_final:
-                continue
-            seen_ids_final.add(r_tmdb_id)
-            
-            movie = db_movies_map.get(r_tmdb_id)
-
-            # Not in the gated map = failed the quality gate (phantom/low-quality)
-            # or not a catalogue film → skip. The enriched-vector gate means real
-            # neighbours are always in the DB, so no legitimate result is lost.
-            if not movie:
-                continue
-
-            recommendations.append({
-                "movie_id": movie.tmdb_id,
-                "title": movie.title,
-                "poster_path": movie.poster_path,
-                "year": movie.year,
-                "similarity_score": min(round(r["score"] * 100), 100),
-                "streaming_providers": [], # Enriched later
-                "overview": movie.overview,
-                "vote_average": movie.vote_average,
-                # Phase 12 Fields
-                "vectorbox_score": movie.vectorbox_score,
-                "imdb_rating": movie.imdb_rating,
-                "metacritic_rating": movie.metacritic_rating,
-
-                "title_es": movie.title_es,
-                "overview_es": movie.overview_es
-            })
-
-        # 4. Fallback/Augment with TMDB Recommendations if few results
-        # 4. Fallback/Augment with TMDB Recommendations if few results
-        if len(recommendations) < 12:
-            logger.info(f"Few local results ({len(recommendations)}), fetching TMDB recommendations")
-            tmdb_recs = await tmdb._make_request(f"/movie/{tmdb_id}/recommendations")
-            
-            if tmdb_recs and tmdb_recs.get("results"):
-                # Collect IDs to check against DB
-                tmdb_results = tmdb_recs["results"][:12]
-                tmdb_ids_to_check = [r["id"] for r in tmdb_results]
-                
-                # Batch fetch existing movies from DB
-                existing_movies_map = {}
-                if tmdb_ids_to_check:
-                    result = await db.execute(select(Movie).where(Movie.tmdb_id.in_(tmdb_ids_to_check)))
-                    for m in result.scalars().all():
-                        existing_movies_map[m.tmdb_id] = m
-                        
-                logger.info(f"Enrichment: Found {len(existing_movies_map)} local movies out of {len(tmdb_ids_to_check)} TMDB results")
-
+        if len(recommendations) < limit:
+            tmdb_recs = await tmdb.get_movie_recommendations(tmdb_id)
+            tmdb_list = (tmdb_recs.get("results") if isinstance(tmdb_recs, dict) else tmdb_recs) or []
+            if tmdb_list:
+                tmdb_results = tmdb_list[: max(limit, 12)]
+                existing_movies_map = {
+                    m.tmdb_id: m
+                    for m in (
+                        await db.execute(
+                            select(Movie).where(
+                                Movie.tmdb_id.in_([r["id"] for r in tmdb_results]),
+                            )
+                        )
+                    ).scalars().all()
+                }
                 to_ingest_background: List[int] = []
                 for rec in tmdb_results:
                     rec_id = rec["id"]
                     if rec_id in seen_ids:
                         continue
-
-                    # Check if we have it locally
-                    local_movie = existing_movies_map.get(rec_id)
-
-                    if local_movie:
-                        logger.info(f"Enrichment: Using local movie for {rec_id} ({local_movie.title}). VB Score: {local_movie.vectorbox_score}")
-                    else:
-                        # Defer ingest to background — return TMDB payload now, enrich next request
-                        to_ingest_background.append(rec_id)
-
-                    recommendations.append({
-                        "movie_id": rec_id,
-                        "title": local_movie.title if local_movie else rec.get("title"),
-                        "poster_path": local_movie.poster_path if local_movie else rec.get("poster_path"),
-                        "year": local_movie.year if local_movie else (int(rec["release_date"][:4]) if rec.get("release_date") else None),
-                        "similarity_score": 85, # Artificial score
-                        "streaming_providers": [],
-                        "overview": local_movie.overview if local_movie else rec.get("overview", ""),
-                        "vote_average": local_movie.vote_average if local_movie else rec.get("vote_average"),
-                        "vectorbox_score": local_movie.vectorbox_score if local_movie else None,
-                        "imdb_rating": local_movie.imdb_rating if local_movie else None,
-                        "metacritic_rating": local_movie.metacritic_rating if local_movie else None,
-
-                        "title_es": local_movie.title_es if local_movie else None,
-                        "overview_es": local_movie.overview_es if local_movie else None
-                    })
                     seen_ids.add(rec_id)
-
+                    local_movie = existing_movies_map.get(rec_id)
+                    if local_movie is not None:
+                        if not _passes_local_similar_gate(local_movie):
+                            continue
+                        recommendations.append(_serialize_similar_movie(local_movie, None))
+                    elif not rec.get("adult") and (rec.get("vote_count") or 0) >= MIN_VOTE_COUNT:
+                        to_ingest_background.append(rec_id)
+                        rd = rec.get("release_date") or ""
+                        year_val = int(rd[:4]) if len(rd) >= 4 and rd[:4].isdigit() else None
+                        recommendations.append({
+                            "movie_id": rec_id,
+                            "title": rec.get("title"),
+                            "poster_path": rec.get("poster_path"),
+                            "year": year_val,
+                            "similarity_score": None,
+                            "streaming_providers": [],
+                            "overview": rec.get("overview", ""),
+                            "vote_average": rec.get("vote_average"),
+                            "vectorbox_score": None,
+                            "imdb_rating": None,
+                            "metacritic_rating": None,
+                            "title_es": None,
+                            "overview_es": None,
+                        })
                     if len(recommendations) >= limit:
                         break
+                if current_user is not None and to_ingest_background:
+                    from services.cache_service import consume_ingest_budget
+                    if await consume_ingest_budget(current_user.user_id, count=len(to_ingest_background)):
+                        background_tasks.add_task(_ingest_similar_background, to_ingest_background, tmdb)
 
-                if to_ingest_background:
-                    background_tasks.add_task(_ingest_similar_background, to_ingest_background, tmdb)
-        
-        # Limit results
         recommendations = recommendations[:limit]
-        
-        # Enrich with streaming info
-        import asyncio
-        
-        async def fetch_providers(movie):
-            providers = await tmdb.get_watch_providers(movie["movie_id"], country="ES") # Default to ES or pass from request
-            if providers:
-                movie["streaming_providers"] = [p["provider_name"] for p in providers.get("flatrate", [])][:3]
-            else:
-                movie["streaming_providers"] = []
-            return movie
 
-        recommendations = await asyncio.gather(*[fetch_providers(m) for m in recommendations])
+        # Batch provider lookup via PostgreSQL ProviderService instead of live TMDB fan-out.
+        country = (country_code or "ES").upper()
+        all_rec_tmdb_ids = [m["movie_id"] for m in recommendations]
+        id_rows = (
+            await db.execute(select(Movie.id, Movie.tmdb_id).where(Movie.tmdb_id.in_(all_rec_tmdb_ids)))
+        ).all() if all_rec_tmdb_ids else []
+        tmdb_to_internal = {r.tmdb_id: r.id for r in id_rows}
+        provider_service = ProviderService(db, tmdb)
+        providers_map = await provider_service.get_providers_batch(list(tmdb_to_internal.values()), country)
+        for movie in recommendations:
+            internal_id = tmdb_to_internal.get(movie["movie_id"])
+            movie["streaming_providers"] = (
+                [p["provider_name"] for p in providers_map.get(internal_id, [])][:3]
+                if internal_id
+                else []
+            )
+        return {"source_movie": {"tmdb_id": tmdb_id, "title": movie_title}, "recommendations": recommendations}
         
-        # Singleton TMDBClient lifecycle managed by dependencies.close_services()
-        
-        return {
-            "source_movie": {
-                "tmdb_id": tmdb_id,
-                "title": movie_title,
-            },
-            "recommendations": recommendations
-        }
-        
-    except HTTPException:
+    except (HTTPException, DataError):
         raise
     except Exception as e:
         logger.error(f"Failed to get similar movies for {tmdb_id}: {e}")
@@ -392,7 +289,41 @@ async def get_similar_movies(
 class MultiSeedRequest(BaseModel):
     tmdb_ids: List[int] = Field(..., min_length=1, max_length=5)
     limit: int = Field(12, ge=1, le=50)
-    country_code: str = "ES"
+    country_code: str = Field("ES", pattern=r"^[A-Za-z]{2}$")
+
+
+def compute_multi_seed_scores(
+    ordered_ids: List[int],
+    queries: list,
+    cosines_by_id: dict,
+    candidate_vectors: dict,
+) -> dict[int, float]:
+    """Mean cosine across all query vectors so 1-seed hits never outscore multi-seed consensus."""
+    if not ordered_ids:
+        return {}
+    n_queries = max(len(queries), 1)
+    if n_queries == 1:
+        return {rid: float(cosines_by_id[rid][0]) for rid in ordered_ids if cosines_by_id.get(rid)}
+
+    q_arr = np.asarray(queries, dtype=np.float32)
+    q_norms = np.linalg.norm(q_arr, axis=1, keepdims=True)
+    q_norms = np.where(q_norms > 0, q_norms, 1.0)
+    q_unit = q_arr / q_norms
+
+    vec_ids = [rid for rid in ordered_ids if candidate_vectors.get(rid) is not None]
+    scores: dict[int, float] = {}
+    if vec_ids:
+        c_arr = np.asarray([candidate_vectors[rid] for rid in vec_ids], dtype=np.float32)
+        c_norms = np.linalg.norm(c_arr, axis=1, keepdims=True)
+        c_norms = np.where(c_norms > 0, c_norms, 1.0)
+        mean_cos = ((c_arr / c_norms) @ q_unit.T).mean(axis=1)
+        for rid, val in zip(vec_ids, mean_cos):
+            scores[rid] = float(val)
+
+    for rid in ordered_ids:
+        if rid not in scores and cosines_by_id.get(rid):
+            scores[rid] = float(sum(cosines_by_id[rid]) / n_queries)
+    return scores
 
 
 @router.post("/similar/multi")
@@ -413,87 +344,86 @@ async def get_similar_multi(
 
     vectors_map = await qdrant.get_vectors_batch(seed_ids)
     
-    # Auto-ingest missing vectors
+    # Only signed-in users may trigger synchronous on-demand seed ingestion (bounded to 1).
     missing_ids = [tid for tid in seed_ids if not vectors_map.get(tid)]
-    if missing_ids:
-        from services.movie_service import MovieService
-        movie_service = MovieService(db, tmdb=tmdb)
-        for tid in missing_ids:
+    if missing_ids and current_user is not None:
+        from services.cache_service import consume_ingest_budget
+        to_ingest = missing_ids[:1]
+        if await consume_ingest_budget(current_user.user_id, count=len(to_ingest)):
+            from services.movie_service import MovieService
+            movie_service = MovieService(db, tmdb=tmdb)
             try:
-                await movie_service.get_or_create_movie(tid)
-            except Exception as e:
-                logger.error(f"Failed to ingest missing seed movie {tid}: {e}")
-        
-        # Fetch newly generated vectors
-        new_vectors_map = await qdrant.get_vectors_batch(missing_ids)
-        vectors_map.update(new_vectors_map)
+                for tid in to_ingest:
+                    try:
+                        await movie_service.get_or_create_movie(tid)
+                    except Exception as e:
+                        logger.error(f"Failed to ingest missing seed movie {tid}: {e}")
+            finally:
+                await movie_service.close()
+            vectors_map.update(await qdrant.get_vectors_batch(to_ingest))
 
-    vectors = [np.array(v) for v in vectors_map.values() if v]
+    vectors = [np.array(v) for v in vectors_map.values() if v is not None]
     if not vectors:
         raise HTTPException(status_code=404, detail="No vectors found for provided movies")
 
-    seed_set = set(seed_ids)
+    excluded_tmdb_ids: set[int] = set()
+    if current_user is not None:
+        from services.user_library import get_excluded_tmdb_ids
+        excluded_tmdb_ids = await get_excluded_tmdb_ids(db, current_user.user_id)
+
+    seed_set = set(seed_ids) | excluded_tmdb_ids
     per_anchor = body.limit * QUALITY_GATE_OVERFETCH + len(seed_ids)
     queries = blend_queries(vectors)
+    if not queries:
+        raise HTTPException(status_code=404, detail="No valid vectors found for provided movies")
+    blend_mode = "centroid" if len(queries) == 1 else "rrf"
 
     fused: dict = {}
     cosines: dict = {}
-    for vec in queries:
-        hits = await qdrant.search_similar(query_vector=vec, limit=per_anchor,
-                                           score_threshold=0.0)
+    search_batches = await asyncio.gather(
+        *[
+            qdrant.search_similar(
+                query_vector=vec, limit=per_anchor, score_threshold=0.0,
+                filters={"exclude_tmdb_ids": sorted(seed_set)}, with_payload=False,
+            )
+            for vec in queries
+        ]
+    )
+    for hits in search_batches:
         for rank, r in enumerate(hits):
-            meta = r.get("metadata", {}) or {}
-            rid = int(meta.get("tmdb_id") or r["movie_id"])
+            rid = int(r["movie_id"])
             if rid in seed_set:
                 continue
             fused[rid] = fused.get(rid, 0.0) + 1.0 / (RRF_K + rank + 1)
             cosines.setdefault(rid, []).append(r["score"])
 
     ordered_ids: List[int] = sorted(fused, key=lambda i: -fused[i])
-    # Displayed score stays a real cosine — the mean over the queries that
-    # actually retrieved this film. The RRF value decides the ORDER; showing it
-    # would put a rank in a slot the UI labels "% match". With one query (single
-    # seed, or the coherent branch) RRF preserves that query's own order.
-    score_by_id = {rid: sum(cs) / len(cs) for rid, cs in cosines.items()}
-
-    # Quality-gated DB fetch
-    movies_q = await db.execute(
-        select(Movie)
-        .where(Movie.tmdb_id.in_(ordered_ids))
-        .where(Movie.vectorbox_score >= 55)
-        .where(Movie.vote_count >= MIN_VOTE_COUNT)
-        .where(Movie.poster_path.isnot(None))
+    by_id = await _fetch_gated_similar_movies(db, ordered_ids)
+    gated_ids = [rid for rid in ordered_ids if rid in by_id]
+    cand_vecs = (
+        await qdrant.get_vectors_batch(gated_ids[: body.limit * 3])
+        if len(queries) > 1 and gated_ids
+        else {}
     )
-    by_id = {m.tmdb_id: m for m in movies_q.scalars().all()}
+    score_by_id = compute_multi_seed_scores(gated_ids, queries, cosines, cand_vecs)
 
-    seeds_q = await db.execute(select(Movie).where(Movie.tmdb_id.in_(seed_ids)))
-    seed_titles = {m.tmdb_id: m.title for m in seeds_q.scalars().all()}
+    seed_titles = dict((await db.execute(select(Movie.tmdb_id, Movie.title).where(Movie.tmdb_id.in_(seed_ids)))).tuples().all())
+    selected_ids = gated_ids[: body.limit]
+    country = (body.country_code or "ES").upper()
+    internal_ids = [by_id[rid].id for rid in selected_ids]
+    provider_service = ProviderService(db, tmdb)
+    providers_map = await provider_service.get_providers_batch(internal_ids, country) if internal_ids else {}
 
     recs = []
-    for rid in ordered_ids:
-        m = by_id.get(rid)
-        if not m:
-            continue
-        recs.append({
-            "movie_id": m.tmdb_id,
-            "title": m.title,
-            "poster_path": m.poster_path,
-            "year": m.year,
-            "similarity_score": min(round(score_by_id[rid] * 100), 100),
-            "streaming_providers": [],
-            "overview": m.overview,
-            "vote_average": m.vote_average,
-            "vectorbox_score": m.vectorbox_score,
-            "imdb_rating": m.imdb_rating,
-            "metacritic_rating": m.metacritic_rating,
-
-            "title_es": m.title_es,
-            "overview_es": m.overview_es,
-        })
-        if len(recs) >= body.limit:
-            break
+    for rid in selected_ids:
+        raw_score = score_by_id.get(rid)
+        norm_score = round(normalize_film_similarity_score(raw_score)) if raw_score is not None else None
+        payload = _serialize_similar_movie(by_id[rid], norm_score)
+        payload["streaming_providers"] = [p["provider_name"] for p in providers_map.get(by_id[rid].id, [])][:3]
+        recs.append(payload)
 
     return {
+        "blend_mode": blend_mode,
         "source_movies": [
             {"tmdb_id": tid, "title": seed_titles.get(tid, "Unknown")}
             for tid in seed_ids

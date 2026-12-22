@@ -14,12 +14,12 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 
+# Copy uv binary (pinned version for deterministic lock compilation & installs).
+COPY --from=ghcr.io/astral-sh/uv:0.13.15 /uv /usr/local/bin/uv
+
 # Copy both: requirements.txt is the source of truth a human edits,
 # requirements.lock is what actually gets installed.
 COPY requirements.txt requirements.lock ./
-
-# Upgrade pip
-RUN pip install --no-cache-dir --upgrade pip
 
 # Install from the HASH-PINNED lock, not requirements.txt.
 #
@@ -36,18 +36,18 @@ RUN pip install --no-cache-dir --upgrade pip
 # pulls in ~15 CUDA packages — regenerate with the same --extra-index-url).
 #
 # Regenerate after editing requirements.txt:
-#   docker compose exec backend python -m piptools compile --generate-hashes \
-#     --allow-unsafe --extra-index-url https://download.pytorch.org/whl/cpu \
-#     --output-file=requirements.lock requirements.txt
-RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install --require-hashes \
+#   docker compose run --rm --no-deps backend uv pip compile --system \
+#     --generate-hashes --emit-index-url --python-platform x86_64-manylinux_2_28 \
+#     --extra-index-url https://download.pytorch.org/whl/cpu \
+#     --index-strategy unsafe-best-match -o requirements.lock requirements.txt
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv pip install --system --require-hashes \
         --extra-index-url https://download.pytorch.org/whl/cpu \
+        --index-strategy unsafe-best-match \
         -r requirements.lock
 
-# Copy application code
-COPY . .
-
-# Pre-download AI Model. `google/embeddinggemma-300m` is a gated HF model;
+# Pre-download AI Model BEFORE copying app code so backend edits don't invalidate
+# the 1.2 GB HuggingFace layer. `google/embeddinggemma-300m` is a gated HF model;
 # the download step needs a HuggingFace token but we must NOT bake it into
 # the image. Use a BuildKit secret mount so the value lives only for the
 # duration of the RUN layer and never lands in `docker history`.
@@ -55,6 +55,7 @@ COPY . .
 # Build with:
 #   DOCKER_BUILDKIT=1 docker build --secret id=hf_token,env=HF_TOKEN ...
 # or via compose: build.secrets: [hf_token]
+COPY download_model.py .
 ENV SENTENCE_TRANSFORMERS_HOME=/models_cache
 # Download + fix ownership + purge credentials in ONE layer. Three reasons it
 # must be a single RUN:
@@ -78,6 +79,9 @@ RUN --mount=type=secret,id=hf_token,mode=0444 \
     rm -rf /root/.cache/huggingface /home/vectorbox/.cache/huggingface && \
     chown -R vectorbox:vectorbox /models_cache
 
+# Copy application code after the heavy model layer for clean layer caching.
+COPY . .
+
 # Switch to non-root user
 USER vectorbox
 
@@ -86,6 +90,6 @@ EXPOSE 8000
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD python -c "import requests; requests.get('http://localhost:8000/health')"
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"
 
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]

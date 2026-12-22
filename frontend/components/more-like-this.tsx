@@ -4,7 +4,7 @@
 // Top: 5-anchor slot strip + blended-centroid bar. Left: search + poster grid.
 // Right: live recommendations (rank · poster · why · Q + d) → quick-look (mlt).
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Search, Loader2 } from "lucide-react";
 import { useMutation } from "@tanstack/react-query";
@@ -13,6 +13,7 @@ import { getTMDBImageUrl, api } from "@/lib/api";
 import { QuickLook, QuickLookFilm } from "@/components/quick-look";
 import { useLanguage } from "@/components/language-provider";
 import { cn } from "@/lib/utils";
+import { AcidError } from "@/components/ui/acid-error";
 
 interface MoreLikeThisProps {
 }
@@ -30,7 +31,7 @@ interface SimilarRec {
     movie_id: number;
     title: string;
     poster_path?: string;
-    similarity_score: number;
+    similarity_score: number | null;
     year?: number;
     streaming_providers: string[];
     vote_average?: number;
@@ -53,7 +54,12 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
     const [searchResults, setSearchResults] = useState<SearchedMovie[]>([]);
     const [seeds, setSeeds] = useState<SearchedMovie[]>([]);
     const [recs, setRecs] = useState<SimilarRec[]>([]);
+    const [blendMode, setBlendMode] = useState<"centroid" | "rrf">("centroid");
     const [quickLook, setQuickLook] = useState<QuickLookFilm | null>(null);
+
+    // Every mutate fires onSuccess, so a slow old response must be told apart.
+    const wantedQuery = useRef("");
+    const wantedSeeds = useRef("");
 
     const searchMutation = useMutation({
         mutationFn: async (query: string) => {
@@ -64,7 +70,8 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
             // `.length` sobre un objeto, sin un solo error en consola.
             return (Array.isArray(res.data) ? res.data : res.data?.films ?? []) as SearchedMovie[];
         },
-        onSuccess: (data) => {
+        onSuccess: (data, query) => {
+            if (query !== wantedQuery.current) return;
             const seen = new Set(seeds.map((s) => s.tmdb_id));
             setSearchResults(data.filter((m) => !seen.has(m.tmdb_id)));
         },
@@ -75,7 +82,9 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
             const res = await api.post("/api/recommendations/similar/multi", { tmdb_ids: tmdbIds, limit: 12 });
             return res.data;
         },
-        onSuccess: (data) => {
+        onSuccess: (data, tmdbIds) => {
+            if (tmdbIds.join() !== wantedSeeds.current) return;
+            setBlendMode(data.blend_mode === "rrf" ? "rrf" : "centroid");
             const map = new Map<number, SimilarRec>();
             (data.recommendations || []).forEach((r: SimilarRec) => {
                 if (!map.has(r.movie_id)) map.set(r.movie_id, r);
@@ -86,6 +95,7 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
 
     // Live: re-run the blend whenever the anchor set changes (debounced).
     useEffect(() => {
+        wantedSeeds.current = seeds.map((s) => s.tmdb_id).join();
         if (seeds.length === 0) {
             setRecs([]);
             return;
@@ -100,7 +110,9 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
     // pressing enter on words you already typed is the handoff failing quietly.
     useEffect(() => {
         const q = searchQuery.trim();
+        wantedQuery.current = q;
         if (q.length < 2) {
+            searchMutation.reset();
             setSearchResults([]);
             return;
         }
@@ -111,7 +123,9 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
 
     const handleSearch = (e: React.FormEvent) => {
         e.preventDefault();
-        if (searchQuery.trim()) searchMutation.mutate(searchQuery);
+        const q = searchQuery.trim();
+        wantedQuery.current = q;
+        if (q) searchMutation.mutate(q);
     };
     const addSeed = (movie: SearchedMovie) => {
         if (seeds.length >= MAX_SEEDS || seeds.some((s) => s.tmdb_id === movie.tmdb_id)) return;
@@ -125,6 +139,9 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
         }
     };
     const removeSeed = (tmdbId: number) => setSeeds((prev) => prev.filter((s) => s.tmdb_id !== tmdbId));
+
+    const toggleSeed = (movie: SearchedMovie, isPicked: boolean) =>
+        isPicked ? removeSeed(movie.tmdb_id) : addSeed(movie);
 
     const blends = seeds.length >= 2;
     const slotsLeft = MAX_SEEDS - seeds.length;
@@ -156,7 +173,7 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                         );
                     }
                     return (
-                        <button key={slot} onClick={() => removeSeed(film.tmdb_id)} className="relative text-left" title={`Remove ${film.title}`}>
+                        <button key={slot} onClick={() => removeSeed(film.tmdb_id)} className="relative text-left" title={t("ui.remove_item").replace("{x}", film.title)}>
                             <div className="poster-art relative h-[120px] w-20 border border-border-2">
                                 {film.poster_path && (
                                     <Image src={getTMDBImageUrl(film.poster_path, "w154")} alt={film.title} fill sizes="80px" className="object-cover" />
@@ -183,7 +200,9 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                                     ))}
                                 </div>
                                 <div className="mt-1 font-mono text-[10px] text-fg-3">
-                                    {t("mlt2.blend_meta")} {seeds.length} {t("mlt2.blend_meta2")}
+                                    {blendMode === "rrf"
+                                        ? `${t("mlt2.blend_meta_rrf")} ${seeds.length} ${t("mlt2.blend_meta2")}`
+                                        : `${t("mlt2.blend_meta")} ${seeds.length} ${t("mlt2.blend_meta2")}`}
                                 </div>
                             </>
                         )}
@@ -202,26 +221,29 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                 {/* LEFT — search + add grid */}
                 <div>
                     <div className="eyebrow mb-2">{t("mlt2.add_films")}</div>
-                    <form onSubmit={handleSearch} className="mb-2.5 flex items-center gap-2 border border-border-2 bg-bg-2 px-3 py-2">
+                    <form onSubmit={handleSearch} className="mb-2.5 flex items-center gap-2 border border-border-2 bg-bg-2 px-3 py-2 transition-colors focus-within:border-primary">
                         <span className="text-primary">⌕</span>
                         <input
                             type="text"
                             value={searchQuery}
                             onChange={(e) => setSearchQuery(e.target.value)}
+                            aria-label={t("mlt2.search_ph")}
                             placeholder={t("mlt2.search_ph")}
-                            className="w-full bg-transparent font-mono text-[11px] text-fg placeholder:text-fg-3 focus:outline-none"
+                            className="w-full bg-transparent font-mono text-base text-fg placeholder:text-fg-3 focus:outline-none lg:text-[11px]"
                         />
                         <button
                             type="submit"
                             disabled={searchMutation.isPending || !searchQuery.trim()}
-                            aria-label="Search"
-                            className="text-fg-3 transition-colors hover:text-primary disabled:opacity-40"
+                            aria-label={t("mlt2.search")}
+                            className="-mr-1 flex size-7 shrink-0 items-center justify-center text-fg-3 transition-colors hover:text-primary disabled:opacity-40"
                         >
                             {searchMutation.isPending ? <Loader2 className="size-4 animate-spin" /> : <Search className="size-4" />}
                         </button>
                     </form>
 
-                    {searchResults.length > 0 ? (
+                    {searchMutation.isError ? (
+                        <AcidError onRetry={() => searchMutation.mutate(searchQuery.trim())} />
+                    ) : searchResults.length > 0 ? (
                         <>
                             {/* Mobile (handoff mlt): compact "+ add" rows — short list, recs stay close */}
                             <div className="flex flex-col border border-border-2 bg-bg-2 lg:hidden">
@@ -232,7 +254,7 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                                         <button
                                             key={movie.tmdb_id}
                                             disabled={disabled}
-                                            onClick={() => (isPicked ? removeSeed(movie.tmdb_id) : addSeed(movie))}
+                                            onClick={() => toggleSeed(movie, isPicked)}
                                             className={cn(
                                                 "flex items-center gap-3 px-3 py-2 text-left transition-colors",
                                                 i > 0 && "border-t border-dashed border-border-2",
@@ -264,7 +286,7 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                                         <button
                                             key={movie.tmdb_id}
                                             disabled={disabled}
-                                            onClick={() => (isPicked ? removeSeed(movie.tmdb_id) : addSeed(movie))}
+                                            onClick={() => toggleSeed(movie, isPicked)}
                                             className={cn("relative text-left", disabled && "cursor-not-allowed opacity-40")}
                                         >
                                             <div className="poster-art relative aspect-[2/3] w-full border border-border-2">
@@ -307,6 +329,10 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                         <div className="border border-dashed border-border-2 bg-bg-2 p-10 text-center font-mono text-xs text-fg-3">
                             {t("mlt2.pick_one")}
                         </div>
+                    ) : similarMutation.isError ? (
+                        <div className="border border-danger/50 bg-danger/10 p-6 text-center font-mono text-xs text-danger">
+                            {t("ui.action_failed")}
+                        </div>
                     ) : similarMutation.isPending && recs.length === 0 ? (
                         <div className="flex items-center justify-center border border-border-2 bg-bg-2 py-16">
                             <Loader2 className="size-6 animate-spin text-primary" />
@@ -319,12 +345,15 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                                     onClick={() =>
                                         setQuickLook({
                                             tmdb_id: f.movie_id,
-                                            title: f.title,
+                                            title: language === "es" && f.title_es ? f.title_es : f.title,
                                             year: f.year,
                                             overview: f.overview,
                                             poster_url: f.poster_path,
                                             q: f.vectorbox_score,
-                                            contextLine: `${f.similarity_score}% match to your ${seeds.length}-anchor blend`,
+                                            contextLine:
+                                                f.similarity_score != null
+                                                    ? `${f.similarity_score}% ${t("mlt2.match_blend")}`
+                                                    : undefined,
                                         })
                                     }
                                     className={cn(
@@ -343,13 +372,14 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                                             {language === "es" && f.title_es ? f.title_es : f.title}{" "}
                                             <span className="text-fg-3">· {f.year}</span>
                                         </div>
-                                        <div className="mt-px font-mono text-[10px] text-fg-3">{f.similarity_score}% {t("mlt2.match_blend")}</div>
+                                        <div className="mt-px font-mono text-[10px] text-fg-3">
+                                            {f.similarity_score != null ? `${f.similarity_score}% ${t("mlt2.match_blend")}` : "—"}
+                                        </div>
                                     </div>
                                     <div className="text-right">
                                         <div className="font-display text-[13px] font-bold text-primary">
                                             {f.vectorbox_score != null ? `Q${Math.round(f.vectorbox_score)}` : "—"}
                                         </div>
-                                        <div className="font-mono text-[9px] text-fg-3">d {((100 - f.similarity_score) / 100).toFixed(2)}</div>
                                     </div>
                                 </button>
                             ))}

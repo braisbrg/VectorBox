@@ -6,6 +6,10 @@ updates:
     schedule:
       interval: "monthly"
     open-pull-requests-limit: 10
+    ignore:
+      # Subir el runtime de Python se hace a propósito (3.15 rompe wheels ML como torch/scikit-learn).
+      - dependency-name: "python"
+        versions: [">=3.12"]
 
   - package-ecosystem: "docker"
     directory: "/frontend"
@@ -32,24 +36,20 @@ updates:
     ignore:
       - dependency-name: "fastapi"
         versions: [">=1"]
-      - dependency-name: "fastapi[all]"
-        versions: [">=1"]
       - dependency-name: "pandas"
         versions: [">=3"]
-      # Las MAYORES no: cambiar el encoder obliga a re-embeber el catálogo y re-clusterizar.
-      # Era ">=4" con el proyecto ya en la 5, y eso dejaba fuera hasta los parches.
+      # Las MAYORES no: cambiar el encoder requiere medir paridad del espacio
+      # vectorial antes de subir (ver E142 en CUADERNO.md).
       - dependency-name: "sentence-transformers"
-        versions: [">=6"]
+        versions: [">=7"]
       - dependency-name: "redis"
         versions: [">=5"]
-      - dependency-name: "bcrypt"
-        versions: [">=5"]
-      - dependency-name: "groq"
-        versions: [">=1"]
       - dependency-name: "openai"
         versions: [">=3"]
       - dependency-name: "curl-cffi"
         versions: [">=1"]
+      # Va a la par del servidor qdrant/qdrant en docker-compose.yml.
+      - dependency-name: "qdrant-client"
 
   - package-ecosystem: "npm"
     directory: "/frontend"

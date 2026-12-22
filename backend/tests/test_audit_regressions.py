@@ -14,6 +14,9 @@ All hermetic: no DB, no network, no Redis server (AsyncMock stubs only).
 import os
 import re
 import sys
+from pathlib import Path
+
+_BACKEND_DIR = Path(__file__).resolve().parents[1]
 
 import pytest
 
@@ -107,7 +110,7 @@ def test_pip_audit_wording_detection(line, expect_vuln):
 
 def test_security_audit_uses_real_wording_not_legacy():
     """Guard against a regression to the old fail-open substring match."""
-    with open(os.path.join("scripts", "security_audit.py"), encoding="utf-8") as f:
+    with open(_BACKEND_DIR / "scripts" / "security_audit.py", encoding="utf-8") as f:
         src = f.read()
     # The fixed gate matches pip-audit's real "found N known vulnerabilit..." wording.
     assert "known\\s+vulnerabilit" in src or "known vulnerabilit" in src.replace("\\s+", " ")

@@ -24,9 +24,10 @@ services:
 
   # Qdrant Vector Database
   qdrant:
-    # Pinned to match qdrant-client==1.18.0 (PERF-F): `:latest` was non-deterministic
-    # and resolved to 1.16.3 in cache, firing a client/server incompatibility warning
-    # on every call. Pin both server + client to the same version.
+    # Pinned (PERF-F): `:latest` was non-deterministic and resolved to 1.16.3 in cache,
+    # firing a client/server incompatibility warning on every call. The lock carries
+    # qdrant-client 1.19.0, one minor ahead, which the client accepts; move server and
+    # client together, and snapshot qdrant_data first, since a server upgrade migrates it.
     image: qdrant/qdrant:v1.18.0
     container_name: vectorbox-qdrant
     # Security: Ports removed for production (internal access only)
@@ -89,17 +90,17 @@ services:
       - QDRANT_URL=http://qdrant:6333
       - TMDB_API_KEY=${TMDB_API_KEY}
       - TMDB_READ_TOKEN=${TMDB_READ_TOKEN}
+      - ENVIRONMENT=${ENVIRONMENT:-development}
       - DEFAULT_COUNTRY=ES
       - GROQ_API_KEY=${GROQ_API_KEY:-}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
-      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - OMDB_API_KEY=${OMDB_API_KEY}
-      - TRAKT_CLIENT_ID=${TRAKT_CLIENT_ID:-}
       # Streaming Availability (MovieOfTheNight), vía DIRECTA: base
       # https://api.movieofthenight.com/v4 y cabecera X-Api-Key. NO es la de
       # RapidAPI, que usa otra URL y otra cabecera. Ponerla sólo en .env no basta:
       # este servicio enumera las variables una a una, no usa env_file.
       - MOVIEOFTHENIGHT_API_KEY=${MOVIEOFTHENIGHT_API_KEY:-}
+      - MDBLIST_API_KEY=${MDBLIST_API_KEY:-}
       # HF_TOKEN at RUNTIME: the BuildKit secret (line 143) only feeds
       # download_model.py at image-build time. The running app also needs
       # it any time HuggingFace Hub is hit (e.g. first-time model warmup
@@ -109,10 +110,18 @@ services:
       - HF_TOKEN=${HF_TOKEN:-}
       - CLERK_SECRET_KEY=${CLERK_SECRET_KEY}
       - CLERK_JWKS_URL=${CLERK_JWKS_URL}
+      - CLERK_ISSUER=${CLERK_ISSUER:-}
+      - CLERK_JWT_ALGORITHMS=${CLERK_JWT_ALGORITHMS:-RS256}
+      - SECRET_KEY=${SECRET_KEY:-}
+      - ANON_SESSION_SECRET=${ANON_SESSION_SECRET:-}
+      - ANON_SESSION_SECRET_FALLBACKS=${ANON_SESSION_SECRET_FALLBACKS:-}
       # Observability
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4317
       - OTEL_SERVICE_NAME=vectorbox-backend
       - PIP_CONFIG_FILE=/app/pip.conf
+      # Rate-limiter proxy trust (M-1)
+      - TRUSTED_PROXY_CIDRS=${TRUSTED_PROXY_CIDRS:-127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+      - CLIENT_IP_PREFER_XFF=${CLIENT_IP_PREFER_XFF:-False}
       # TESTING_MODE disables rate limiting. Pulled from .env so prod
       # cannot accidentally inherit a True value baked into this file.
       - TESTING_MODE=${TESTING_MODE:-False}
@@ -145,8 +154,10 @@ services:
         NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY}
         NEXT_PUBLIC_API_URL: http://localhost:8000
     container_name: vectorbox-frontend
+    # Loopback only, like the backend (SEC-A): the frontend proxies /api to the
+    # backend, so binding 0.0.0.0 here handed the whole API to the local network.
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     environment:
       - NEXT_PUBLIC_API_URL=http://localhost:8000
       - BACKEND_URL=http://backend:8000

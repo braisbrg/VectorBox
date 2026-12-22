@@ -35,7 +35,7 @@ def test_the_cacheable_half_never_touches_user_data():
 def test_the_personal_half_is_never_written_to_the_cache():
     body = _body("director_films")
     # Lo que se serializa a Redis es `public`, nunca el dict final con library.
-    assert "orjson.dumps(public)" in body
+    assert "json.dumps(public)" in body
     assert "setex" in body
     # Y el inyectado ocurre en el return, fuera del camino de escritura.
     assert '{**public, "library": library}' in body

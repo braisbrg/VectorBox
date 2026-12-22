@@ -11,8 +11,9 @@ import Image from "next/image";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getMyProfile, getSpace, getTMDBImageUrl, getLetterboxdUrl, unrateFilm, SpaceResponse } from "@/lib/api";
+import { AcidError } from "@/components/ui/acid-error";
 import { TasteCardModal } from "@/components/taste-card";
-import { useShell } from "@/components/shell/shell-context";
+import { YouHubTabs } from "@/components/you-hub-tabs";
 import { useLanguage } from "@/components/language-provider";
 import { useVectorboxLogout } from "@/hooks/useVectorboxLogout";
 import { resolveAccent, resolveDisplayFont } from "@/lib/accent";
@@ -79,14 +80,11 @@ function VectorBand({ space, h = 150 }: { space: SpaceResponse; h?: number }) {
             ctx.save();
             ctx.translate(mx, my);
             ctx.rotate(Math.PI / 4);
-            ctx.shadowColor = P;
-            ctx.shadowBlur = 12;
             ctx.fillStyle = P;
             ctx.fillRect(-4, -4, 8, 8);
             ctx.restore();
-            ctx.shadowBlur = 0;
             ctx.fillStyle = P;
-            ctx.font = "11px ${resolveDisplayFont()}";
+            ctx.font = `11px ${resolveDisplayFont()}`;
             ctx.fillText("YOU", mx + 10, my + 3);
         }
     }, [space, h]);
@@ -128,25 +126,39 @@ function Spark({ values }: { values: number[] }) {
 
 export default function ProfilePage() {
     const { t } = useLanguage();
-    const { session } = useShell();
     const queryClient = useQueryClient();
-    const { data: profile, isLoading } = useQuery({ queryKey: ["profile"], queryFn: getMyProfile, staleTime: 5 * 60 * 1000 });
+    const { data: profile, isLoading, isError, refetch } = useQuery({ queryKey: ["profile"], queryFn: getMyProfile, staleTime: 5 * 60 * 1000 });
     const handleLogout = useVectorboxLogout();
+    const [unrateError, setUnrateError] = useState(false);
     const handleUnrate = async (tmdbId: number) => {
+        setUnrateError(false);
         try {
             await unrateFilm(tmdbId);
             queryClient.invalidateQueries({ queryKey: ["profile"] });
         } catch (e) {
             console.error("unrate failed:", e);
+            setUnrateError(true);
         }
     };
     const { data: space } = useQuery({ queryKey: ["space"], queryFn: getSpace, staleTime: 10 * 60 * 1000 });
     const [shareOpen, setShareOpen] = useState(false);
 
+    if (isError && !profile) {
+        return (
+            <div className="space-y-5 pt-6">
+                <YouHubTabs />
+                <AcidError onRetry={() => refetch()} />
+            </div>
+        );
+    }
+
     if (isLoading || !profile) {
         return (
-            <div className="flex items-center justify-center py-32 font-mono text-xs uppercase tracking-widest text-fg-3">
-                {t("you2.loading")}
+            <div className="space-y-5 pt-6">
+                <YouHubTabs />
+                <div className="flex items-center justify-center py-24 font-mono text-xs uppercase tracking-widest text-fg-3">
+                    {t("you2.loading")}
+                </div>
             </div>
         );
     }
@@ -154,13 +166,15 @@ export default function ProfilePage() {
     // Streak dropped — depends on watched_date (sparse after ZIP import), read ~0
     // for most users. Backlog: a login-days streak could replace it.
     const stats: [string, string][] = [
-        [`${profile.stats.films}`, "films"],
-        [`${profile.stats.clusters}`, "clusters"],
-        [profile.stats.avg_rating != null ? `${profile.stats.avg_rating}` : "—", "avg ★"],
+        [`${profile.stats.films}`, t("ui.films")],
+        [`${profile.stats.clusters}`, t("ui.clusters")],
+        [profile.stats.avg_rating != null ? `${profile.stats.avg_rating}` : "—", t("ui.avg_star")],
     ];
 
     return (
-        <div className="grid grid-cols-1 gap-6 pt-6 lg:grid-cols-[380px_1fr]">
+        <div className="space-y-5 pt-6">
+            <YouHubTabs />
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-[380px_1fr]">
             {/* LEFT — editorial card */}
             <div className="border border-border-2 bg-bg-2 p-6">
                 <div className="mb-3.5 flex size-[60px] items-center justify-center bg-primary font-display text-3xl font-bold text-primary-ink">
@@ -175,7 +189,7 @@ export default function ProfilePage() {
                     {profile.tier}
                 </div>
                 {profile.signature && (
-                    <p className="mt-4 font-mono text-sm italic leading-relaxed text-primary">“{profile.signature}”</p>
+                    <p className="mt-4 font-mono text-sm leading-relaxed text-primary">“{profile.signature}”</p>
                 )}
 
                 <div className="my-4 grid grid-cols-3 gap-2.5">
@@ -213,13 +227,17 @@ export default function ProfilePage() {
                                 onClick={(e) => { e.preventDefault(); handleUnrate(f.tmdb_id); }}
                                 title={t("you2.unrate")}
                                 aria-label={t("you2.unrate")}
-                                className="absolute -right-1.5 -top-1.5 flex size-5 items-center justify-center border border-border-2 bg-bg text-[10px] leading-none text-fg-3 transition-opacity hover:border-danger hover:text-danger lg:size-4 lg:text-[9px] lg:opacity-0 lg:group-hover:opacity-100"
+                                className="absolute -right-2 -top-2 flex size-7 items-center justify-center border border-border-2 bg-bg text-[11px] leading-none text-fg-3 transition-opacity hover:border-danger hover:text-danger lg:size-6 lg:text-[10px] lg:opacity-0 lg:focus-visible:opacity-100 lg:group-hover:opacity-100"
                             >
                                 ✕
                             </button>
                         </div>
                     ))}
                 </div>
+
+                {unrateError && (
+                    <p role="alert" className="-mt-2 mb-4 font-mono text-[10px] text-danger">{t("ui.action_failed")}</p>
+                )}
 
                 {/* Library rows (handoff /you hub — watchlist entry is the only mobile path to /watch) */}
                 <div className="flex flex-col gap-2">
@@ -251,18 +269,6 @@ export default function ProfilePage() {
                         {t("you2.share")}
                     </button>
                     <Link
-                        href="/space"
-                        className="flex min-h-[36px] items-center justify-center border border-border-2 px-3.5 py-2 font-mono text-[11px] uppercase text-fg-2 transition-colors hover:border-primary hover:text-primary"
-                    >
-                        {t("you2.space")}
-                    </Link>
-                    <Link
-                        href="/stats"
-                        className="flex min-h-[36px] items-center justify-center border border-border-2 px-3.5 py-2 font-mono text-[11px] uppercase text-fg-2 transition-colors hover:border-primary hover:text-primary"
-                    >
-                        {t("you2.stats")}
-                    </Link>
-                    <Link
                         href="/set"
                         className="flex min-h-[36px] items-center justify-center border border-border-2 px-3.5 py-2 font-mono text-[11px] uppercase text-fg-2 transition-colors hover:border-primary hover:text-primary"
                     >
@@ -282,16 +288,16 @@ export default function ProfilePage() {
             {/* RIGHT — SYS_PROFILE terminal */}
             <div>
                 <div className="mb-3.5 flex items-center gap-2 border-b border-border-2 pb-3 font-display text-xs uppercase tracking-[0.06em] text-fg-2">
-                    <span className="size-2 bg-primary shadow-[0_0_8px_var(--primary)]" />
+                    <span className="size-2 bg-primary" />
                     SYS_PROFILE_V2 · {profile.username}@vectorbox
-                    <span className="ml-auto text-[10px] text-primary">live</span>
+                    <span className="ml-auto text-[10px] text-primary">{t("ui.live")}</span>
                 </div>
 
                 {space && space.points.length > 0 && (
                     <Link href="/space" className="relative mb-3 block overflow-hidden border border-border-2">
                         <VectorBand space={space} h={150} />
                         <span className="absolute left-2.5 top-2 font-display text-[9px] uppercase tracking-[0.14em] text-fg-3">
-                            ● vector space
+                            ● {t("ui.vector_space")}
                         </span>
                         <span className="absolute bottom-2 right-2.5 border border-border-2 bg-bg/80 px-2 py-1 font-mono text-[10px] text-primary">
                             {t("you2.open_map")}
@@ -339,6 +345,7 @@ export default function ProfilePage() {
             </div>
 
             {shareOpen && <TasteCardModal profile={profile} onClose={() => setShareOpen(false)} />}
+            </div>
         </div>
     );
 }

@@ -1,23 +1,9 @@
-"""Ficha de director: lo básico y su filmografía.
-
-Existe porque la barra de búsqueda no tenía a dónde llevar. Teclear "kurosawa"
-devolvía el documental *Kurosawa* (2000) —que es una respuesta legítima, no un
-fallo— mezclado con como mucho ocho de sus treinta películas, bajo un tope duro
-de doce filas y sin scroll. El desplegable hacía bien su trabajo; lo que faltaba
-era el destino.
-
-Sin tabla nueva: `Movie.directors` es un array poblado en el 99% del catálogo
-(20.219 de 20.418 filas, 9.331 directores distintos). Una ficha de director es
-una consulta, no un modelo de datos.
-
-ponytail: sin biografía ni foto. Eso vive en el endpoint /person de TMDB y son
-otra llamada, otra caché y otro fallo posible. Se añade cuando alguien lo pida.
-"""
+"""Director profile and filmography endpoint (queries Movie.directors without a new table)."""
 import logging
-from datetime import timedelta
-from typing import Optional
+from datetime import date, timedelta
+from typing import Literal, Optional
 
-import orjson
+import json
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,53 +21,17 @@ from services.tmdb_client import TMDBClient
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-# Una filmografía cabe entera en una página en casi todos los casos (el máximo
-# del catálogo ronda las decenas), pero el parámetro existe porque el problema
-# que resuelve esta ruta ERA un tope duro. Un tope que no se puede pasar es el
-# bug; uno que sí, es paginación.
+# Pagination avoids truncating large filmographies.
 PAGE_MAX = 100
 
-# Por debajo de esto NO se compara tu media con este director contra tu media
-# global. Con dos películas, «+1.2★ sobre tu media» es ruido, no un gusto — es la
-# misma trampa que en /me/profile hacía que Anne Hathaway (2 películas) le ganase
-# a Nolan (7). Allí se resolvió con shrinkage porque había que ordenar una lista;
-# aquí sólo hay que decidir si se enseña un número, y un suelo basta.
+# Minimum rated films before computing vs_your_avg (prevents small-sample noise).
 MIN_FILMS_TO_COMPARE = 3
 
-# Caché PARTIDA: lo público se comparte, lo personal nunca se guarda.
-#
-# El reparto está medido (2026-08-10), y no era donde yo pensaba: la bio de TMDB
-# tarda 2 ms porque `get_person` ya la cachea 30 días, mientras que las consultas
-# públicas de Postgres cuestan 57 ms en caliente y 167 en frío. Lo que se cachea
-# es eso, y sólo eso.
-#
-# ⚠ RE-MEDIDO el 2026-09-01, tras pasar a buscar por nombre plegado: la ruta en
-# frío va a **430-548 ms** (los 167 de arriba ya no se reproducen). El desglose,
-# con EXPLAIN ANALYZE en caliente sobre 21.350 filas:
-#
-#   `'Akira Kurosawa' = any(directors)`   Seq Scan   37-43 ms
-#   EXISTS + unnest + unaccent/lower       Seq Scan   94-97 ms
-#
-# Los DOS son Seq Scan: **no hay ningún índice sobre `directors`** (el único GIN
-# de la tabla es `ix_movies_genres_gin`), así que plegar no perdió un índice —
-# nunca lo hubo. Lo que se paga es la función por fila, y no se puede indexar
-# porque `unaccent()` es STABLE, no IMMUTABLE (misma razón por la que tampoco lo
-# hace `routers/search.py`). A 21k filas se asume; si el catálogo crece, la
-# salida barata es probar primero la igualdad exacta —que es lo que manda el
-# autocompletado— y caer al plegado sólo cuando no encuentra nada.
-#
-# El bloque `library` queda FUERA a propósito: mete "has visto 25/47" y "la mejor
-# que te falta" en la respuesta, así que compartirlo entre usuarios no sería un
-# bug de refresco sino una fuga de datos. Se recalcula siempre (18-33 ms).
+# Split cache: public filmography/TMDB bio cached 6h (shared across users); personal `library` recomputed per user.
 DIRECTOR_CACHE_TTL = timedelta(hours=6)
-# Súbela si cambia la FORMA del payload público: una clave vieja con campos
-# nuevos ausentes rompe el frontend durante 6 horas sin dejar rastro.
 DIRECTOR_CACHE_VERSION = "v1"
 
-
-# Por popularidad por defecto: al abrir la ficha de alguien con treinta películas
-# lo que se busca es reconocer algo, y el orden cronológico deja arriba lo último
-# que hizo, que suele ser lo menos conocido.
+# Default to popularity so iconic films appear first.
 SORTS = {
     "popularity": (Movie.popularity, True),
     "year": (Movie.year, True),
@@ -91,30 +41,13 @@ SORTS = {
 
 
 def is_director(needle: str):
-    """EXISTS: alguna entrada de `directors` pliega exactamente a `needle`.
-
-    EXACTO sobre el elemento, no `ilike` sobre el array: "Anderson" no puede
-    arrastrar a Wes, a Paul Thomas y a Brad a la misma ficha. Pero exacto
-    *después de plegar*, que es lo que faltaba — `Movie.directors.any(name)`
-    comparaba byte a byte, así que "akira kurosawa" y "Léos Carax" en minúsculas
-    o sin tildes daban 404 mientras la grafía de TMDB daba 200.
-
-    `unnest` como tabla derivada correlacionada: el fold se aplica a CADA nombre
-    del array, no a su concatenación.
-    """
+    """EXISTS predicate matching normalized director array entries against `needle`."""
     d = func.unnest(Movie.directors).column_valued("d")
     return select(1).where(_match_expression(d) == needle).exists()
 
 
 def director_shape(rows: list, name: str = "") -> dict:
-    """Reparto recurrente, géneros, periodo y Q media de una filmografía.
-
-    `rows` es [(cast, genres, year, vectorbox_score), ...] de TODAS sus películas,
-    no de la página: un reparto recurrente calculado sobre las 50 más populares
-    diría que Scorsese usa a DiCaprio más que a De Niro.
-
-    Puro, para poder comprobarlo sin base de datos.
-    """
+    """Recurring cast (>=2, excluding self), top genres, span, and avg Q across full filmography."""
     actors: dict = {}
     genres: dict = {}
     years: list = []
@@ -129,45 +62,62 @@ def director_shape(rows: list, name: str = "") -> dict:
         if score is not None:
             scores.append(score)
     return {
-        # Uno solo no es recurrencia: sale a partir de dos películas juntos. Y el
-        # propio director se cae — sale acreditado en sus documentales y "Scorsese
-        # colabora repetidamente con Scorsese" no le dice nada a nadie.
-        "recurring_cast": [
-            {"name": a, "films": n}
-            for a, n in sorted(actors.items(), key=lambda kv: -kv[1])
-            if n >= 2 and a != name
-        ][:8],
+        "recurring_cast": [{"name": a, "films": n} for a, n in sorted(actors.items(), key=lambda kv: -kv[1]) if n >= 2 and a != name][:8],
         "genres": [{"name": g, "films": n} for g, n in sorted(genres.items(), key=lambda kv: -kv[1])[:5]],
         "span": {"from": min(years), "to": max(years)} if years else None,
         "avg_score": round(sum(scores) / len(scores), 1) if scores else None,
     }
 
 
+def _is_truly_upcoming(row) -> bool:
+    """Guard stale `is_upcoming` flags using real release dates (>30d past = released)."""
+    if not row[8]:
+        return False
+    if len(row) <= 9:
+        return True
+    release_es, release_us, release_ww = row[9], row[10], row[11]
+    known_date = release_es or release_us or release_ww
+    if known_date and known_date < date.today() - timedelta(days=30):
+        return False
+    return True
+
+
 def library_shape(rows: list, global_avg: Optional[float]) -> dict:
-    """Tu relación con esta filmografía: vistas, cómo la puntúas y qué te falta.
-
-    `rows` es [(tmdb_id, title, year, poster_path, score, rating, is_watched,
-    is_watchlist, is_upcoming), ...] de TODAS sus películas, vistas o no.
-
-    Puro, para poder comprobarlo sin base de datos.
-    """
+    """Per-user stats (seen, rated, avg, best unseen, film_states) for a director's filmography."""
     seen = [r for r in rows if r[6]]
     ratings = [r[5] for r in seen if r[5] is not None]
     avg = round(sum(ratings) / len(ratings), 2) if ratings else None
 
-    # La mejor que te falta: mayor Q sin ver. Es lo único de este bloque que no
-    # es una estadística sino una recomendación, y es lo que la app hace. Las no
-    # estrenadas quedan fuera: la mejor pendiente de Nolan salía «The Odyssey»
-    # (2026, Q 90.4), que no se puede ver. Siguen contando en el total.
-    unseen = [r for r in rows if not r[6] and r[4] is not None and not r[8]]
-    best = max(unseen, key=lambda r: r[4]) if unseen else None
+    unseen = [
+        r for r in rows
+        if not r[6] and r[4] is not None and not _is_truly_upcoming(r)
+        and not (len(r) > 15 and bool(r[15]))
+    ]
+    feature_unseen = [
+        r for r in unseen
+        if len(r) > 13
+        and (r[12] is None or r[12] >= 50)
+        and (r[13] is None or r[13] <= 0 or r[13] > 40)
+    ]
+    pool_best = feature_unseen or unseen
+    best = max(pool_best, key=lambda r: r[4]) if pool_best else None
+
+    film_states = {}
+    for r in rows:
+        is_liked = bool(r[14]) if len(r) > 14 else False
+        if r[6] or r[7] or r[5] is not None or is_liked:
+            film_states[str(r[0])] = {
+                "seen": bool(r[6]),
+                "rating": float(r[5]) if r[5] is not None else None,
+                "is_watchlist": bool(r[7]),
+                "is_liked": is_liked,
+            }
 
     return {
         "seen": len(seen),
         "rated": len(ratings),
         "watchlisted": sum(1 for r in rows if r[7] and not r[6]),
         "avg_rating": avg,
-        # Sólo con suelo Y con una media global contra la que comparar.
         "vs_your_avg": (
             round(avg - global_avg, 2)
             if avg is not None and global_avg is not None and len(ratings) >= MIN_FILMS_TO_COMPARE
@@ -178,6 +128,7 @@ def library_shape(rows: list, global_avg: Optional[float]) -> dict:
              "poster_path": best[3], "vectorbox_score": best[4]}
             if best else None
         ),
+        "film_states": film_states,
     }
 
 
@@ -186,10 +137,10 @@ def library_shape(rows: list, global_avg: Optional[float]) -> dict:
 async def director_films(
     request: Request,
     name: str,
-    sort: str = Query("popularity"),
+    sort: Literal["popularity", "year", "score", "title"] = Query("popularity"),
     limit: int = Query(50, ge=1, le=PAGE_MAX),
-    offset: int = Query(0, ge=0),
-    lang: str = Query("en"),
+    offset: int = Query(0, ge=0, le=5000),
+    lang: Literal["en", "es"] = Query("en"),
     db: AsyncSession = Depends(get_db),
     tmdb: TMDBClient = Depends(get_tmdb_client),
     redis=Depends(get_redis),
@@ -197,24 +148,7 @@ async def director_films(
     # registrados comparten endpoint, igual que /onboarding/movies.
     current_user: Optional[TokenResponse] = Depends(get_optional_current_user),
 ):
-    """Películas de un director, de más nueva a más antigua.
-
-    El nombre se compara EXACTO contra el array: los nombres vienen de TMDB, ya
-    están normalizados, y un `ilike` aquí haría que "Anderson" arrastrase a Wes,
-    a Paul Thomas y a Brad a la misma ficha.
-
-    La respuesta se monta en dos mitades que NUNCA se mezclan en la caché: lo
-    público (compartido, 6 h) y `library` (por usuario, siempre recalculado).
-    """
-    # El user_id NO entra en la clave: si entrase, la caché sería por usuario y
-    # dejaría de ahorrar nada. Es seguro justamente porque `library` se añade
-    # DESPUÉS de leerla, nunca dentro.
-    #
-    # La clave es el NOMBRE PLEGADO, el mismo que busca la consulta. Antes era
-    # `name.lower()` contra una consulta exacta: las variantes compartían caché
-    # pero no resultado, así que "akira kurosawa" daba 404 en frío y 200 si
-    # "Akira Kurosawa" había pasado antes. Ahora las variantes comparten las dos
-    # cosas — una entrada de caché por director, no por grafía.
+    """Public filmography + optional per-user library stats (cached split by normalized name)."""
     needle = _normalize_needle(name)
     cache_key = (f"director:{DIRECTOR_CACHE_VERSION}:{lang}:"
                  f"{needle}:{sort}:{limit}:{offset}")
@@ -222,20 +156,25 @@ async def director_films(
     try:
         cached = await redis.get(cache_key)
         if cached:
-            public = orjson.loads(cached)
+            public = json.loads(cached)
     except Exception as e:
         logger.warning("director cache read failed for %r: %s", name, e)
 
     if public is None:
         public = await _build_public(needle, sort, limit, offset, lang, db, tmdb)
         try:
-            await redis.setex(cache_key, DIRECTOR_CACHE_TTL, orjson.dumps(public))
+            await redis.setex(cache_key, DIRECTOR_CACHE_TTL, json.dumps(public))
         except Exception as e:
             logger.warning("director cache write failed for %r: %s", name, e)
 
     library = None
     if current_user:
-        library = await _build_library(needle, current_user.user_id, db)
+        known_ids = (
+            [f["tmdb_id"] for f in public["films"]]
+            if public.get("offset", 0) == 0 and len(public.get("films", [])) == public.get("total")
+            else None
+        )
+        library = await _build_library(needle, current_user.user_id, db, known_tmdb_ids=known_ids)
 
     # `library` se inyecta aquí y sólo aquí. Mientras siga siendo la última
     # línea, ningún dato personal puede acabar en una clave compartida.
@@ -244,50 +183,31 @@ async def director_films(
 
 async def _build_public(needle: str, sort: str, limit: int, offset: int,
                         lang: str, db: AsyncSession, tmdb: TMDBClient) -> dict:
-    """La mitad compartible: filmografía, forma de la obra y ficha de TMDB.
-
-    Recibe el nombre YA PLEGADO. La grafía que se devuelve y con la que se
-    pregunta a TMDB es la del catálogo, no la que tecleó el usuario: si no,
-    `/directors/akira kurosawa` respondería `"name": "akira kurosawa"` y el
-    filtro `a != name` de `director_shape` dejaría de tirar al propio director
-    de su reparto recurrente.
-    """
-    base = (
+    """Public filmography + shape + TMDB bio collapsed into a single catalogue query."""
+    all_movies = list((await db.execute(
         select(Movie)
         .where(is_director(needle))
         .where(Movie.is_excluded.is_(False))
-    )
-
-    total = await db.scalar(
-        select(func.count()).select_from(base.subquery())
-    )
-    if not total:
+    )).scalars().all())
+    if not all_movies:
         raise HTTPException(status_code=404, detail="Director not found")
 
-    column, descending = SORTS.get(sort, SORTS["popularity"])
-    ordering = column.desc().nullslast() if descending else column.asc()
-    rows = (await db.execute(
-        base.order_by(ordering, Movie.title).limit(limit).offset(offset)
-    )).scalars().all()
+    sort_key = sort if sort in SORTS else "popularity"
+    attr_map = {
+        "popularity": lambda m: (m.popularity is None, -(m.popularity or 0), m.title or ""),
+        "year": lambda m: (m.year is None, -(m.year or 0), m.title or ""),
+        "score": lambda m: (m.vectorbox_score is None, -(m.vectorbox_score or 0), m.title or ""),
+        "title": lambda m: (m.title or "",),
+    }
+    sorted_movies = sorted(all_movies, key=attr_map[sort_key])
+    rows = sorted_movies[offset:offset + limit]
+    shape_rows = [(m.cast, m.genres, m.year, m.vectorbox_score, m.directors) for m in all_movies]
 
-    # Sobre la filmografía entera, no sobre `rows` — ver director_shape.
-    shape_rows = (await db.execute(
-        select(Movie.cast, Movie.genres, Movie.year, Movie.vectorbox_score,
-               Movie.directors)
-        .where(is_director(needle))
-        .where(Movie.is_excluded.is_(False))
-    )).all()
-
-    # La grafía real, de la propia filmografía: sale gratis de filas que ya
-    # tenemos. Sobre `shape_rows` y no sobre `rows`, que puede venir vacía con
-    # un offset pasado del final.
     name = next(
         (d for r in shape_rows for d in (r[4] or []) if _normalize_needle(d) == needle),
         needle,
     )
 
-    # La ficha se sirve aunque TMDB no conteste: la filmografía sale de nuestra
-    # base de datos y es lo que la página existe para mostrar.
     try:
         person = await tmdb.get_person(name, lang=lang)
     except Exception as e:
@@ -296,8 +216,8 @@ async def _build_public(needle: str, sort: str, limit: int, offset: int,
 
     return {
         "name": name,
-        "total": total,
-        "sort": sort if sort in SORTS else "popularity",
+        "total": len(all_movies),
+        "sort": sort_key,
         **director_shape([r[:4] for r in shape_rows], name),
         "profile_path": (person or {}).get("profile_path"),
         "biography": (person or {}).get("biography"),
@@ -320,25 +240,29 @@ async def _build_public(needle: str, sort: str, limit: int, offset: int,
     }
 
 
-async def _build_library(needle: str, user_id: int, db: AsyncSession) -> dict:
-    """La mitad personal. NUNCA se cachea: lleva cuántas has visto y cuál te falta.
-
-    Compartir esto entre usuarios no sería un bug de refresco sino una fuga de
-    datos, así que vive en su propia función y se inyecta después de la caché.
-
-    LEFT JOIN para que las que NO has visto sigan en el resultado: son la mitad
-    del bloque (`best_unseen`).
-    """
+async def _build_library(
+    needle: str,
+    user_id: int,
+    db: AsyncSession,
+    known_tmdb_ids: Optional[list[int]] = None,
+) -> dict:
+    """Personal half (never cached): seen count, avg rating, and best unseen film."""
+    movie_filter = (
+        Movie.tmdb_id.in_(known_tmdb_ids)
+        if known_tmdb_ids
+        else and_(is_director(needle), Movie.is_excluded.is_(False))
+    )
     lib_rows = (await db.execute(
         select(Movie.tmdb_id, Movie.title, Movie.year, Movie.poster_path,
                Movie.vectorbox_score, UserRating.rating, UserRating.is_watched,
-               UserRating.is_watchlist, Movie.is_upcoming)
+               UserRating.is_watchlist, Movie.is_upcoming,
+               Movie.release_date_es, Movie.release_date_us, Movie.release_date_ww,
+               Movie.vote_count, Movie.runtime, UserRating.is_liked, UserRating.is_rejected)
         .outerjoin(UserRating, and_(
             UserRating.movie_id == Movie.id,
             UserRating.user_id == user_id,
         ))
-        .where(is_director(needle))
-        .where(Movie.is_excluded.is_(False))
+        .where(movie_filter)
     )).all()
     global_avg = await db.scalar(
         select(func.avg(UserRating.rating)).where(

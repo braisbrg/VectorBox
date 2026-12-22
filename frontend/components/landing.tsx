@@ -1,34 +1,6 @@
 "use client";
 
-// Pre-login landing — Fase 2 of the landing plan (2026-07-28).
-//
-// It replaces the five-zone "higher or lower" splash, which never said what the
-// product does: a cold visitor met a menu of destinations labelled MAGIC BOX,
-// ONBOARDING and "centroid blend", and had to click one to find out what any of
-// it meant. Every one of those strings is gone.
-//
-// The page demonstrates instead of describing. One sentence in, twelve films
-// out, and the account ask comes AFTER the value rather than in front of it.
-// The default results are real engine output served from `/api/search/showcase`
-// — a pure cache reader, so a visitor who only looks never reaches Groq and the
-// default input set stays closed.
-//
-// The field is a real field as of 2026-07-29. It used to be a link wearing a
-// placeholder: you could not type in it, and clicking took you to /try/magic to
-// type the sentence again. A page whose whole argument is "one sentence in,
-// twelve films out" should answer the sentence where it asks for it, so the
-// phrase mode now posts to `/api/search/try` — the bounded public door (140
-// chars, 5/min, no Tier-2) — and swaps its answer into the same rail.
-//
-// The chips still read the CACHE, not /try. That is deliberate: they are the
-// path most visitors take, and keeping them on a closed input set is what stops
-// the landing from being a free LLM proxy for anyone who finds the URL.
-//
-// Title mode stays a handoff, because "movies like X" needs an autocomplete and
-// a seed list, and MoreLikeThis already is that. It carries the typed text now
-// instead of dropping it.
-//
-// Logged-in visitors never see this; page.tsx redirects them to /feed.
+// Pre-login landing: live showcase + /try search + /try/mlt handoff without personal data.
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
@@ -59,8 +31,7 @@ export function Landing() {
     const [slug, setSlug] = useState<ShowcaseSlug>("grief");
     const [mode, setMode] = useState<"phrase" | "title">("phrase");
     const [query, setQuery] = useState("");
-    // Null until the visitor asks something of their own; the showcase answers
-    // until then. Also what "clear" resets to, so the demo is always reachable.
+    // Null until the visitor submits their own query; clearing restores the showcase.
     const [own, setOwn] = useState<{ films: ShowcaseFilm[]; lowConf: boolean; degraded: boolean } | null>(null);
     const railRef = useRef<HTMLDivElement>(null);
     const [edges, setEdges] = useState({ left: false, right: false });
@@ -113,14 +84,15 @@ export function Landing() {
         const max = el.scrollWidth - el.clientWidth;
         setEdges({ left: el.scrollLeft > 2, right: el.scrollLeft < max - 2 });
     };
-    useEffect(syncEdges, [data, own]);
+    useEffect(syncEdges, [data, own, mode]);
 
     const scrollRail = (dir: -1 | 1) => {
         const el = railRef.current;
         if (el) el.scrollBy({ left: (dir * el.clientWidth) / 2, behavior: "smooth" });
     };
 
-    if (!isLoaded || isSignedIn) {
+    // Only redirect/spin when a signed-in session appears client-side; middleware handles SSR.
+    if (isLoaded && isSignedIn) {
         return (
             <main className="flex min-h-dvh items-center justify-center bg-bg">
                 <Loader2 className="size-8 animate-spin text-primary" />
@@ -129,12 +101,10 @@ export function Landing() {
     }
 
     const phrase = mode === "phrase";
-    // The visitor's own answer wins over the showcase once there is one.
     const films = own ? own.films : (data?.results ?? []);
     const busy = search.isPending || (!own && isLoading);
-    // 429 is the interesting failure: /try allows 5 a minute per IP, and saying
-    // so beats a generic error the visitor cannot act on.
     const rateLimited = (search.error as { response?: { status?: number } } | null)?.response?.status === 429;
+    const failed = search.isError || (!own && isError);
 
     return (
         <main className="relative flex min-h-dvh flex-col bg-bg text-fg">
@@ -142,15 +112,17 @@ export function Landing() {
                 <Link href="/" className="font-display text-base uppercase tracking-tight">
                     <Wordmark />
                 </Link>
-                <nav className="flex items-center gap-3 font-display text-[10px] uppercase tracking-[0.1em] text-fg-3">
+                <nav className="flex items-center gap-3 font-display text-[11px] uppercase tracking-[0.1em] text-fg-3">
                     {/* "How it works" pointed at /try/mlt — a second demo, not an
                         explanation. Removed until there is a page to explain on. */}
                     <LanguageToggle />
                     <Link
                         href="/login"
-                        className="border border-border-2 px-3 py-1.5 text-fg transition-colors hover:border-primary hover:text-primary"
+                        className="whitespace-nowrap border border-border-2 px-3 py-2 text-fg transition-colors hover:border-primary hover:text-primary"
                     >
-                        {t("land.signin")}
+                        {/* "INICIAR SESIÓN" broke onto two lines at 375 */}
+                        <span className="sm:hidden">{t("land.signin_short")}</span>
+                        <span className="hidden sm:inline">{t("land.signin")}</span>
                     </Link>
                 </nav>
             </header>
@@ -168,7 +140,7 @@ export function Landing() {
                 <div className="mt-7 w-full max-w-[680px] text-left">
                     <form
                         onSubmit={onSubmit}
-                        className="group flex items-center gap-2.5 border-b border-border-2 px-0.5 pb-3 pt-2.5 transition-colors focus-within:border-primary hover:border-fg"
+                        className="group flex items-center gap-2.5 border-b border-border-2 px-0.5 pb-3 pt-2.5 transition-colors focus-within:border-primary focus-within:bg-bg-2/40 hover:border-fg"
                     >
                         <span aria-hidden className="font-display text-[15px] text-primary">
                             {phrase ? "◐" : "⌕"}
@@ -194,7 +166,7 @@ export function Landing() {
                             type="submit"
                             disabled={!query.trim() || search.isPending}
                             aria-label={t("land.go")}
-                            className="grid size-[26px] shrink-0 place-items-center border border-border-2 font-display text-[13px] text-fg-2 transition-colors hover:border-primary hover:bg-primary hover:text-primary-ink disabled:opacity-30 disabled:hover:border-border-2 disabled:hover:bg-transparent disabled:hover:text-fg-2"
+                            className="grid size-7 shrink-0 place-items-center border border-border-2 font-display text-[13px] text-fg-2 transition-colors hover:border-primary hover:bg-primary hover:text-primary-ink disabled:opacity-30 disabled:hover:border-border-2 disabled:hover:bg-transparent disabled:hover:text-fg-2"
                         >
                             {search.isPending ? "·" : "→"}
                         </button>
@@ -303,9 +275,9 @@ export function Landing() {
                         </>
                     )}
 
-                    {!busy && (rateLimited || (!own && isError)) && (
+                    {!busy && failed && (
                         <p className="mx-auto max-w-[46ch] py-6 text-center font-mono text-[12.5px] leading-relaxed text-fg-2">
-                            {t("land.st_err")}
+                            {rateLimited ? t("land.st_err") : t("land.st_down")}
                         </p>
                     )}
 
@@ -326,7 +298,7 @@ export function Landing() {
                         </p>
                     )}
 
-                    {!busy && !rateLimited && !own?.lowConf && !isError && films.length === 0 && (
+                    {!busy && !failed && !own?.lowConf && films.length === 0 && (
                         <p className="mx-auto max-w-[46ch] py-6 text-center font-mono text-[12.5px] leading-relaxed text-fg-2">
                             {t("land.st_empty")}
                         </p>
@@ -336,18 +308,8 @@ export function Landing() {
                         <div
                             ref={railRef}
                             onScroll={syncEdges}
-                            // Phones get a grid, desktops a rail. A horizontal rail on
-                            // a phone hides most of the proof behind a gesture with no
-                            // affordance (the arrows are pointer-only), and the results
-                            // ARE the argument this page makes — so on small screens
-                            // they all stay visible and the page scrolls vertically,
-                            // which is the gesture the device already has.
-                            //
-                            // On the rail, `safe center` matters: plain `center`
-                            // overflows on BOTH sides and puts the first poster out of
-                            // reach. The top padding gives the hover lift somewhere to
-                            // go, since overflow-x forces overflow-y to auto as well.
-                            className="-mt-2 grid grid-cols-3 gap-2.5 pt-2 sm:grid-cols-4 md:flex md:snap-x md:snap-mandatory md:overflow-x-auto md:[justify-content:safe_center] scrollbar-hide"
+                            // Phones use a vertical grid so all results stay visible; desktops use a horizontal rail.
+                            className="-mt-2 grid grid-cols-3 gap-2.5 pt-2 sm:grid-cols-4 md:flex md:snap-x md:snap-mandatory md:overflow-x-auto md:px-1 md:[justify-content:safe_center] scrollbar-hide"
                         >
                             {films.map((f) => (
                                 <div key={f.movie_id} className="w-full md:w-[122px] md:shrink-0 md:snap-start">
@@ -382,7 +344,7 @@ export function Landing() {
                             of that flow; asking for it here is the old order back. */}
                         <Link
                             href="/onboarding/tags"
-                            className="border border-primary bg-primary px-4 py-2.5 font-display text-[10.5px] font-bold uppercase tracking-[0.1em] text-primary-ink transition-colors hover:bg-transparent hover:text-primary"
+                            className="inline-flex min-h-[40px] items-center border border-primary bg-primary px-4 py-2 font-display text-[11px] font-bold uppercase tracking-[0.1em] text-primary-ink transition-colors hover:bg-transparent hover:text-primary"
                         >
                             {t("land.cta_profile")}
                         </Link>
@@ -405,7 +367,7 @@ export function Landing() {
                     <div className="flex flex-wrap items-center gap-2.5">
                         <Link
                             href="/register"
-                            className="border border-border-2 px-4 py-2.5 font-display text-[10.5px] font-bold uppercase tracking-[0.1em] text-fg-2 transition-colors hover:border-primary hover:text-primary"
+                            className="inline-flex min-h-[40px] items-center border border-border-2 px-4 py-2 font-display text-[11px] font-bold uppercase tracking-[0.1em] text-fg-2 transition-colors hover:border-primary hover:text-primary"
                         >
                             {t("land.cta_import")}
                         </Link>
@@ -414,13 +376,13 @@ export function Landing() {
                 </div>
             </section>
 
-            <footer className="flex shrink-0 flex-wrap items-center gap-4 border-t border-border-2 px-5 py-2.5 font-mono text-[9.5px] text-fg-3">
+            <footer className="flex shrink-0 flex-wrap items-center gap-4 border-t border-border-2 px-5 py-2.5 font-mono text-[11px] text-fg-3">
                 <span>{t("land.foot_data")}</span>
                 <nav className="ml-auto flex gap-3">
-                    <Link href="/privacy" className="transition-colors hover:text-primary">
+                    <Link href="/privacy" className="py-1 transition-colors hover:text-primary">
                         {t("land.privacy")}
                     </Link>
-                    <Link href="/terms" className="transition-colors hover:text-primary">
+                    <Link href="/terms" className="py-1 transition-colors hover:text-primary">
                         {t("land.terms")}
                     </Link>
                 </nav>

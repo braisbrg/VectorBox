@@ -43,7 +43,7 @@ const SECTIONS: LegalSection[] = [
                 </p>
                 <ul className={UL}>
                     <li>
-                        <strong className={B}>Performance of a contract</strong> - Processing your username, PIN,
+                        <strong className={B}>Performance of a contract</strong> - Processing your Clerk user ID, display name,
                         and preferences is necessary to provide the VectorBox recommendation service you have
                         registered for.
                     </li>
@@ -68,8 +68,13 @@ const SECTIONS: LegalSection[] = [
                         do not store passwords - authentication credentials are managed entirely by Clerk.
                     </li>
                     <li>
-                        <strong className={B}>Movie ratings</strong> - Imported from your Letterboxd account via
-                        CSV export or RSS feed. These ratings power your personalized recommendations.
+                        <strong className={B}>Movie ratings &amp; watch history</strong> - Imported from your Letterboxd account via
+                        CSV export or RSS feed, plus ratings/actions saved inside VectorBox. These power your personalized recommendations.
+                    </li>
+                    <li>
+                        <strong className={B}>Letterboxd reviews</strong> - Free-text film reviews included in your Letterboxd CSV
+                        export or RSS feed are stored privately and displayed only in your own movie dossiers. We do not publish them
+                        publicly or send your personal reviews to third-party LLM providers.
                     </li>
                     <li>
                         <strong className={B}>Streaming preferences</strong> - Your selected streaming platforms
@@ -85,7 +90,7 @@ const SECTIONS: LegalSection[] = [
                         you confirm that you meet this requirement.
                     </li>
                 </ul>
-                <p className={`${MUTED} mt-4 italic`}>
+                <p className={`${MUTED} mt-4`}>
                     Note: Letterboxd CSV exports may contain an email field. This field is discarded immediately
                     in memory during import and is never written to our database.
                 </p>
@@ -98,8 +103,8 @@ const SECTIONS: LegalSection[] = [
         body: (
             <ul className={UL}>
                 <li>
-                    Generate personalized movie recommendations using semantic vector embeddings and K-Medoids
-                    clustering over your rating history.
+                    Generate personalized movie recommendations using semantic vector embeddings and K-Means
+                    clustering with medoid selection over your rating history.
                 </li>
                 <li>
                     Improve feed relevance through our Trident recommendation engine, which combines
@@ -114,15 +119,15 @@ const SECTIONS: LegalSection[] = [
         title: "Cookies",
         body: (
             <>
-                <p className={`${P} mb-3`}>VectorBox uses a single, strictly necessary cookie:</p>
+                <p className={`${P} mb-3`}>VectorBox uses strictly necessary authentication cookies:</p>
                 <LegalBox>
-                    <p><span className="text-fg-3">Name:</span> __session, __clerk_* (set by Clerk)</p>
-                    <p><span className="text-fg-3">Type:</span> HttpOnly, SameSite=Lax, Secure (production)</p>
-                    <p><span className="text-fg-3">Purpose:</span> Session authentication via Clerk</p>
-                    <p><span className="text-fg-3">Duration:</span> Session-based (managed by Clerk)</p>
+                    <p><span className="text-fg-3">Clerk:</span> __session, __clerk_* (HttpOnly, SameSite=Lax — session auth)</p>
+                    <p><span className="text-fg-3">Guest onboarding:</span> vb_anon_session (HttpOnly, SameSite=Strict, HMAC-SHA256 — anonymous pre-signup carousel session)</p>
+                    <p><span className="text-fg-3">Duration:</span> Session-based (Clerk) / up to 30 days (vb_anon_session guest cookie)</p>
                 </LegalBox>
                 <p className={`${MUTED} mt-4`}>
-                    These cookies are used exclusively to maintain your authenticated session via Clerk. They are
+                    These cookies are used exclusively to maintain your authenticated Clerk session or your temporary
+                    anonymous guest onboarding session (<span className="font-mono">vb_anon_session</span>). They are
                     not tracking or analytics cookies. As strictly necessary cookies, they are exempt from consent
                     requirements under GDPR Article 5(3) of the ePrivacy Directive.
                 </p>
@@ -135,27 +140,29 @@ const SECTIONS: LegalSection[] = [
         body: (
             <>
                 <p className={`${P} mb-3`}>
-                    To provide the Natural Language Search feature, VectorBox sends anonymised query data to the
-                    following third-party AI providers located outside the European Economic Area:
+                    To operate authentication, catalogue metadata, ratings, and Natural Language Search, VectorBox
+                    uses the following third-party providers (some located outside the European Economic Area):
                 </p>
                 <ul className="list-inside list-disc space-y-2 text-sm leading-relaxed text-fg-2">
                     <li>
-                        <strong className={B}>Clerk, Inc.</strong> (United States) - Used for user authentication
-                        and session management.
+                        <strong className={B}>Clerk, Inc.</strong> (United States) - Authentication and session management.
                     </li>
                     <li>
-                        <strong className={B}>Groq, Inc.</strong> (United States) - Used for LLM-based query
-                        parsing and cinematic description generation.
+                        <strong className={B}>Google LLC (Gemini API)</strong> (United States) - Cinematic description enrichment and fallback LLM query parsing.
                     </li>
                     <li>
-                        <strong className={B}>OpenAI, LLC</strong> (United States) - Used as fallback LLM provider.
+                        <strong className={B}>Groq, Inc.</strong> (United States) - Primary LLM query parsing and cluster labelling.
+                    </li>
+                    <li>
+                        <strong className={B}>TMDB / JustWatch, OMDb, and MDBList</strong> - Film metadata, streaming availability, and aggregate ratings (no user history is sent).
                     </li>
                 </ul>
                 <p className={`${MUTED} mt-4`}>
-                    These transfers are governed by Standard Contractual Clauses (SCCs) as established by the
-                    European Commission, and both providers participate in the EU-US Data Privacy Framework. Only
-                    the text of your search query is transmitted - no personal identifiers, usernames, or rating
-                    history are shared with these providers.
+                    Cross-border transfers rely on Standard Contractual Clauses (SCCs) or the EU-US Data Privacy
+                    Framework where applicable. LLM providers receive anonymised natural-language search queries
+                    (Groq/Gemini), public film metadata for cinematic description enrichment (Gemini), and film
+                    titles/genres for taste-cluster labelling (Groq). No personal identifiers, emails, usernames,
+                    or Letterboxd review text are shared with them.
                 </p>
                 <p className={`${MUTED} mt-3`}>
                     For details on how Clerk handles your authentication data, see{" "}
@@ -177,10 +184,12 @@ const SECTIONS: LegalSection[] = [
         title: "Data Retention",
         body: (
             <p className={P}>
-                Your data is retained for as long as your account remains active. You may request complete
-                deletion of your account and all associated data by contacting{" "}
-                <span className={B}>vectorbox.app@proton.me</span>. Upon receiving a valid deletion request, we
-                will erase all personal data within 30 days.
+                Your data is retained for as long as your account remains active. You can permanently delete your
+                VectorBox profile and all associated ratings, clusters, provider selections, and upload records
+                directly from Settings → Privacy (which also signs you out). To remove your Clerk authentication
+                identity itself, use Clerk account settings or contact{" "}
+                <span className={B}>vectorbox.app@proton.me</span>. Anonymous guest sessions inactive for more
+                than 90 days are purged automatically in production.
             </p>
         ),
     },
@@ -222,7 +231,7 @@ export default function PrivacyPage() {
     return (
         <LegalShell
             title="Privacy Policy"
-            updated="May 4, 2026"
+            updated="December 19, 2026"
             sibling={{ href: "/terms", label: "Terms of Service" }}
             sections={SECTIONS}
         />

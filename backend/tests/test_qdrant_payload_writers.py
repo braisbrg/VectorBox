@@ -26,8 +26,9 @@ BACKEND = Path(__file__).resolve().parent.parent
 FILTERED = [
     "tmdb_id", "genres", "year", "runtime", "original_language", "vectorbox_score",
     "vote_count", "vote_average", "imdb_rating", "metacritic_rating",
+    "imdb_vote_count", "letterboxd_vote_count",
     "has_enriched_embedding", "countries", "spoken_languages", "mpaa_rating",
-    "oscar_wins", "is_adult",
+    "oscar_wins", "is_adult", "production_companies",
     # 2026-08-19: no estaban, y por eso nada gritó cuando cada re-upsert los
     # borraba. Phase 7 curó un punto y salió sin ejes de mood; 7 puntos tenían
     # el valor en Postgres y no en el payload.
@@ -37,15 +38,16 @@ FILTERED = [
 
 def _fake_movie():
     m = Movie()
-    for f in ("tmdb_id", "year", "runtime", "vote_count", "oscar_wins"):
+    for f in ("tmdb_id", "year", "runtime", "vote_count", "oscar_wins",
+              "imdb_vote_count", "letterboxd_vote_count"):
         setattr(m, f, 1)
     for f in ("title", "overview", "original_language", "poster_path", "title_es",
               "overview_es", "mpaa_rating"):
         setattr(m, f, "x")
-    for f in ("genres", "keywords", "directors", "cast", "omdb_countries", "omdb_languages"):
+    for f in ("genres", "keywords", "directors", "cast", "production_companies", "omdb_countries", "omdb_languages"):
         setattr(m, f, [])
     for f in ("vote_average", "vectorbox_score", "imdb_rating", "metacritic_rating",
-              "mood_gravedad", "mood_humanidad"):
+              "letterboxd_rating", "mood_gravedad", "mood_humanidad"):
         setattr(m, f, 1.0)
     m.has_enriched_embedding = True
     m.is_adult = False
@@ -63,9 +65,9 @@ def test_the_schema_and_the_builder_agree():
     gets declared in one place and never written in the other."""
     built = set(qdrant_payload(_fake_movie()))
     declared = set(QdrantPayload.model_fields)
-    # `rating` is the schema's name for vote_average; the builder writes the
-    # payload key Qdrant actually stores.
-    assert declared - built - {"rating"} == set(), f"declared but never written: {declared - built - {'rating'}}"
+    # No exceptions: the schema used to declare `rating` for vote_average and this
+    # test tolerated it, which left the stale name one model_dump() away from a writer.
+    assert declared - built == set(), f"declared but never written: {declared - built}"
 
 
 def test_enriched_override_reaches_the_payload():

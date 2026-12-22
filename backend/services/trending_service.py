@@ -7,6 +7,7 @@ import redis.asyncio as aioredis
 
 from services.scraper_service import ScraperService
 from services.movie_service import MovieService
+from services.cache_service import get_shared_redis
 from config import FEED_CACHE_VERSION
 
 logger = logging.getLogger(__name__)
@@ -17,27 +18,24 @@ TRENDING_WEEK_KEY = f"trending:{FEED_CACHE_VERSION}:letterboxd:week"
 class TrendingService:
     def __init__(self, db: AsyncSession):
         self.db = db
-        self.scraper = ScraperService()
-        self.movie_service = MovieService(db)
+        self._scraper: Optional[ScraperService] = None
+        self._movie_service: Optional[MovieService] = None
         self._redis_url = os.getenv("REDIS_URL", "redis://localhost:6379")
-        self._redis: Optional[aioredis.Redis] = None
+
+    @property
+    def scraper(self) -> ScraperService:
+        if self._scraper is None:
+            self._scraper = ScraperService()
+        return self._scraper
+
+    @property
+    def movie_service(self) -> MovieService:
+        if self._movie_service is None:
+            self._movie_service = MovieService(self.db)
+        return self._movie_service
 
     async def _get_redis(self) -> aioredis.Redis:
-        if not self._redis:
-            self._redis = aioredis.from_url(self._redis_url, decode_responses=True)
-        return self._redis
-
-    async def get_popular_movie_ids(self) -> List[int]:
-        """Fetch cached popular movie IDs from Redis.
-
-        Transparently reads both cache schemas:
-          - new (Phase 8 2026-05+): list of `{tmdb_id, letterboxd_rating}` dicts
-          - legacy: list of ints
-        Returns just the ints for back-compat. Use `get_popular_movie_items`
-        when you need the Letterboxd rating too.
-        """
-        items = await self.get_popular_movie_items()
-        return [it["tmdb_id"] for it in items if it.get("tmdb_id") is not None]
+        return get_shared_redis(self._redis_url)
 
     async def get_popular_movie_items(self) -> List[dict]:
         """Fetch cached popular movie items with `{tmdb_id, letterboxd_rating}`.
@@ -69,9 +67,10 @@ class TrendingService:
         return [{"tmdb_id": int(x), "letterboxd_rating": None} for x in parsed if isinstance(x, int)]
 
     async def close(self):
-        if self._redis:
-            await self._redis.close()
-        await self.movie_service.close()
+        if self._movie_service is not None:
+            await self._movie_service.close()
+        if self._scraper is not None:
+            await self._scraper.close()
 
     async def aclose(self):
         """Canonical full-cleanup alias — matches the other service clients."""

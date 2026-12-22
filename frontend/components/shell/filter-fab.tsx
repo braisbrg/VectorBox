@@ -1,6 +1,7 @@
 "use client";
 
 import { SlidersHorizontal } from "lucide-react";
+import { useLanguage } from "@/components/language-provider";
 import { cn } from "@/lib/utils";
 
 interface FilterFabProps {
@@ -13,10 +14,11 @@ interface FilterFabProps {
 
 /** Mobile filters FAB (handoff ⊟, bottom-right, shown on feed + watchlist only). */
 export function FilterFab({ count, onClick, aboveTabBar = false }: FilterFabProps) {
+    const { t } = useLanguage();
     return (
         <button
             onClick={onClick}
-            aria-label="Open filters"
+            aria-label={t("ui.open_filters")}
             className={cn(
                 "fixed right-4 z-40 flex size-12 items-center justify-center border border-border-2 bg-bg-2 text-fg-2 shadow-acid transition-colors hover:border-primary hover:text-primary lg:hidden",
                 aboveTabBar

@@ -1,7 +1,7 @@
 import functools
 import logging
 import asyncio
-from typing import Any, Callable, TypeVar, Union, List, Optional
+from typing import Any, Callable, TypeVar
 from inspect import iscoroutinefunction
 
 logger = logging.getLogger(__name__)

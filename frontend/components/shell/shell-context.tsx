@@ -25,11 +25,9 @@ export interface ShellContextValue {
     /** F8: rail EXECUTE_QUERY result — a sectioned filtered feed (null = none active). */
     filteredResults: FeedResponse | null;
     isFiltering: boolean;
+    /** Set when the last filtered search failed: runs it again. */
+    retryFilter: (() => void) | null;
     clearFilterResults: () => void;
-    /** Mood chip currently applied (null = none). Shares the filtered-feed path. */
-    activeMood: string | null;
-    /** Apply a mood quadrant, or null to go back to the normal feed. */
-    setMood: (mood: string | null) => void;
 }
 
 const ShellContext = createContext<ShellContextValue | null>(null);

@@ -1,22 +1,10 @@
-"""Cliente de Streaming Availability (MovieOfTheNight) — vía DIRECTA.
-
-Base `https://api.movieofthenight.com/v4` y cabecera `X-Api-Key`. **No es la de RapidAPI**,
-que usa otra URL (`streaming-availability.p.rapidapi.com`, sin `/v4`) y otra cabecera
-(`X-RapidAPI-Key`). La clave del proyecto se sacó del panel de MovieOfTheNight, así que es
-la directa; por eso la variable se llama `MOVIEOFTHENIGHT_API_KEY` y no `RAPIDAPI_KEY`,
-que nombraría al mercado y no al proveedor.
-
-**La cuota es de 1000 peticiones al MES**, así que este cliente no se llama nunca desde el
-camino de un request de usuario: sólo desde la pasada diaria del orquestador. Cada respuesta
-trae `X-Quota-Granted/Used/Reset`, o sea que el consumo se MIDE y no se estima — se registra
-en cada llamada para que agotar la cuota sea visible antes de que pase, no después.
-"""
+"""MovieOfTheNight Streaming Availability direct API client (1000 req/mo, off-request only)."""
 from __future__ import annotations
 
 import logging
 import os
 from datetime import datetime, timezone
-from typing import Dict, Iterator, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 import httpx
 
@@ -24,36 +12,14 @@ logger = logging.getLogger(__name__)
 
 BASE_URL = "https://api.movieofthenight.com/v4"
 
-# Servicios de la API ↔ IDs de proveedor de TMDB, que es lo que guarda `StreamingProvider`.
-# Mapa explícito y corto a propósito: la API devuelve sus propios ids (`netflix`, `prime`)
-# y nosotros guardamos números de TMDB, así que sin esto no se puede cruzar con lo que el
-# usuario ha elegido. Los 11 disponibles en ES, verificados contra /countries/es el
-# 2026-08-11. Si aparece uno nuevo, el que falte simplemente no se cruza — no rompe nada.
+# Direct MovieOfTheNight service IDs -> TMDB provider IDs (ES catalog).
 SERVICE_TO_TMDB_PROVIDER: Dict[str, int] = {
-    "netflix": 8,
-    "prime": 119,
-    "disney": 337,
-    "hbo": 1899,        # HBO Max
-    "apple": 350,       # Apple TV+
-    "mubi": 11,
-    "skyshowtime": 1773,
-    "crunchyroll": 283,
-    "plutotv": 300,
-    "curiosity": 190,
-    "zee5": 232,
+    "netflix": 8, "prime": 119, "disney": 337, "hbo": 1899, "apple": 350, "mubi": 11,
+    "skyshowtime": 1773, "crunchyroll": 283, "plutotv": 300, "curiosity": 190, "zee5": 232,
 }
-
-# Para pintar el nombre en la ficha. Sólo los que `.title()` escribe mal — los otros
-# cuatro (netflix, mubi, crunchyroll, curiosity) salen bien solos y no hace falta
-# repetirlos aquí para que luego se desincronicen.
 SERVICE_DISPLAY_NAME: Dict[str, str] = {
-    "prime": "Prime Video",
-    "disney": "Disney+",
-    "hbo": "HBO Max",
-    "apple": "Apple TV+",
-    "skyshowtime": "SkyShowtime",
-    "plutotv": "Pluto TV",
-    "zee5": "ZEE5",
+    "prime": "Prime Video", "disney": "Disney+", "hbo": "HBO Max", "apple": "Apple TV+",
+    "skyshowtime": "SkyShowtime", "plutotv": "Pluto TV", "zee5": "ZEE5",
 }
 
 
@@ -61,9 +27,6 @@ def nombre_servicio(service_id: Optional[str]) -> str:
     return SERVICE_DISPLAY_NAME.get(service_id or "", (service_id or "").title())
 
 
-# Sólo la suscripción cuenta como "está en tus servicios": que una película se pueda
-# ALQUILAR en Prime no es que la tengas incluida, y mezclarlo llenaría las filas de
-# títulos que en realidad hay que pagar aparte.
 SUBSCRIPTION_TYPES = {"subscription", "addon"}
 
 
@@ -91,10 +54,34 @@ class StreamingAvailabilityClient:
 
     def _registrar_cuota(self, headers) -> None:
         try:
-            self.quota_granted = int(headers.get("X-Quota-Granted", 0)) or self.quota_granted
-            self.quota_used = int(headers.get("X-Quota-Used", 0))
+            raw_granted = headers.get("X-Quota-Granted")
+            if raw_granted is not None:
+                self.quota_granted = int(raw_granted) or self.quota_granted
+            raw_used = headers.get("X-Quota-Used")
+            if raw_used is not None:
+                self.quota_used = int(raw_used)
         except (TypeError, ValueError):
             pass
+
+    async def _get_json(self, path: str, *, log_label: str, params: Optional[dict] = None) -> Optional[dict]:
+        """Shared HTTP GET with quota header recording and error accounting (off-request only)."""
+        if not self.enabled:
+            logger.info("[streaming] MOVIEOFTHENIGHT_API_KEY no configurada — nada que hacer")
+            return None
+        try:
+            r = await self._client.get(path, params=params)
+            self.requests_made += 1
+            self._registrar_cuota(r.headers)
+            r.raise_for_status()
+            return r.json()
+        except httpx.HTTPStatusError as e:
+            logger.error(f"[streaming] {log_label}: HTTP {e.response.status_code}")
+            self.errors += 1
+            return None
+        except Exception as e:
+            logger.error(f"[streaming] {log_label}: {type(e).__name__} {e}")
+            self.errors += 1
+            return None
 
     async def fetch_changes(
         self,
@@ -103,13 +90,7 @@ class StreamingAvailabilityClient:
         catalogs: List[str],
         max_pages: int = 4,
     ) -> List[dict]:
-        """Devuelve [{tmdb_id, service, change_type, option_type, effective_at, link}].
-
-        `max_pages` acota el gasto: cada página es UNA petición de las 1000 del mes, y la
-        API pagina de 25 en 25 con cursor. Cuatro páginas por tipo y país son 100 cambios,
-        de sobra para un día — y si un día hubiera más, se recogen en la pasada siguiente
-        en vez de vaciar la cuota de golpe.
-        """
+        """Devuelve [{tmdb_id, service, change_type, option_type, effective_at, link}]."""
         if not self.enabled:
             logger.info("[streaming] MOVIEOFTHENIGHT_API_KEY no configurada — nada que hacer")
             return []
@@ -123,30 +104,14 @@ class StreamingAvailabilityClient:
                 "item_type": "show",
                 "show_type": "movie",
                 "catalogs": ",".join(catalogs),
-                # `desc` y no `asc`: con ascendente se piden las MÁS ANTIGUAS de la
-                # ventana, y con `max_pages` cortando a 100 nunca se llega a las de
-                # hoy. Así llegaron 42 "novedades" del 13-17 de julio, un mes viejas,
-                # el 2026-08-12. Para `expiring` da igual el orden —la ventana entera
-                # es futura— pero para `new` es la diferencia entre novedad y archivo.
                 "order_direction": "desc",
             }
             if cursor:
                 params["cursor"] = cursor
-            try:
-                r = await self._client.get("/changes", params=params)
-                self.requests_made += 1
-                self._registrar_cuota(r.headers)
-                r.raise_for_status()
-            except httpx.HTTPStatusError as e:
-                logger.error(f"[streaming] {change_type} {country}: HTTP {e.response.status_code}")
-                self.errors += 1
-                break
-            except Exception as e:
-                logger.error(f"[streaming] {change_type} {country}: {type(e).__name__} {e}")
-                self.errors += 1
+            data = await self._get_json("/changes", log_label=f"{change_type} {country}", params=params)
+            if not data:
                 break
 
-            data = r.json()
             shows = data.get("shows") or {}
             for c in data.get("changes") or []:
                 show = shows.get(str(c.get("showId"))) or {}
@@ -167,6 +132,58 @@ class StreamingAvailabilityClient:
             if not cursor:
                 break
         return salida
+
+    async def fetch_top_shows(
+        self,
+        country: str,
+        service: str,
+        show_type: str = "movie",
+    ) -> List[dict]:
+        """Fetch service Top-10 chart via GET /shows/top (strictly off-request batch use)."""
+        data = await self._get_json(
+            "/shows/top",
+            log_label=f"top_shows {country}/{service}",
+            params={"country": country.lower(), "service": service.lower(), "show_type": show_type},
+        )
+        if not data:
+            return []
+        raw_items = data if isinstance(data, list) else (data.get("shows") or data.get("results") or [])
+        out: List[dict] = []
+        for idx, show in enumerate(raw_items, 1):
+            if not isinstance(show, dict):
+                continue
+            tmdb_id = _tmdb_id_de(show.get("tmdbId"))
+            if tmdb_id is None:
+                continue
+            out.append({
+                "tmdb_id": tmdb_id,
+                "service": service.lower(),
+                "rank": idx,
+                "title": show.get("title") or "",
+                "year": show.get("releaseYear"),
+            })
+        return out
+
+    async def fetch_country_services(self, country: str) -> Dict[str, dict]:
+        """Fetch available streaming services for a country via GET /countries/{country}."""
+        cc = country.lower()
+        data = await self._get_json(f"/countries/{cc}", log_label=f"country {cc}")
+        if not data:
+            return {}
+        services_raw = data.get("services") or {}
+        entries = services_raw.values() if isinstance(services_raw, dict) else services_raw
+        out: Dict[str, dict] = {}
+        for svc in entries:
+            if not isinstance(svc, dict) or not svc.get("id"):
+                continue
+            sid = str(svc["id"]).lower()
+            out[sid] = {
+                "id": sid,
+                "name": svc.get("name") or nombre_servicio(sid),
+                "home_page": svc.get("homePage"),
+                "tmdb_provider_id": SERVICE_TO_TMDB_PROVIDER.get(sid),
+            }
+        return out
 
 
 def _tmdb_id_de(valor: Optional[str]) -> Optional[int]:

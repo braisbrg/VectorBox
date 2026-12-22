@@ -5,6 +5,8 @@
 // navigate to each film's own dossier).
 
 import { use, useRef, useState } from "react";
+import { isAxiosError } from "axios";
+import { AcidError } from "@/components/ui/acid-error";
 import Image from "next/image";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, X, Loader2, ChevronLeft, ChevronRight } from "lucide-react";
@@ -20,17 +22,14 @@ import {
     SimilarMovie,
 } from "@/lib/api";
 import { useLanguage } from "@/components/language-provider";
+import { useShell } from "@/components/shell/shell-context";
 import { useContextualBack } from "@/lib/use-back";
 import { SubScreenHeader } from "@/components/shell/sub-screen-header";
 import { scheduleFeedInvalidation } from "@/lib/feed-invalidation";
 import Link from "next/link";
 import { TridentBar, ContributionCards, AnchorList, NeighborStrip, ClusterCard, BreakdownCta } from "@/components/why-breakdown";
-import { cn } from "@/lib/utils";
+import { fmtRuntime, localizedOverview, localizedTitle } from "@/lib/utils";
 
-const fmtDur = (m?: number) => (m ? `${Math.floor(m / 60)}H${String(m % 60).padStart(2, "0")}` : "—");
-
-// 1.412.338 → "1.4M". El número exacto no aporta nada bajo una nota: lo que se lee
-// ahí es el orden de magnitud de la muestra, no la cifra.
 const fmtVotos = (n: number) =>
     n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1_000 ? `${Math.round(n / 1_000)}k` : `${n}`;
 
@@ -39,11 +38,12 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
     const tmdbId = Number(id);
     const goBack = useContextualBack();
     const { language, t } = useLanguage();
+    const { countryCode } = useShell();
     const queryClient = useQueryClient();
 
-    const { data: movie, isLoading } = useQuery({
-        queryKey: ["movie", tmdbId],
-        queryFn: () => getMovieDetail(tmdbId),
+    const { data: movie, isLoading, error, refetch } = useQuery({
+        queryKey: ["movie", tmdbId, countryCode],
+        queryFn: () => getMovieDetail(tmdbId, countryCode),
         staleTime: 10 * 60 * 1000,
     });
     const { data: why } = useQuery({
@@ -67,6 +67,7 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
     // Decisión tomada en ESTA sesión, para que el botón desaparezca al instante.
     const [justDecided, setJustDecided] = useState<"watched" | "rejected" | null>(null);
     const [action, setAction] = useState<"watchlist" | "watched" | "rejected" | null>(null);
+    const [actionError, setActionError] = useState(false);
     // more-like-this row scroller (same arrow pattern as MovieCarousel)
     const similarRef = useRef<HTMLDivElement>(null);
     const scrollSimilar = (dir: "left" | "right") => {
@@ -81,6 +82,9 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
             </div>
         );
     }
+    if (!movie && error && !(isAxiosError(error) && error.response?.status === 404)) {
+        return <AcidError onRetry={() => refetch()} />;
+    }
     if (!movie) {
         return (
             <div className="py-32 text-center font-mono text-xs uppercase tracking-widest text-fg-3">
@@ -92,8 +96,8 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
         );
     }
 
-    const title = language === "es" && movie.title_es ? movie.title_es : movie.title;
-    const overview = language === "es" && movie.overview_es ? movie.overview_es : movie.overview;
+    const title = localizedTitle(movie, language);
+    const overview = localizedOverview(movie, language);
     const q = movie.vectorbox_score;
     const userState = movie.user_state ?? null;
     const decided =
@@ -104,6 +108,7 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
     const act = async (kind: "watchlist" | "watched" | "rejected") => {
         if (action) return;
         setAction(kind);
+        setActionError(false);
         try {
             if (kind === "watchlist") {
                 await setWatchlist(tmdbId, true);
@@ -117,8 +122,15 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                 setJustDecided("rejected");
                 scheduleFeedInvalidation(queryClient);
             }
+            queryClient.invalidateQueries({ queryKey: ["movie", tmdbId] });
+            queryClient.invalidateQueries({ queryKey: ["watchlist"] });
+            queryClient.invalidateQueries({ queryKey: ["profile"] });
+            queryClient.invalidateQueries({ queryKey: ["stats"] });
+            queryClient.invalidateQueries({ queryKey: ["space"] });
+            queryClient.invalidateQueries({ queryKey: ["feed"] });
         } catch (e) {
             console.error(`${kind} failed`, e);
+            setActionError(true);
         } finally {
             setAction(null);
         }
@@ -166,7 +178,7 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                                 </Link>
                             )}
                             {movie.directors?.[0] && " · "}
-                            {movie.year} · {fmtDur(movie.runtime)}
+                            {movie.year} · {fmtRuntime(movie.runtime, true) || "—"}
                             {movie.genres.length > 0 && <span className="text-fg-3"> · {movie.genres.slice(0, 3).join(" / ").toLowerCase()}</span>}
                         </div>
                     </div>
@@ -189,29 +201,12 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                         )}
                     </div>
 
-                    {/* Las notas de las tres fuentes que consultamos, cada una en SU
-                        escala. No se normalizan a una sola: para eso está la Q de
-                        arriba, que ya las funde con shrinkage bayesiano y penalización
-                        por cobertura. Pintar "8.5" y "96" como si fueran comparables
-                        sería inventar un cuarto criterio sin decirlo.
-
-                        TMDB entró el 2026-08-18: es la ÚNICA con cobertura del 100%
-                        (21.374/21.374 frente al 91% de IMDb y el 53% de Metacritic) y
-                        no se enseñaba en ninguna parte.
-
-                        El recuento va debajo porque una nota sin muestra no se puede
-                        leer — un 8,4 de 12 votos y otro de 18.000 se pintaban iguales.
-                        Sin dato se deja "—" con la etiqueta puesta: que la hayamos
-                        mirado y no exista es información, y borrar la celda lo esconde.
-
-                        Letterboxd sigue fuera: `Movie.letterboxd_rating` no lo escribe
-                        nadie (verificado de nuevo hoy), y la ★ real sólo existe en la
-                        fila de populares, que la trae de su propio scrape. */}
+                    {/* Each rating keeps its native scale; Q blends them via Bayesian shrinkage. */}
                     <div className="grid grid-cols-3 divide-x divide-border border border-border-2 bg-bg-2 text-center">
                         {[
                             { l: "IMDb", v: movie.imdb_rating, max: "10", n: movie.imdb_vote_count },
                             { l: "META", v: movie.metacritic_rating, max: "100", n: null },
-                            { l: "TMDB", v: movie.vote_average != null ? Number(movie.vote_average.toFixed(1)) : null, max: "10", n: movie.vote_count },
+                            { l: "TMDB", v: movie.vote_average ? Number(movie.vote_average.toFixed(1)) : null, max: "10", n: movie.vote_count },
                         ].map((s) => (
                             <div key={s.l} className="py-2.5">
                                 <div className="font-display text-lg leading-none text-fg">
@@ -287,11 +282,16 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                                 </button>
                             </div>
                         )}
+                        {actionError && (
+                            <p role="status" aria-live="polite" className="border border-danger/50 bg-danger/10 px-2.5 py-2 font-mono text-[10px] text-danger">
+                                {t("ui.action_failed")}
+                            </p>
+                        )}
                     </div>
 
                     {/* availability (prototype dossier "availability · {CC}") */}
                     <div className="border border-border-2 bg-bg-2 p-3">
-                        <div className="eyebrow mb-2">{t("dossier.availability")} · es</div>
+                        <div className="eyebrow mb-2">{t("dossier.availability")} · {countryCode.toLowerCase()}</div>
                         {movie.streaming_providers && movie.streaming_providers.length > 0 ? (
                             <div className="flex flex-wrap gap-1.5">
                                 {movie.streaming_providers.map((p) => (
@@ -304,7 +304,7 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                             <p className="font-mono text-[10px] text-fg-3">{t("dossier.not_streaming")}</p>
                         )}
                         {/* TMDB API ToS: JustWatch credit wherever provider data renders */}
-                        <p className="mt-2 font-mono text-[9px] text-fg-3/70">{t("insp.justwatch")}</p>
+                        <p className="mt-2 font-mono text-[9px] text-fg-3">{t("insp.justwatch")}</p>
                     </div>
 
                     {/* cast */}
@@ -322,12 +322,26 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
 
                 {/* right: synopsis + why D2 */}
                 <div className="space-y-6">
-                    {movie.tagline && <p className="font-mono text-sm italic text-primary">“{movie.tagline}”</p>}
+                    {movie.tagline && <p className="font-mono text-sm text-primary">“{movie.tagline}”</p>}
                     {overview && (
                         <div>
                             <div className="eyebrow mb-2">{t("dossier.synopsis")}</div>
                             {/* 3xl: prose stays readable, but uses the space the rail freed up */}
                             <p className="max-w-3xl font-mono text-[12px] leading-relaxed text-fg-2">{overview}</p>
+                        </div>
+                    )}
+
+                    {userState?.review?.trim() && (
+                        <div className="border-l-2 border-primary bg-bg-2 p-4">
+                            <div className="mb-2 flex items-center justify-between gap-2">
+                                <span className="eyebrow text-primary">{t("dossier.your_review")}</span>
+                                {userState.rating != null && (
+                                    <span className="font-mono text-[11px] font-bold text-primary">★ {userState.rating}</span>
+                                )}
+                            </div>
+                            <p className="max-w-3xl whitespace-pre-line font-mono text-[12px] leading-relaxed text-fg-2">
+                                {userState.review.trim()}
+                            </p>
                         </div>
                     )}
 
@@ -410,9 +424,11 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                                             Q{Math.round(s.vectorbox_score)}
                                         </span>
                                     )}
-                                    <span className="absolute bottom-0 left-0 bg-black/85 px-1.5 py-0.5 font-display text-[9px] text-primary">
-                                        {s.similarity_score}%
-                                    </span>
+                                    {s.similarity_score != null && (
+                                        <span className="absolute bottom-0 left-0 bg-black/85 px-1.5 py-0.5 font-display text-[9px] text-primary">
+                                            {s.similarity_score}%
+                                        </span>
+                                    )}
                                 </div>
                                 <div className="mt-1 line-clamp-2 font-mono text-[10px] leading-tight text-fg transition-colors group-hover:text-primary">{s.title}</div>
                                 <div className="font-mono text-[9px] text-fg-3">{s.year}</div>

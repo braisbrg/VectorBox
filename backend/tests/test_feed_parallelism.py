@@ -24,7 +24,7 @@ from models.schemas import FeedItem, FeedSection
 # Las 12 tareas de get_main_feed, con la clave de caché de cada una como id de fila.
 ROWS = {
     "popular_letterboxd", "picked_for_you", "because_you_watched", "hidden_gems",
-    "niche_picks", "wildcard", "random_picks", "auteur", "cult_actor",
+    "niche_picks", "wildcard", "auteur", "cult_actor", "remember",
     "available_now", "upcoming", "leaving_soon",
 }
 
@@ -105,8 +105,8 @@ async def test_main_feed_builds_its_12_rows_in_parallel_each_with_its_own_sessio
         ("get_because_you_watched_section", "because_you_watched"),
         ("get_hidden_gems_section", "hidden_gems"),
         ("get_niche_picks_section", "niche_picks"),
+        ("get_remember_section", "remember"),
         ("get_wildcard_section", "wildcard"),
-        ("get_random_recommendations_section", "random_picks"),
         ("get_available_now_section", "available_now"),
     ]:
         setattr(svc, method, rows.builder(row_id, 1))

@@ -8,9 +8,11 @@ import { FilterSearchParams } from "@/lib/api";
 import { FilterFab } from "@/components/shell/filter-fab";
 import { BottomSheet } from "@/components/shell/bottom-sheet";
 import { FilterForm } from "@/components/filter-form";
+import type { SliderFiltersState } from "@/hooks/useSliderFilters";
 import { useLanguage } from "@/components/language-provider";
 
 interface FeedFilterSheetProps {
+    sliders: SliderFiltersState;
     countryCode: string;
     onCountryChange: (code: string) => void;
     streamingProviders: number[];
@@ -23,6 +25,7 @@ interface FeedFilterSheetProps {
 }
 
 export function FeedFilterSheet({
+    sliders,
     scope,
     onScopeChange,
     countryCode,
@@ -46,6 +49,7 @@ export function FeedFilterSheet({
                 </div>
                 <div className="overflow-y-auto px-5 py-5 pb-[calc(env(safe-area-inset-bottom)+24px)] text-xs">
                     <FilterForm
+                        sliders={sliders}
                         scope={scope}
                         onScopeChange={onScopeChange}
                         countryCode={countryCode}

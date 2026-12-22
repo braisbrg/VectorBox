@@ -1,247 +1,172 @@
-import logging
+"""Persistent PostgreSQL cache for streaming availability providers."""
 import asyncio
+import logging
 from datetime import datetime, timedelta, timezone
-from typing import List, Dict, Optional, Set
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, update, delete
-from sqlalchemy.dialects.postgresql import insert
+from typing import Dict, List, Optional, Set
 
-from models.database import MovieAvailability, Movie
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
+
+from models.database import Movie, MovieAvailability
 from services.tmdb_client import TMDBClient
+from utils.countries import normalize_country_code
 
 logger = logging.getLogger(__name__)
+_PROVIDER_REFRESH_SEM = asyncio.Semaphore(4)
+_INFLIGHT_REFRESHES: Set[tuple[int, str]] = set()
+_BG_TASKS: Set[asyncio.Task] = set()
 
-# Variantes que son RUIDO para el usuario, filtradas al ESCRIBIR para que ninguna
-# superficie tenga que acordarse (ficha, filtros, filas, "se va pronto"). Son 19 de los
-# 55 proveedores distintos de ES — más de un tercio — y de dos clases:
-#
-#   · "X with Ads"        -> el MISMO servicio con el plan barato. "Netflix Standard with
-#                            Ads" (1.623 películas) junto a "Netflix" es la misma entrada
-#                            dos veces.
-#   · "X Amazon Channel"  -> suscripción de PAGO APARTE dentro de Prime. Con Prime a secas
-#                            no puedes verla, así que anunciarla como disponible miente.
-#                            Es lo que hacía que "se va de Prime" saliera sobre películas
-#                            que el usuario no podía ver (Frantic, Payback — 2026-08-19).
+
 def es_ruido(nombre: str | None) -> bool:
+    """Filter redundant 'with Ads' tiers and paid add-on 'Amazon Channel' entries."""
     n = (nombre or "").lower()
     return "amazon channel" in n or "with ads" in n
 
 
 class ProviderService:
-    """
-    Service to handle persistent caching of streaming providers.
-    Replaces/Augments Redis caching with PostgreSQL storage for efficient joins.
-    """
-    
     CACHE_DURATION_DAYS = 7
-    
+
     def __init__(self, db: AsyncSession, tmdb: TMDBClient):
         self.db = db
         self.tmdb = tmdb
-        
-    async def get_providers(self, movie_id: int, country_code: str = "ES") -> List[Dict]:
-        """
-        Get providers for a single movie.
-        Returns list of dicts: [{"provider_id": 123, "provider_name": "Netflix"}, ...]
-        """
-        # 1. Check DB
-        stmt = select(MovieAvailability).where(
-            MovieAvailability.movie_id == movie_id,
-            MovieAvailability.country_code == country_code
-        )
-        result = await self.db.execute(stmt)
-        availability = result.scalar_one_or_none()
-        
-        if availability:
-            # Check freshness
-            if availability.last_updated > datetime.now(timezone.utc) - timedelta(days=self.CACHE_DURATION_DAYS):
-                return availability.providers or []
-            else:
-                logger.info(f"Provider cache stale for movie {movie_id}, refreshing...")
-        
-        # 2. Fetch from TMDB
-        movie_stmt = select(Movie).where(Movie.id == movie_id)
-        movie_res = await self.db.execute(movie_stmt)
-        movie = movie_res.scalar_one_or_none()
-        
-        # Release implicit read transaction locks before HTTP call
-        await self.db.commit()
-        
-        if not movie:
-            logger.warning(f"Movie {movie_id} not found in DB")
-            return []
-            
-        providers_data = await self.tmdb.get_watch_providers(movie.tmdb_id, country_code)
-        
-        # Extract flatrate providers
-        providers_list = []
-        if providers_data:
-            for provider_type in ["flatrate", "free"]:
-                if provider_type in providers_data:
-                    for p in providers_data[provider_type]:
-                        if es_ruido(p.get("provider_name")):
-                            continue
-                        providers_list.append({
-                            "provider_id": p["provider_id"],
-                            "provider_name": p["provider_name"]
-                        })
-        
-        # Deduplicate by ID
-        unique_providers = {p["provider_id"]: p for p in providers_list}.values()
-        final_providers = list(unique_providers)
-        
-        # 3. Upsert into DB — avoids UniqueViolationError on concurrent requests
-        upsert_stmt = insert(MovieAvailability).values(
-            movie_id=movie_id,
-            country_code=country_code,
-            providers=final_providers,
-            last_updated=datetime.now(timezone.utc)
-        ).on_conflict_do_update(
-            index_elements=["movie_id", "country_code"],
-            set_={"providers": final_providers, "last_updated": datetime.now(timezone.utc)}
-        )
-        try:
-            await self.db.execute(upsert_stmt)
-            await self.db.commit()
-        except Exception as e:
-            await self.db.rollback()
-            logger.error(f"DB commit failed in get_providers: {e}")
-            raise
-        
-        return final_providers
 
-    async def get_providers_batch(self, movie_ids: List[int], country_code: str = "ES") -> Dict[int, List[Dict]]:
-        """
-        Efficiently get providers for multiple movies.
-        Returns a map of movie_id -> list of provider dicts.
-        """
-        if not movie_ids:
-            return {}
-            
-        # 1. Check DB for all movies
-        stmt = select(MovieAvailability).where(
-            MovieAvailability.movie_id.in_(movie_ids),
-            MovieAvailability.country_code == country_code
-        )
-        result = await self.db.execute(stmt)
-        availabilities = result.scalars().all()
-        
-        availability_map = {a.movie_id: a for a in availabilities}
-        
-        # Identify missing or stale movies
-        missing_ids = []
-        final_results = {}
-        
-        for mid in movie_ids:
-            avail = availability_map.get(mid)
-            if avail and avail.last_updated > datetime.now(timezone.utc) - timedelta(days=self.CACHE_DURATION_DAYS):
-                final_results[mid] = avail.providers or []
-            else:
-                missing_ids.append(mid)
-                
-        if not missing_ids:
-            return final_results
-            
-        # 2. Fetch missing from TMDB
-        movie_stmt = select(Movie).where(Movie.id.in_(missing_ids))
-        movie_res = await self.db.execute(movie_stmt)
-        movies = movie_res.scalars().all()
-        
-        # Release implicit read transaction locks before HTTP batch call
-        await self.db.commit()
-        
-        # Concurrent Fetching
-        tasks = [self.tmdb.get_watch_providers(movie.tmdb_id, country_code) for movie in movies]
-        # Return exceptions=True to prevent one failure from crashing the batch
-        tmdb_results = await asyncio.gather(*tasks, return_exceptions=True)
-        
-        # PERF-1: accumulate all upsert rows and write them in ONE statement +
-        # ONE commit after the loop, instead of an execute()+commit() per movie
-        # (was 20 round-trips + 20 commits for a 20-movie watchlist refresh on a
-        # hot path).
-        now = datetime.now(timezone.utc)
-        rows_to_upsert = []
-        for i, movie in enumerate(movies):
-            providers_data = tmdb_results[i]
+    @staticmethod
+    def _clean_providers(items: List[Dict]) -> List[Dict]:
+        return list({
+            p["provider_id"]: {"provider_id": p["provider_id"], "provider_name": p["provider_name"]}
+            for p in items if not es_ruido(p.get("provider_name"))
+        }.values())
 
-            if isinstance(providers_data, Exception) or not providers_data:
-                if isinstance(providers_data, Exception):
-                     logger.error(f"Failed to fetch providers for movie {movie.id}: {providers_data}")
-                final_providers = []
-                # TMDBClient returns None on error — skip caching network failures.
-                if providers_data is None:
-                    continue
-            else:
-                 providers_list = []
-                 for provider_type in ["flatrate", "free"]:
-                     if provider_type in providers_data:
-                         for p in providers_data[provider_type]:
-                             if es_ruido(p.get("provider_name")):
-                                 continue
-                             providers_list.append({
-                                 "provider_id": p["provider_id"],
-                                 "provider_name": p["provider_name"]
-                             })
+    @classmethod
+    def _extract_flatrate(cls, providers_data: Dict) -> List[Dict]:
+        raw = [p for kind in ("flatrate", "free") for p in providers_data.get(kind) or ()]
+        return cls._clean_providers(raw)
 
-                 unique_providers = {p["provider_id"]: p for p in providers_list}.values()
-                 final_providers = list(unique_providers)
-
-            final_results[movie.id] = final_providers
-            rows_to_upsert.append({
-                "movie_id": movie.id,
-                "country_code": country_code,
-                "providers": final_providers,
-                "last_updated": now,
-            })
-
-        # Single bulk upsert — avoids UniqueViolationError on concurrent requests.
-        if rows_to_upsert:
-            upsert_stmt = insert(MovieAvailability).values(rows_to_upsert)
-            upsert_stmt = upsert_stmt.on_conflict_do_update(
+    async def _upsert_rows(self, rows: List[Dict]) -> None:
+        for start in range(0, len(rows), 500):
+            chunk = rows[start : start + 500]
+            stmt = insert(MovieAvailability).values(chunk)
+            stmt = stmt.on_conflict_do_update(
                 index_elements=["movie_id", "country_code"],
-                set_={
-                    "providers": upsert_stmt.excluded.providers,
-                    "last_updated": upsert_stmt.excluded.last_updated,
-                },
+                set_={"providers": stmt.excluded.providers, "last_updated": stmt.excluded.last_updated},
             )
             try:
-                await self.db.execute(upsert_stmt)
+                await self.db.execute(stmt)
                 await self.db.commit()
             except Exception as e:
                 await self.db.rollback()
-                logger.error(f"Failed to bulk-upsert providers for {len(rows_to_upsert)} movies: {e}")
+                logger.error(f"Failed to upsert providers for {len(chunk)} movies: {e}")
+                raise
 
+    @classmethod
+    def _schedule_background_refresh(cls, movie_ids: List[int], country_code: str, tmdb: Optional[TMDBClient]) -> None:
+        if not movie_ids or tmdb is None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        pending = [mid for mid in movie_ids if (mid, country_code) not in _INFLIGHT_REFRESHES][:100]
+        if not pending:
+            return
+        _INFLIGHT_REFRESHES.update((mid, country_code) for mid in pending)
+
+        async def _worker() -> None:
+            from config import AsyncSessionLocal
+            try:
+                async with _PROVIDER_REFRESH_SEM:
+                    async with AsyncSessionLocal() as session:
+                        await ProviderService(session, tmdb)._fetch_and_upsert_ids(pending, country_code)
+            except Exception as e:
+                logger.warning("Background provider refresh failed (%s, %d ids): %s", country_code, len(pending), e)
+            finally:
+                for mid in pending:
+                    _INFLIGHT_REFRESHES.discard((mid, country_code))
+
+        task = loop.create_task(_worker())
+        _BG_TASKS.add(task)
+        task.add_done_callback(_BG_TASKS.discard)
+
+    async def _fetch_and_upsert_ids(self, movie_ids: List[int], country_code: str) -> Dict[int, List[Dict]]:
+        if not movie_ids:
+            return {}
+        movies = (await self.db.execute(select(Movie).options(load_only(Movie.id, Movie.tmdb_id)).where(Movie.id.in_(movie_ids)))).scalars().all()
+        await self.db.commit()  # release read locks before external HTTP fan-out
+        sem = asyncio.Semaphore(6)
+
+        async def _bounded_fetch(tmdb_id: int):
+            async with sem:
+                return await self.tmdb.get_watch_providers(tmdb_id, country_code)
+
+        results = await asyncio.gather(*[_bounded_fetch(m.tmdb_id) for m in movies], return_exceptions=True)
+        now = datetime.now(timezone.utc)
+        rows, fetched = [], {}
+        for movie, data in zip(movies, results):
+            if isinstance(data, Exception) or data is None:
+                continue
+            final = self._extract_flatrate(data) if data else []
+            fetched[movie.id] = final
+            rows.append({"movie_id": movie.id, "country_code": country_code, "providers": final, "last_updated": now})
+        if rows:
+            try:
+                await self._upsert_rows(rows)
+            except Exception:
+                pass
+        return fetched
+
+    async def get_providers(self, movie_id: int, country_code: str = "ES") -> List[Dict]:
+        """Return streaming providers for one movie (with stale-while-revalidate refresh)."""
+        country_code = normalize_country_code(country_code)
+        avail = (await self.db.execute(
+            select(MovieAvailability).where(
+                MovieAvailability.movie_id == movie_id,
+                MovieAvailability.country_code == country_code,
+            )
+        )).scalar_one_or_none()
+        cutoff = datetime.now(timezone.utc) - timedelta(days=self.CACHE_DURATION_DAYS)
+        if avail is not None:
+            if avail.last_updated is not None and avail.last_updated <= cutoff:
+                self._schedule_background_refresh([movie_id], country_code, self.tmdb)
+            return avail.providers or []
+        return (await self._fetch_and_upsert_ids([movie_id], country_code)).get(movie_id, [])
+
+    async def get_providers_batch(
+        self, movie_ids: List[int], country_code: str = "ES", *, max_live_fetches: int = 20
+    ) -> Dict[int, List[Dict]]:
+        """Batch lookup with stale-while-revalidate background refresh."""
+        if not movie_ids:
+            return {}
+        movie_ids = list(dict.fromkeys(movie_ids))
+        country_code = normalize_country_code(country_code)
+        availabilities = (await self.db.execute(
+            select(MovieAvailability).where(
+                MovieAvailability.movie_id.in_(movie_ids),
+                MovieAvailability.country_code == country_code,
+            )
+        )).scalars().all()
+        avail_map = {a.movie_id: a for a in availabilities}
+        cutoff = datetime.now(timezone.utc) - timedelta(days=self.CACHE_DURATION_DAYS)
+        missing_ids, stale_ids, final_results = [], [], {}
+        for mid in movie_ids:
+            if avail := avail_map.get(mid):
+                final_results[mid] = avail.providers or []
+                if avail.last_updated is not None and avail.last_updated <= cutoff:
+                    stale_ids.append(mid)
+            else:
+                missing_ids.append(mid)
+        if stale_ids or missing_ids[max_live_fetches:]:
+            self._schedule_background_refresh(stale_ids + missing_ids[max_live_fetches:], country_code, self.tmdb)
+        if live := missing_ids[:max_live_fetches]:
+            final_results.update(await self._fetch_and_upsert_ids(live, country_code))
         return final_results
 
     async def save_providers(self, movie_id: int, country_code: str, providers_raw: List[Dict]):
-        """
-        Save providers data directly (without fetching).
-        Used during ingestion when data is pre-fetched via super-request.
-        """
-        # Deduplicate and Format
-        providers_list = []
-        for p in providers_raw:
-             # JustWatch raw format usually has provider_id, provider_name
-             providers_list.append({
-                "provider_id": p["provider_id"],
-                "provider_name": p["provider_name"]
-            })
-            
-        unique_providers = {p["provider_id"]: p for p in providers_list}.values()
-        final_providers = list(unique_providers)
-
-        # Upsert into DB
-        stmt = insert(MovieAvailability).values(
-            movie_id=movie_id,
-            country_code=country_code,
-            providers=final_providers,
-            last_updated=datetime.now(timezone.utc)
-        ).on_conflict_do_update(
-            index_elements=["movie_id", "country_code"],
-            set_={"providers": final_providers, "last_updated": datetime.now(timezone.utc)}
-        )
-        try:
-            await self.db.execute(stmt)
-        except Exception as e:
-            logger.error(f"Failed to save providers via upsert: {e}")
-            raise
+        """Persist pre-fetched providers directly without calling TMDB."""
+        await self._upsert_rows([{
+            "movie_id": movie_id,
+            "country_code": normalize_country_code(country_code),
+            "providers": self._clean_providers(providers_raw),
+            "last_updated": datetime.now(timezone.utc),
+        }])

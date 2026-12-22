@@ -5,28 +5,9 @@ import re
 import os
 
 # ── Avisos aceptados a sabiendas ────────────────────────────────────────────
-# Se suprimen POR ID, nunca por paquete: si mañana sale un aviso NUEVO en
-# cualquiera de estos paquetes, la puerta lo ve. Cada uno lleva su motivo, y
-# todos se revisan cuando se haga el trabajo que los desbloquea.
-IGNORED = [
-    "GHSA-w8v5-vhqr-4h9v",   # diskcache — transitivo, no existe 5.6.4
-    "GHSA-mgj5-w798-5c9q",   # torchvision, falso positivo de la build CPU (1/3)
-    "GHSA-p75w-3772-g6p9",   # torchvision, falso positivo de la build CPU (2/3)
-    "GHSA-9wcc-7w4g-g499",   # torchvision, falso positivo de la build CPU (3/3)
-    # Stack de ML — DESBLOQUEA: re-embeber las 21.425 películas + re-clusterizar.
-    # Medido el 2026-09-03: subir `transformers` a 5.x arrastra
-    # `sentence-transformers` 5->6 y `torch` 2.10->2.14, o sea que cambia el
-    # ENCODER. Eso se hace a propósito y con su medición delante, no de rebote
-    # dentro de una tanda de seguridad.
-    "CVE-2026-9856",         # transformers -> 5.10.0
-    "PYSEC-2026-2288",       # transformers -> 5.0.0
-    "PYSEC-2026-2289",       # transformers -> 5.3.0
-    "PYSEC-2026-2290",       # transformers -> 5.5.0
-    "PYSEC-2025-217",        # transformers, sin arreglo publicado
-    "PYSEC-2026-4174",       # transformers, sin arreglo publicado (visto el 2026-11-03)
-    "PYSEC-2026-139",        # torch, sin arreglo publicado
-    "PYSEC-2025-194",        # torch -> 2.13.0
-]
+# Se suprimen POR ID, nunca por paquete. Lista vacía desde 2026-12-14 tras
+# actualizar torch/transformers/sentence-transformers (paridad coseno 1.0).
+IGNORED: list[str] = []
 
 
 def _ignore_args():
@@ -173,6 +154,7 @@ def main():
         if torch_ver:
             print("-" * 50)
             print(f"Auditing torch {torch_ver} by base version (the +cpu wheel is not on PyPI)...")
+            torch_saw_verdict = False
             t = subprocess.run(
                 [sys.executable, "-m", "pip_audit", "--progress-spinner", "off",
                  "--no-deps", "-r", "/dev/stdin",
@@ -185,11 +167,19 @@ def main():
                 low = line.lower()
                 m = re.search(r"found\s+(\d+)\s+known\s+vulnerabilit", low)
                 if m:
-                    saw_verdict = True
+                    torch_saw_verdict = True
                     if int(m.group(1)) > 0:
                         vuln_found = True
                 if "no known vulnerabilities found" in low:
-                    saw_verdict = True
+                    torch_saw_verdict = True
+                if ("error" in low or "traceback" in low) and "warning" not in low:
+                    significant_error = True
+            if not torch_saw_verdict:
+                print("FAIL: pip-audit produced no verdict for torch.")
+                significant_error = True
+            elif t.returncode != 0 and not vuln_found:
+                print(f"FAIL: pip-audit exited {t.returncode} while auditing torch.")
+                significant_error = True
 
         if vuln_found or significant_error:
             # Real vulnerabilities or a genuine audit error → fail closed.

@@ -1,7 +1,7 @@
 """
 SQLAlchemy database models with security considerations
 """
-from sqlalchemy import Column, Integer, String, Float, DateTime, Date, ForeignKey, Text, Boolean, Index
+from sqlalchemy import Column, Integer, BigInteger, String, Float, DateTime, Date, ForeignKey, Text, Boolean, Index, UniqueConstraint
 from sqlalchemy.orm import relationship
 from sqlalchemy.dialects.postgresql import ARRAY, UUID, JSONB
 from datetime import datetime, timezone
@@ -11,38 +11,25 @@ from config import Base
 
 
 class User(Base):
-    """User profiles"""
+    """User profiles."""
     __tablename__ = "users"
-    
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     uuid = Column(UUID(as_uuid=True), default=uuid.uuid4, unique=True, nullable=False)
     username = Column(String(50), unique=True, index=True, nullable=False)
-    email = Column(String(255), unique=True, index=True)  # For future auth
+    email = Column(String(255), unique=True, index=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
-    country_code = Column(String(2), default="ES")  # ISO 3166-1 alpha-2
-    
-    letterboxd_username = Column(String(50), nullable=True, index=True)  # Linked Letterboxd profile
-
-    # Clerk auth (dual-auth transitional — legacy cookie still works while clerk_user_id is NULL)
+    country_code = Column(String(2), default="ES")
+    letterboxd_username = Column(String(50), nullable=True, index=True)
     clerk_user_id = Column(String(255), unique=True, nullable=True, index=True)
     is_anonymous = Column(Boolean, nullable=False, server_default="false")
-
-    # Descubrimiento: si los cortometrajes (<= SHORT_FILM_MAX_RUNTIME) entran en
-    # el feed. Por defecto NO — un corto de 6 minutos compitiendo con un largo en
-    # la misma fila no es una recomendación comparable, y el Q los puntúa igual de
-    # alto (Paperman 93.4, Piper 94.9). Las superficies que el usuario elige
-    # (watchlist, historial, búsqueda por título) los sirven igualmente.
     include_shorts = Column(Boolean, nullable=False, server_default="false")
-
-    # Onboarding (carousel cold-start flow)
-    tag_preferences = Column(JSONB, nullable=True)  # {"avoided": [...]}
+    min_vbs = Column(Integer, nullable=True)  # NULL = adaptive median floor [45..62]
+    rss_auto_sync = Column(Boolean, nullable=False, server_default="true")
+    group_discoverable = Column(Boolean, nullable=False, server_default="true")
+    tag_preferences = Column(JSONB, nullable=True)
     onboarding_completed = Column(Boolean, nullable=False, server_default="false")
     onboarding_ratings_count = Column(Integer, nullable=False, server_default="0")
-
-    # Activity tracking (anonymous user cleanup)
     last_active_at = Column(DateTime(timezone=True), nullable=True, default=lambda: datetime.now(timezone.utc))
-
-    # Relationships
     ratings = relationship("UserRating", back_populates="user", cascade="all, delete-orphan")
     clusters = relationship("UserCluster", back_populates="user", cascade="all, delete-orphan")
     streaming_providers = relationship("StreamingProvider", back_populates="user", cascade="all, delete-orphan")
@@ -62,7 +49,7 @@ class Movie(Base):
     """Movie metadata cache from TMDB"""
     __tablename__ = "movies"
     
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     tmdb_id = Column(Integer, unique=True, nullable=False, index=True)
     title = Column(String(500), nullable=False)
     original_title = Column(String(500))
@@ -79,7 +66,14 @@ class Movie(Base):
     keywords = Column(ARRAY(String))  # New: For vibe filtering
     letterboxd_uri = Column(String(500))  # From CSV
     directors = Column(ARRAY(String))  # Signal B: Auteur Expert
-    cast = Column(ARRAY(String))  # Top 3 Cast Members
+    cast = Column(ARRAY(String))  # Top 8 Cast Members
+    production_companies = Column(ARRAY(String), nullable=True)  # TMDB studios (A24, Ghibli, Pixar...)
+    writers = Column(ARRAY(String), nullable=True)               # Screenplay / Writer / Story (top 5)
+    composers = Column(ARRAY(String), nullable=True)             # Original Music Composer / Music (top 3)
+    cinematographers = Column(ARRAY(String), nullable=True)      # Director of Photography (top 3)
+    budget = Column(BigInteger, nullable=True)
+    revenue = Column(BigInteger, nullable=True)
+    videos = Column(JSONB, nullable=True)                        # Curated YouTube trailers/teasers (top 3)
     
     # Phase 12: VectorBox Score & i18n
     imdb_id = Column(String(20), unique=True)
@@ -91,6 +85,9 @@ class Movie(Base):
     collection_id = Column(Integer, index=True)  # New: For Franchise Bias fix
     release_dates = Column(JSONB)  # Localized release dates map
     imdb_vote_count = Column(Integer, nullable=True)
+    letterboxd_rating = Column(Float, nullable=True)          # 0.0-5.0 native scale from MDBList
+    letterboxd_vote_count = Column(Integer, nullable=True)
+    mdblist_synced_at = Column(DateTime(timezone=True), nullable=True)
     has_enriched_embedding = Column(Boolean, default=False, server_default="false")  # LLM-enriched vector
     enriched_by_model = Column(String, nullable=True)  # Stores the Groq model ID used to generate the cinematic embedding description
     cinematic_description = Column(Text, nullable=True)  # LLM-generated cinematic description used for embedding
@@ -110,24 +107,12 @@ class Movie(Base):
     mpaa_rating = Column(String(10), nullable=True)            # OMDb Rated (G/PG/PG-13/R/NC-17/NR/TV-14)
     awards_text = Column(Text, nullable=True)                  # OMDb Awards raw string
     oscar_wins = Column(Integer, nullable=False, server_default="0")
-    omdb_countries = Column(ARRAY(String), nullable=True)      # OMDb Country split (e.g. ["USA", "UK"])
-    omdb_languages = Column(ARRAY(String), nullable=True)      # OMDb Language split (e.g. ["English", "Spanish"])
-    # DATA-1: `collection_id` is declared once above (line ~85, with index=True).
-    # The duplicate definition that used to sit here silently shadowed it and
-    # dropped the index attr from the model. The DB already has the physical
-    # index (ix_movies_collection_id), so no migration is needed — this just
-    # realigns the ORM with the live schema.
+    omdb_countries = Column(ARRAY(String), nullable=True)
+    omdb_languages = Column(ARRAY(String), nullable=True)
     collection_name = Column(String(200), nullable=True)
     is_adult = Column(Boolean, nullable=False, server_default="false")
-    # Soft-delete flag for non-films (UFC/AEW events, wrestling PPVs, multi-hour
-    # cartoon vaults, etc.). Honoured by movie_quality_gate() so they never appear
-    # in recommendations — but NOT consulted by watchlist / history / direct
-    # lookup paths, so user-chosen entries remain visible.
-    is_excluded = Column(Boolean, nullable=False, server_default="false")
-    tagline = Column(Text, nullable=True)                      # TMDB tagline
-    # DATA-1: `backdrop_path` is already declared above (line ~67). The duplicate
-    # that used to sit here silently shadowed it (no behavioural change, but
-    # confusing) — removed.
+    is_excluded = Column(Boolean, nullable=False, server_default="false")  # Soft-delete non-films
+    tagline = Column(Text, nullable=True)
 
     # Metadata freshness
     last_metadata_refresh = Column(DateTime, nullable=True)
@@ -138,19 +123,13 @@ class Movie(Base):
     
     # Relationships
     ratings = relationship("UserRating", back_populates="movie")
-    
-    # Indexes for common queries
-    __table_args__ = (
-        Index('idx_movie_year_genre', 'year', 'genres'),
-        Index('idx_movie_tmdb', 'tmdb_id'),
-    )
 
 
 class UserRating(Base):
     """User ratings from Letterboxd"""
     __tablename__ = "user_ratings"
     
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     movie_id = Column(Integer, ForeignKey("movies.id", ondelete="CASCADE"), nullable=False)
     rating = Column(Float)  # 0.5 to 5.0 stars
@@ -164,6 +143,7 @@ class UserRating(Base):
     watchlist_rank = Column(Integer)
     watched_date = Column(DateTime)
     watch_count = Column(Integer, default=1, server_default="1")
+    source = Column(String(20), nullable=False, default="letterboxd", server_default="letterboxd")  # 'letterboxd' | 'app'
     review = Column(Text)  # Optional review text
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     
@@ -173,7 +153,7 @@ class UserRating(Base):
     
     # Unique constraint: one rating per user per movie
     __table_args__ = (
-        Index('idx_user_movie', 'user_id', 'movie_id', unique=True),
+        UniqueConstraint('user_id', 'movie_id', name='uq_user_ratings_user_movie'),
     )
 
 
@@ -181,7 +161,7 @@ class UserCluster(Base):
     """K-Means clusters representing user taste profiles"""
     __tablename__ = "user_clusters"
     
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     cluster_id = Column(Integer, nullable=False)  # 0 to n_clusters-1
     cluster_label = Column(String(100))  # e.g., "80s Horror", "French Drama"
@@ -204,7 +184,7 @@ class StreamingProvider(Base):
     """User's selected streaming services"""
     __tablename__ = "streaming_providers"
     
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     provider_id = Column(Integer, nullable=False)  # TMDB provider ID
     provider_name = Column(String(100))  # e.g., "Netflix", "HBO Max"
@@ -224,7 +204,7 @@ class MovieAvailability(Base):
     """Cache for movie streaming availability by country"""
     __tablename__ = "movie_availability"
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     movie_id = Column(Integer, ForeignKey("movies.id", ondelete="CASCADE"), nullable=False)
     country_code = Column(String(2), nullable=False)  # ISO 3166-1 alpha-2
     providers = Column(JSONB)  # List of provider names/IDs
@@ -239,58 +219,30 @@ class MovieAvailability(Base):
 
 
 class StreamingChange(Base):
-    """Altas y bajas de catálogo en los servicios de streaming, por país.
-
-    Se llena en UNA pasada diaria (fase del orquestador) y se lee en local: la API de
-    MovieOfTheNight da **1000 peticiones al mes**, así que una llamada por request de
-    usuario agotaría el mes en horas. La cuota viene en las cabeceras de cada respuesta
-    (`X-Quota-Granted/Used/Reset`), o sea que el consumo se mide, no se estima.
-
-    `tmdb_id` en vez de FK a `movies`: los cambios llegan para todo el catálogo del
-    servicio, incluidas películas que aún no tenemos. Guardarlas igual evita perder el
-    dato mientras la ingesta las alcanza; el cruce con `Movie` se hace al leer.
-    """
+    """Daily-ingested streaming additions/expiries per country (MovieOfTheNight 1k/mo quota)."""
     __tablename__ = "streaming_changes"
-
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     tmdb_id = Column(Integer, nullable=False, index=True)
-    country_code = Column(String(2), nullable=False)   # ISO 3166-1 alpha-2, en minúsculas
-    service = Column(String(40), nullable=False)       # id del servicio: netflix, prime...
+    country_code = Column(String(2), nullable=False)
+    service = Column(String(40), nullable=False)
     change_type = Column(String(16), nullable=False)   # new | expiring
-    # subscription | rent | buy | addon. Para «llega/se va de TUS servicios» sólo vale
-    # `subscription`: que una película se pueda alquilar no es que esté incluida.
     option_type = Column(String(16), nullable=True)
-    # Cuándo ocurre. Medido 2026-08-11: los 25 `expiring` de la primera página lo traen,
-    # así que el caso «sin fecha» que se temía no existe en la práctica.
     effective_at = Column(DateTime(timezone=True), nullable=True)
-    link = Column(Text, nullable=True)                 # deep link al servicio
+    link = Column(Text, nullable=True)
     fetched_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
-
     __table_args__ = (
-        # Un mismo cambio puede volver en varias pasadas: la clave lo hace idempotente.
-        Index("idx_streaming_change_unico", "tmdb_id", "country_code", "service",
-              "change_type", unique=True),
+        Index("idx_streaming_change_unico", "tmdb_id", "country_code", "service", "change_type", unique=True),
         Index("idx_streaming_change_lectura", "country_code", "change_type", "effective_at"),
     )
 
 
 class ZipUpload(Base):
-    """Letterboxd ZIP-export idempotency log (F-35).
-
-    Keyed by (user_id, sha256 of the uploaded bytes). If the same user
-    re-uploads the same file, the second request is a no-op. Also stores
-    `max_watched_date` so a later upload with an older max is flagged as
-    a likely stale-backup warning.
-    """
+    """Letterboxd ZIP-export idempotency log keyed by (user_id, sha256)."""
     __tablename__ = "zip_uploads"
-
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     sha256 = Column(String(64), nullable=False)
     films_count = Column(Integer, nullable=True)
     max_watched_date = Column(Date, nullable=True)
     processed_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
-
-    __table_args__ = (
-        Index("uq_zip_uploads_user_sha", "user_id", "sha256", unique=True),
-    )
+    __table_args__ = (Index("uq_zip_uploads_user_sha", "user_id", "sha256", unique=True),)

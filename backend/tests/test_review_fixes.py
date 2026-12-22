@@ -19,6 +19,9 @@ All hermetic: no DB, no network, no Redis server (mock stubs only).
 """
 import os
 import sys
+from pathlib import Path
+
+_BACKEND_DIR = Path(__file__).resolve().parents[1]
 
 import numpy as np
 import pytest
@@ -76,7 +79,7 @@ def test_enrich_movie_reencode_passes_text_override():
     """Source guard: the enrich_movie re-encode block must thread
     text_override through to generate_embedding (behavioural test of the
     full enrich pipeline needs DB+OMDb; the recipe choice is what matters)."""
-    with open(os.path.join("services", "movie_service.py"), encoding="utf-8") as f:
+    with open(_BACKEND_DIR / "services" / "movie_service.py", encoding="utf-8") as f:
         src = f.read()
     # Both re-encode sites pass the override.
     assert src.count("text_override=text_override") >= 2
@@ -90,7 +93,7 @@ def test_enrich_movie_reencode_passes_text_override():
 def test_main_shutdown_redis_close_is_version_compatible():
     """redis==4.6.0 has no aclose(); an unconditional aclose() raised
     AttributeError on every shutdown and skipped close_services()."""
-    with open("main.py", encoding="utf-8") as f:
+    with open(_BACKEND_DIR / "main.py", encoding="utf-8") as f:
         src = f.read()
     assert 'r.aclose() if hasattr(r, "aclose") else r.close()' in src
     assert "await app.state.redis.aclose()" not in src
@@ -119,29 +122,14 @@ def test_watched_and_reject_routes_use_atomic_upsert():
 # ---------------------------------------------------------------------------
 
 def test_recommendation_service_builds_no_trakt_client():
-    """Inverted 2026-08-19. Signal C moved back to TMDB /recommendations on
-    2026-08-11, but the service kept building the Trakt singleton for another
-    eight days: `TraktClient.__init__` opens an `httpx.AsyncClient` eagerly,
-    RecommendationService is constructed several times per feed request, and
-    nothing ever called it — `close()` doesn't touch it and `close_services()`
-    doesn't know about it. Trakt itself has answered 403 to every key since
-    2026-08-06.
-
-    Singleton reuse was the right fix for the wrong problem: the client should
-    not be here at all. Asserted on behaviour, not on a source scan — the module
-    still carries a long comment about why Signal C left Trakt, and that history
-    is worth keeping."""
-    import services.trakt_client as tc
+    """Trakt integration was retired completely after Signal C moved back to TMDB."""
+    import importlib
     from services.recommendation_service import RecommendationService
 
-    tc._singleton = None
     svc = RecommendationService(db=Mock(), tmdb=Mock(), qdrant=Mock())
-
     assert not hasattr(svc, "trakt"), "RecommendationService re-grew a Trakt client"
-    assert tc._singleton is None, (
-        "constructing RecommendationService built a TraktClient — an unused, "
-        "never-closed httpx.AsyncClient per instance"
-    )
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module("services.trakt_client")
 
 
 # ---------------------------------------------------------------------------
@@ -189,11 +177,10 @@ def test_all_service_clients_expose_aclose():
     from services.omdb_client import OMDbClient
     from services.tmdb_client import TMDBClient
     from services.qdrant_service import QdrantService
-    from services.trakt_client import TraktClient
     from services.trending_service import TrendingService
     from services.scraper_service import ScraperService
 
-    for cls in (OMDbClient, TMDBClient, QdrantService, TraktClient,
+    for cls in (OMDbClient, TMDBClient, QdrantService,
                 TrendingService, ScraperService):
         assert callable(getattr(cls, "aclose", None)), f"{cls.__name__} missing aclose()"
 

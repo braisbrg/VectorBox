@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Wordmark } from "@/components/ui/wordmark";
+import dynamic from "next/dynamic";
 import { useRouter, usePathname } from "next/navigation";
 import { Loader2, LogOut } from "lucide-react";
 import { useUser } from "@clerk/nextjs";
@@ -14,15 +15,14 @@ import {
     UserSession,
     getCurrentUser,
     getUsers,
+    updatePreferences,
     FeedItem,
     FeedResponse,
     FilterSearchParams,
     getFilteredFeed,
-    markWatched,
-    setWatchlist,
-    rejectMovie,
     USER_SESSION_KEY,
 } from "@/lib/api";
+import { useInspectorActions } from "@/hooks/useInspectorActions";
 import { useVectorboxLogout } from "@/hooks/useVectorboxLogout";
 import { cn } from "@/lib/utils";
 import { useLanguage } from "@/components/language-provider";
@@ -32,11 +32,14 @@ import { Sidebar } from "@/components/sidebar";
 import { ShellTopbar } from "@/components/shell/topbar";
 import { MobileTabBar } from "@/components/shell/mobile-tab-bar";
 import { RightConsole } from "@/components/right-console";
-import { MagicBoxModal } from "@/components/magic-box";
+import { MagicBoxModal } from "@/components/magic-box-modal";
 import { MobileInspector } from "@/components/shell/mobile-inspector";
 import { FeedFilterSheet } from "@/components/shell/feed-filter-sheet";
-import { ImportWizard } from "@/components/onboarding/import-wizard";
 import { ShellProvider } from "@/components/shell/shell-context";
+import { useSliderFilters } from "@/hooks/useSliderFilters";
+
+// Only accounts without data ever see it.
+const ImportWizard = dynamic(() => import("@/components/onboarding/import-wizard").then((mod) => mod.ImportWizard));
 
 export function AppShell({ children }: { children: React.ReactNode }) {
     const router = useRouter();
@@ -49,7 +52,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     const [currentUserSession, setCurrentUserSession] = useState<UserSession | null>(null);
     const [users, setUsers] = useState<VectorboxUser[]>([]);
     const [isLoadingAuth, setIsLoadingAuth] = useState(true);
-    const [ratingsCount, setRatingsCount] = useState(0);
 
     // Shared shell state (formerly dashboard.tsx)
     const [scope, setScope] = useState<"watchlist" | "global">("global");
@@ -80,12 +82,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     const isImport = pathname === "/import";
     // F8: the rail now returns a SECTIONED filtered feed, not a flat item list.
     const [filteredResults, setFilteredResults] = useState<FeedResponse | null>(null);
-    const [activeMood, setActiveMood] = useState<string | null>(null);
     const [isFiltering, setIsFiltering] = useState(false);
+    const [filterRetry, setFilterRetry] = useState<FilterSearchParams | null>(null);
+    const sliders = useSliderFilters();
+    const usersFetchedRef = useRef(false);
+    const onboardingClearedRef = useRef(false);
     const filteredCount = filteredResults
         ? filteredResults.feed.reduce((n, s) => n + s.items.length, 0)
         : null;
-    const [inspectorActionLoading, setInspectorActionLoading] = useState<"watched" | "rejected" | "watchlist" | null>(null);
+    const {
+        loading: inspectorActionLoading,
+        handleMarkWatched: handleInspectorMarkWatched,
+        handleWatchlist: handleInspectorWatchlist,
+        handleReject: handleInspectorReject,
+    } = useInspectorActions(useCallback(() => setInspectedMovie(null), []));
 
     // ?onboarding_complete=true → welcome refresh (read from location to avoid a
     // useSearchParams Suspense boundary around the whole shell).
@@ -122,6 +132,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         username: parsed.username,
                         letterboxd_username: parsed.letterboxd_username,
                     });
+                    setIsLoadingAuth(false);
                 }
             } catch (e) {
                 console.warn("Corrupt local session", e);
@@ -146,12 +157,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             })
             .finally(() => setIsLoadingAuth(false));
 
-        getUsers().then(setUsers).catch((err) => console.error("Failed to fetch users", err));
-    }, [isClerkLoaded, clerkUser, router]);
+        if (!usersFetchedRef.current) {
+            usersFetchedRef.current = true;
+            getUsers()
+                .then((list) => {
+                    setUsers(list);
+                    const me = list[0];
+                    if (me?.country_code) setCountryCode(me.country_code.toUpperCase());
+                    if (Array.isArray(me?.streaming_providers)) {
+                        setStreamingProviders(me.streaming_providers);
+                    }
+                })
+                .catch((err) => console.error("Failed to fetch users", err));
+        }
+    }, [isClerkLoaded, clerkUser, router, handleLogout]);
 
     // Onboarding jail redirect (ported from dashboard.tsx)
     useEffect(() => {
-        if (!currentUserSession) return;
+        if (!currentUserSession || onboardingClearedRef.current) return;
         // Sin datos manda el jail de RENDER (abajo): monta el ImportWizard, que es
         // la ÚNICA vía a Letterboxd. Redirigir aquí lo tapaba a los ~200 ms y
         // dejaba a todo usuario recién registrado en el carrusel, sin import.
@@ -162,22 +185,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         api.get("/api/onboarding/status")
             .then(({ data }) => {
                 const { ratings_count, completed } = data;
-                setRatingsCount(ratings_count);
                 const skipped = typeof window !== "undefined" && localStorage.getItem("vb_skip_onboarding") === "true";
 
                 if (!completed && ratings_count < 15) {
-                    // El borrado de vb_skip_onboarding en ratings_count === 0 anulaba
-                    // el propio skip del wizard: fuera.
                     if (!skipped) {
                         router.replace("/onboarding");
                         return;
                     }
-                } else if (ratings_count >= 15) {
-                    if (typeof window !== "undefined") localStorage.removeItem("vb_skip_onboarding");
+                } else {
+                    onboardingClearedRef.current = true;
+                    if (ratings_count >= 15 && typeof window !== "undefined") {
+                        localStorage.removeItem("vb_skip_onboarding");
+                    }
                 }
             })
             .catch(() => {});
-    }, [currentUserSession?.has_data, pathname, router]);
+    }, [currentUserSession?.has_data, isImport, pathname, router]);
 
     // Clear invalid providers when country changes
     useEffect(() => {
@@ -186,94 +209,98 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         if (filtered.length !== streamingProviders.length) setStreamingProviders(filtered);
     }, [countryCode, streamingProviders]);
 
-    const toggleProvider = (providerId: number) =>
-        setStreamingProviders((prev) =>
-            prev.includes(providerId) ? prev.filter((id) => id !== providerId) : [...prev, providerId]
-        );
-    const clearFilters = () => {
-        setStreamingProviders([]);
-        setCountryCode("ES");
-        setFilteredResults(null);  // RESET also exits the filtered view → back to the normal feed
-    };
-    const handleFilterSearch = async (params: FilterSearchParams) => {
+    const streamingProvidersRef = useRef<number[]>(streamingProviders);
+    useEffect(() => {
+        streamingProvidersRef.current = streamingProviders;
+    }, [streamingProviders]);
+
+    const handleCountryChange = useCallback((code: string) => {
+        const nextCode = code.toUpperCase();
+        const validProviderIds = getProvidersForCountry(nextCode).map((p) => p.id as number);
+        const nextProvs = streamingProvidersRef.current.filter((id) => validProviderIds.includes(id));
+        setCountryCode(nextCode);
+        setStreamingProviders(nextProvs);
+        streamingProvidersRef.current = nextProvs;
+        updatePreferences({ country_code: nextCode, streaming_providers: nextProvs }).catch(() => {});
+    }, []);
+    const toggleProvider = useCallback((providerId: number) => {
+        const prev = streamingProvidersRef.current;
+        const next = prev.includes(providerId) ? prev.filter((id) => id !== providerId) : [...prev, providerId];
+        setStreamingProviders(next);
+        streamingProvidersRef.current = next;
+        updatePreferences({ streaming_providers: next }).catch(() => {});
+    }, []);
+    // Only the latest search may write: a slow older one used to overwrite it.
+    const filterRunRef = useRef(0);
+    const handleFilterSearch = useCallback(async (params: FilterSearchParams) => {
+        const run = ++filterRunRef.current;
         setIsFiltering(true);
+        setFilterRetry(null);
         try {
-            // Merge in the rail's country + provider selection (the form only owns
-            // the sliders/genres; country + providers live in shell state).
-            setFilteredResults(await getFilteredFeed({
-                ...params,
-                countryCode,
-                providers: streamingProviders,
-            }));
+            const feed = await getFilteredFeed({ ...params, countryCode, providers: streamingProviders });
+            if (run === filterRunRef.current) setFilteredResults(feed);
+        } catch (err) {
+            console.error("Filtered feed failed:", err);
+            if (run === filterRunRef.current) setFilterRetry(params);
         } finally {
-            setIsFiltering(false);
+            if (run === filterRunRef.current) setIsFiltering(false);
         }
-    };
-    const clearFilterResults = () => {
+    }, [countryCode, streamingProviders]);
+    const clearFilterResults = useCallback(() => {
+        filterRunRef.current++;
+        setIsFiltering(false);
+        setFilterRetry(null);
         setFilteredResults(null);
-        setActiveMood(null);
-    };
+    }, []);
+    const clearFilters = useCallback(() => {
+        setStreamingProviders([]);
+        streamingProvidersRef.current = [];
+        setCountryCode("ES");
+        clearFilterResults();
+        updatePreferences({ country_code: "ES", streaming_providers: [] }).catch(() => {});
+    }, [clearFilterResults]);
+    const retryFilter = useMemo(
+        () => (filterRetry ? () => { void handleFilterSearch(filterRetry); } : null),
+        [filterRetry, handleFilterSearch]
+    );
 
-    // Mood chips ride the SAME filtered-feed path as the rail: one code path, and
-    // the mood cannot end up ranking anything — it only narrows the pool.
-    const setMood = async (mood: string | null) => {
-        setActiveMood(mood);
-        if (!mood) {
-            setFilteredResults(null);
-            return;
-        }
-        setIsFiltering(true);
-        try {
-            // `scope` viaja también aquí: el conmutador está en el mismo panel que los
-            // ánimos, así que "algo reconfortante DE MI LISTA" es una sola petición.
-            setFilteredResults(await getFilteredFeed({
-                mood,
-                countryCode,
-                providers: streamingProviders,
-                watchlist: scope === "watchlist",
-            }));
-        } finally {
-            setIsFiltering(false);
-        }
-    };
+    const inspect = useCallback((movie: FeedItem, sectionId?: string) => setInspectedMovie({ movie, sectionId }), []);
+    const closeInspector = useCallback(() => setInspectedMovie(null), []);
 
-    const handleInspectorMarkWatched = async (tmdbId: number) => {
-        setInspectorActionLoading("watched");
-        try {
-            await markWatched(tmdbId);
-            scheduleFeedInvalidation(queryClient);
-            setInspectedMovie(null);
-        } catch (e) {
-            console.error("Failed to mark as watched:", e);
-        } finally {
-            setInspectorActionLoading(null);
-        }
-    };
-    const handleInspectorWatchlist = async (tmdbId: number) => {
-        setInspectorActionLoading("watchlist");
-        try {
-            await setWatchlist(tmdbId, true);
-            // A diferencia de "vista" o "descartar", esto NO cierra el inspector ni
-            // invalida el feed: la película sigue siendo un candidato válido y
-            // cerrar el panel haría perder el sitio por una acción que no la retira.
-        } catch (e) {
-            console.error("Failed to add to watchlist:", e);
-        } finally {
-            setInspectorActionLoading(null);
-        }
-    };
-    const handleInspectorReject = async (tmdbId: number) => {
-        setInspectorActionLoading("rejected");
-        try {
-            await rejectMovie(tmdbId);
-            scheduleFeedInvalidation(queryClient);
-            setInspectedMovie(null);
-        } catch (e) {
-            console.error("Failed to reject movie:", e);
-        } finally {
-            setInspectorActionLoading(null);
-        }
-    };
+    const shellValue = useMemo(() => {
+        if (!currentUserSession) return null;
+        return {
+            session: currentUserSession,
+            users,
+            scope,
+            countryCode,
+            streamingProviders,
+            setCountryCode: handleCountryChange,
+            toggleProvider,
+            inspect,
+            inspected: inspectedMovie,
+            closeInspector,
+            filteredResults,
+            isFiltering,
+            retryFilter,
+            clearFilterResults,
+        };
+    }, [
+        currentUserSession,
+        users,
+        scope,
+        countryCode,
+        streamingProviders,
+        handleCountryChange,
+        toggleProvider,
+        inspect,
+        inspectedMovie,
+        closeInspector,
+        filteredResults,
+        isFiltering,
+        retryFilter,
+        clearFilterResults,
+    ]);
 
     if (isLoadingAuth) {
         return (
@@ -283,13 +310,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         );
     }
     if (!currentUserSession) return null;
-
-    const sessionAsVectorboxUser: VectorboxUser = {
-        id: currentUserSession.id,
-        username: currentUserSession.username,
-        has_data: currentUserSession.has_data,
-        letterboxd_username: currentUserSession.letterboxd_username,
-    };
 
     // ONBOARDING JAIL — lock sub-threshold users in the 5-step import wizard
     // unless they skipped (handoff onb flow replaces the old UploadZone card).
@@ -333,26 +353,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     }
 
     return (
-        <ShellProvider
-            value={{
-                session: currentUserSession,
-                users,
-                scope,
-                countryCode,
-                streamingProviders,
-                setCountryCode,
-                toggleProvider,
-                inspect: (movie, sectionId) => setInspectedMovie({ movie, sectionId }),
-                inspected: inspectedMovie,
-                closeInspector: () => setInspectedMovie(null),
-                filteredResults,
-                isFiltering,
-                clearFilterResults,
-                activeMood,
-                setMood,
-            }}
-        >
+        <ShellProvider value={shellValue!}>
             <div className="min-h-screen bg-bg text-fg">
+                <a
+                    href="#main-content"
+                    className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[100] focus:border focus:border-primary focus:bg-bg focus:px-3 focus:py-2 focus:font-mono focus:text-xs focus:text-primary"
+                >
+                    {t("ui.skip_to_main")}
+                </a>
                 {/* /import es el wizard de arranque: sin sidebar, como ya se hace en
                     móvil (va en MOBILE_SUBSCREENS). La salida es el back del
                     SubScreenHeader + el topbar. */}
@@ -371,18 +379,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     )}
                 >
                     <ShellTopbar />
-                    <div className="container mx-auto px-4 pb-24 lg:pb-12">{children}</div>
+                    <main id="main-content" tabIndex={-1} className="container mx-auto px-4 pb-24 focus:outline-none lg:pb-12">{children}</main>
                 </div>
 
                 {showRail && (
                     <RightConsole
+                        sliders={sliders}
                         selectedMovie={inspectedMovie?.movie ?? null}
                         selectedSectionId={inspectedMovie?.sectionId}
                         onCloseInspector={() => setInspectedMovie(null)}
                         scope={scope}
                         onScopeChange={setScope}
                         countryCode={countryCode}
-                        onCountryChange={setCountryCode}
+                        onCountryChange={handleCountryChange}
                         streamingProviders={streamingProviders}
                         onToggleProvider={toggleProvider}
                         onClearFilters={clearFilters}
@@ -400,10 +409,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 {/* Mobile filters FAB + sheet — feed only (watchlist owns its own sheet). */}
                 {pathname === "/feed" && (
                     <FeedFilterSheet
+                        sliders={sliders}
                         scope={scope}
                         onScopeChange={setScope}
                         countryCode={countryCode}
-                        onCountryChange={setCountryCode}
+                        onCountryChange={handleCountryChange}
                         streamingProviders={streamingProviders}
                         onToggleProvider={toggleProvider}
                         onClearFilters={clearFilters}

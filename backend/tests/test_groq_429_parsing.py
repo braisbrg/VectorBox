@@ -12,7 +12,7 @@ import pytest
 from services.cinematic_enricher import _is_daily_limit, _parse_retry_after
 
 TPM = (
-    "Error code: 429 - Rate limit reached for model `qwen/qwen3.6-27b` in organization "
+    "Error code: 429 - Rate limit reached for model `qwen/qwen3.8-27b` in organization "
     "`org_x` service tier `on_demand` on tokens per minute (TPM): Limit 8000, Used 7800, "
     "Requested 510. Please try again in 2.25s."
 )

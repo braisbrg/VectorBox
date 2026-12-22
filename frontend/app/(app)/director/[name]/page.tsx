@@ -12,6 +12,8 @@ import { useState, use } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
+import { isAxiosError } from "axios";
+import { AcidError } from "@/components/ui/acid-error";
 import { Loader2 } from "lucide-react";
 import { useLanguage } from "@/components/language-provider";
 
@@ -23,7 +25,7 @@ export default function DirectorPage({ params }: { params: Promise<{ name: strin
     const { t, language } = useLanguage();
     const [sort, setSort] = useState<DirectorSort>("popularity");
 
-    const { data, isLoading, isError } = useQuery({
+    const { data, isLoading, error, refetch } = useQuery({
         // The bio is language-dependent, so the locale belongs in the key —
         // otherwise switching language serves the cached English page.
         queryKey: ["director", decoded, sort, language],
@@ -38,7 +40,11 @@ export default function DirectorPage({ params }: { params: Promise<{ name: strin
         );
     }
 
-    if (isError || !data) {
+    if (!data && error && !(isAxiosError(error) && error.response?.status === 404)) {
+        return <AcidError onRetry={() => refetch()} />;
+    }
+
+    if (!data) {
         return (
             <div className="flex min-h-[60vh] flex-col items-center justify-center gap-2 font-mono text-sm text-fg-3">
                 <span className="font-display text-lg text-fg">{decoded}</span>
@@ -166,10 +172,11 @@ export default function DirectorPage({ params }: { params: Promise<{ name: strin
                     <button
                         key={s}
                         onClick={() => setSort(s)}
+                        aria-pressed={sort === s}
                         className={
                             "border px-2.5 py-1 font-mono text-[11px] transition-colors " +
                             (sort === s
-                                ? "border-primary bg-primary text-bg"
+                                ? "border-primary bg-primary text-primary-ink font-bold"
                                 : "border-border-2 text-fg-3 hover:text-fg")
                         }
                     >
@@ -189,10 +196,10 @@ export default function DirectorPage({ params }: { params: Promise<{ name: strin
                             {f.poster_path ? (
                                 <Image
                                     src={getTMDBImageUrl(f.poster_path, "w342") || ""}
-                                    alt={f.title}
+                                    alt={language === "es" && f.title_es ? f.title_es : f.title}
                                     fill
                                     sizes="(max-width:640px) 50vw, (max-width:1024px) 25vw, 16vw"
-                                    className="object-cover transition-transform group-hover:scale-105"
+                                    className="object-cover transition-[filter] duration-150 group-hover:brightness-110"
                                 />
                             ) : (
                                 <div className="flex h-full items-center justify-center font-mono text-[10px] text-fg-3">

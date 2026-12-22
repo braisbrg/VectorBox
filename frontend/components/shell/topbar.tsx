@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { Wordmark } from "@/components/ui/wordmark";
 import { useUser } from "@clerk/nextjs";
-import { openMagicBox } from "@/components/magic-box";
+import { openMagicBox } from "@/components/magic-box-modal";
 import { useLanguage } from "@/components/language-provider";
 
 /**
@@ -56,7 +56,7 @@ export function ShellTopbar() {
                 </div>
                 <Link
                     href="/you"
-                    aria-label="Profile"
+                    aria-label={t("aria.profile")}
                     className="flex size-9 items-center justify-center bg-primary font-display text-sm text-primary-ink transition-opacity hover:opacity-80"
                 >
                     {initial}

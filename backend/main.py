@@ -2,20 +2,22 @@
 CineMatch AI - FastAPI Backend (Refactored to VectorBox)
 """
 import asyncio
-from config import APP_VERSION
+from config import APP_VERSION, IS_PRODUCTION
 import logging
 import os
 import httpx
 from contextlib import asynccontextmanager
+from urllib.parse import urlparse
 
-from fastapi import Depends, FastAPI, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
-from slowapi import Limiter, _rate_limit_exceeded_handler
-from slowapi.util import get_remote_address
+from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
+from sqlalchemy.exc import DataError
 
 # Observability
 from telemetry import setup_telemetry
@@ -23,12 +25,12 @@ from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
 from opentelemetry.instrumentation.redis import RedisInstrumentor
 
-from database import init_db
 from routers import upload, recommendations, users, search, rss, auth, tasks, movies, onboarding, directors
 from routers.similar import router as similar_router
 from services.qdrant_service import QdrantService
+from services.upload_pipeline import MAX_FILE_SIZE
 from models.schemas import HealthResponse, RootResponse
-from database import engine, Base
+from database import engine
 from dependencies import close_services, get_qdrant_service
 from scheduler import start_scheduler
 
@@ -76,11 +78,7 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error(f"Database connection failed: {e}")
 
-    # El modelo de embeddings tarda ~5,3 s en cargar y hasta ahora lo pagaba el
-    # primer usuario: medido, `/api/search/try` tras un reinicio tardaba 8,3 s
-    # frente a 1,55 s la siguiente. Se carga aquí, en un hilo del executor para
-    # no bloquear el loop, y FUERA del try de la base de datos — si Postgres no
-    # responde, el buscador semántico sigue siendo lo que mejor puede hacer.
+    # Warm embeddings, lexical vocabulary, and LLM client off the request path.
     try:
         from services.embedding_service import warmup as warm_embeddings
         await asyncio.get_running_loop().run_in_executor(None, warm_embeddings)
@@ -88,12 +86,6 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error(f"Embedding model warmup failed: {e}")
 
-    # Los otros dos costes de una sola vez que pagaba el primer usuario, medidos
-    # 2026-08-04: el vocabulario léxico 208 ms (una agregación sobre 20k filas) y
-    # construir el cliente de Groq 186 ms. Con el modelo ya calentado eran la
-    # mayor parte del segundo y medio que quedaba sin explicar en la primera
-    # petición. La tercera pata —la primera llamada a TMDB de proveedores, 459
-    # ms— no se calienta: depende de qué película pida el usuario.
     try:
         from config import AsyncSessionLocal
         from services.lexical_channel import load_vocabulary
@@ -110,10 +102,16 @@ async def lifespan(app: FastAPI):
     redis_url = os.getenv("REDIS_URL", "redis://localhost:6379")
     redis = aioredis.from_url(redis_url, encoding="utf8", decode_responses=True)
     app.state.redis = redis
-    logger.info(f"Redis singleton initialized at {redis_url}")
+    _p = urlparse(redis_url)
+    if _p.hostname:
+        _host = f"[{_p.hostname}]" if ":" in _p.hostname else _p.hostname
+        _redis_log = f"{_p.scheme}://{_host}:{_p.port}" if _p.port is not None else f"{_p.scheme}://{_host}"
+    else:
+        _redis_log = _p.scheme
+    logger.info(f"Redis singleton initialized at {_redis_log}")
     
-    # Initialize Qdrant collection
-    qdrant = QdrantService()
+    # Initialize Qdrant collection using shared singleton (closed in close_services).
+    qdrant = await get_qdrant_service()
     await qdrant.init_collection()
     
     # Start Scheduler
@@ -127,16 +125,11 @@ async def lifespan(app: FastAPI):
     if hasattr(app.state, 'http_client'):
         await app.state.http_client.aclose()
     if hasattr(app.state, 'redis'):
-        # redis-py 4.x async client only has close(); aclose() arrived in
-        # 5.0.1. We pin redis==4.6.0 — calling aclose() unconditionally raised
-        # AttributeError on every shutdown and skipped close_services() below.
         r = app.state.redis
         await (r.aclose() if hasattr(r, "aclose") else r.close())
         logger.info("Redis singleton closed.")
     await close_services()
 
-
-IS_PRODUCTION = os.getenv("ENVIRONMENT", "development") == "production"
 
 app = FastAPI(
     title="VectorBox",
@@ -197,13 +190,16 @@ app.add_middleware(
     allow_headers=["Content-Type", "Authorization"],
     max_age=600,  # Cache preflight for 10 minutes
 )
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 
 # Security: Global exception handlers
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
     """Handle validation errors securely."""
-    logger.warning(f"Validation error from {request.client.host}: {exc.errors()}")
+    # Never the input: it is whatever the caller sent, reviews and searches included.
+    summary = [(".".join(map(str, e["loc"])), e["type"]) for e in exc.errors()]
+    logger.warning(f"Validation error from {request.client.host}: {summary}")
     return JSONResponse(
         status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
         content={
@@ -219,39 +215,23 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     )
 
 
+@app.exception_handler(DataError)
+async def data_error_handler(request: Request, exc: DataError):
+    """A value Postgres cannot hold (an id past int32, a NUL in a text) is the caller's mistake, not a 500."""
+    logger.warning(f"Value out of range ({request.method} {request.url.path}): {type(exc.orig).__name__}")
+    return JSONResponse(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, content={"detail": "Invalid request data"})
+
+
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    """
-    Catch-all handler to prevent information leakage.
-
-    Fail-safe: only treat the request as a dev environment when ENVIRONMENT
-    is explicitly "development". Any other value — including unset, typo'd,
-    or accidentally cleared — is treated as production and leaks nothing.
-    """
-    environment = os.getenv("ENVIRONMENT", "production")
-    is_development = environment == "development"
-
-    # Always log full traceback server-side. Server logs are not user-facing.
+    """Fail-safe catch-all: only expose exception class/message when ENVIRONMENT=='development'."""
+    is_development = os.getenv("ENVIRONMENT", "production") == "development"
     logger.error(f"Unhandled exception ({request.method} {request.url.path}): {exc}", exc_info=True)
-
     if not is_development:
-        return JSONResponse(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            content={"detail": "Internal Server Error"},
-        )
-
-    # Dev-only: include the exception message + class to speed up debugging.
-    # We do NOT include a real traceback in the response body — that ships
-    # source paths and module names to the browser, which is fine in dev
-    # but trivially copy-pasted into a screenshot that ends up in a public
-    # issue tracker. Keep it minimal even in dev.
+        return JSONResponse(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, content={"detail": "Internal Server Error"})
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        content={
-            "detail": "Internal Server Error",
-            "dev_exception_class": type(exc).__name__,
-            "dev_exception_message": str(exc),
-        },
+        content={"detail": "Internal Server Error", "dev_exception_class": type(exc).__name__, "dev_exception_message": str(exc)},
     )
 
 
@@ -284,15 +264,10 @@ async def health_check(qdrant: QdrantService = Depends(get_qdrant_service)) -> H
     # 2. Redis Check — reuse the lifespan singleton instead of ad-hoc connection
     try:
         redis = getattr(app.state, 'redis', None)
-        if redis:
-            await redis.ping()
-        else:
-            # Fallback during tests / cold boot
-            r = aioredis.from_url(os.getenv("REDIS_URL", "redis://localhost:6379"), encoding="utf8", decode_responses=True)
-            await r.ping()
-            # redis-py renamed close()→aclose() at 5.0.1; support both so the
-            # fallback health check doesn't itself error out (OBS-1).
-            await (r.aclose() if hasattr(r, "aclose") else r.close())
+        if not redis:
+            from services.cache_service import get_shared_redis
+            redis = get_shared_redis()
+        await redis.ping()
         health_status["dependencies"]["redis"] = "ok"
     except Exception as e:
         health_status["dependencies"]["redis"] = "down"
@@ -317,29 +292,75 @@ async def health_check(qdrant: QdrantService = Depends(get_qdrant_service)) -> H
     return HealthResponse(**health_status)
 
 
-# Security: Add security headers middleware
-@app.middleware("http")
-async def add_security_headers(request: Request, call_next):
-    response = await call_next(request)
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Frame-Options"] = "DENY"
-    response.headers["X-XSS-Protection"] = "1; mode=block"
-    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    response.headers["Permissions-Policy"] = (
-        "camera=(), microphone=(), geolocation=(), payment=(), usb=(), "
-        "magnetometer=(), gyroscope=(), accelerometer=()"
-    )
-    # `preload` only takes effect once the apex domain is submitted to
-    # https://hstspreload.org — safe to advertise either way.
-    response.headers["Strict-Transport-Security"] = (
-        "max-age=31536000; includeSubDomains; preload"
-    )
-    # API responses never render HTML; the lockdown CSP is correct.
-    # Docs routes (Swagger/ReDoc) are mounted only in non-production and
-    # served by FastAPI itself — if you re-enable them in production,
-    # carve out a route-specific exemption.
-    response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
-    return response
+# Security: Pure ASGI headers middleware (avoids BaseHTTPMiddleware stream/task overhead)
+_SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
+    (b"x-content-type-options", b"nosniff"),
+    (b"x-frame-options", b"DENY"),
+    (b"x-xss-protection", b"1; mode=block"),
+    (b"referrer-policy", b"strict-origin-when-cross-origin"),
+    (
+        b"permissions-policy",
+        b"camera=(), microphone=(), geolocation=(), payment=(), usb=(), "
+        b"magnetometer=(), gyroscope=(), accelerometer=()",
+    ),
+    (b"strict-transport-security", b"max-age=31536000; includeSubDomains; preload"),
+    (b"content-security-policy", b"default-src 'none'; frame-ancestors 'none'"),
+)
+
+
+class _SecurityHeadersMiddleware:
+    def __init__(self, asgi_app):
+        self.app = asgi_app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def _send_with_headers(message):
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers") or [])
+                existing = {k.lower() for k, _ in headers}
+                for key, val in _SECURITY_HEADERS:
+                    if key not in existing:
+                        headers.append((key, val))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, _send_with_headers)
+
+
+# The ZIP cap plus its multipart envelope; every other body is a small JSON.
+_MAX_UPLOAD_BODY = MAX_FILE_SIZE + 1024 * 1024
+_MAX_JSON_BODY = 1024 * 1024
+
+
+class _BodyLimitMiddleware:
+    """Stop an oversized body while it arrives: FastAPI reads all of it before it checks the session."""
+
+    def __init__(self, asgi_app):
+        self.app = asgi_app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        limit = _MAX_UPLOAD_BODY if scope["path"] == "/api/upload/export" else _MAX_JSON_BODY
+        received = 0
+
+        async def _limited_receive():
+            nonlocal received
+            message = await receive()
+            received += len(message.get("body") or b"")
+            if received > limit:
+                raise HTTPException(status_code=413, detail="Request body too large")
+            return message
+
+        await self.app(scope, _limited_receive, send)
+
+
+app.add_middleware(_BodyLimitMiddleware)
+app.add_middleware(_SecurityHeadersMiddleware)
 
 # Include routers
 app.include_router(upload.router, prefix="/api/upload", tags=["Upload"])
@@ -356,13 +377,7 @@ app.include_router(onboarding.router, prefix="/api/onboarding", tags=["Onboardin
 
 @app.get("/api/health", tags=["System"], include_in_schema=False)
 async def api_health_alias(qdrant: QdrantService = Depends(get_qdrant_service)):
-    """Alias so frontend /api/health calls don't 404.
-
-    OBS-1: delegate to the real deep check instead of returning a static
-    {"status":"healthy"}. The previous stub always reported healthy, so any
-    monitor/LB pointed at /api/health saw green during a Postgres/Redis/Qdrant
-    outage.
-    """
+    """Delegate /api/health to the real deep dependency check."""
     return await health_check(qdrant=qdrant)
 
 

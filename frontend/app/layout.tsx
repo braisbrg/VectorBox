@@ -3,11 +3,12 @@ import { cookies } from "next/headers";
 import { IBM_Plex_Mono } from "next/font/google";
 import localFont from "next/font/local";
 import { ClerkProvider } from "@clerk/nextjs";
-import { LazyMotion, domAnimation } from "framer-motion";
+import { LazyMotion, MotionConfig, domAnimation } from "framer-motion";
 import "./globals.css";
 import { Providers } from "./providers";
 import { LanguageProvider } from "@/components/language-provider";
 import { AuthBridge } from "@/components/auth-bridge";
+import { clerkAcidAppearance } from "@/lib/clerk-appearance";
 import { isLanguage, type Language } from "@/lib/i18n";
 
 // ACID system is mono-only: IBM Plex Mono is the workhorse (body/UI), Martian
@@ -42,9 +43,29 @@ const martian = localFont({
     weight: "400 700",
 });
 
+const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || "https://vectorbox.app";
+
 export const metadata: Metadata = {
-    title: "VectorBox",
-    description: "Advanced AI Movie Recommendations",
+    metadataBase: new URL(SITE_URL),
+    title: {
+        default: "VectorBox — AI Film Recommendations",
+        template: "%s · VectorBox",
+    },
+    description:
+        "Explainable AI film recommendations built on Letterboxd exports, semantic embeddings, and multi-signal taste modeling.",
+    openGraph: {
+        type: "website",
+        siteName: "VectorBox",
+        title: "VectorBox — AI Film Recommendations",
+        description:
+            "Describe a film by mood, find similar pairings, or blend Letterboxd libraries with transparent scoring.",
+        url: SITE_URL,
+    },
+    twitter: {
+        card: "summary_large_image",
+        title: "VectorBox — AI Film Recommendations",
+        description: "Explainable AI film recommendations built on Letterboxd exports.",
+    },
     icons: {
         // SVG first (sharp at every size, 300 bytes vs the 300KB PNG); the PNG
         // stays as the fallback for anything that cannot render an SVG favicon.
@@ -95,14 +116,16 @@ export default async function RootLayout({
                 />
             </head>
             <body suppressHydrationWarning className={`font-mono antialiased min-h-screen bg-background text-foreground overflow-x-clip selection:bg-primary selection:text-[color:var(--primary-ink)]`}>
-                <ClerkProvider>
+                <ClerkProvider appearance={clerkAcidAppearance}>
                     <AuthBridge />
                     <LazyMotion features={domAnimation}>
-                        <LanguageProvider initialLanguage={initialLanguage}>
-                            <Providers>
-                                {children}
-                            </Providers>
-                        </LanguageProvider>
+                        <MotionConfig reducedMotion="user">
+                            <LanguageProvider initialLanguage={initialLanguage}>
+                                <Providers>
+                                    {children}
+                                </Providers>
+                            </LanguageProvider>
+                        </MotionConfig>
                     </LazyMotion>
                 </ClerkProvider>
             </body>
