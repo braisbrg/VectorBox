@@ -14,7 +14,7 @@ import {
 } from "@/components/share-cards";
 import { resolveDisplayFont } from "@/lib/accent";
 import { useLanguage } from "@/components/language-provider";
-import { cn } from "@/lib/utils";
+import { cn, genreLabel } from "@/lib/utils";
 
 // Defining films for the card — prefer the loved-films list (≥4★/liked), fall back
 // to recently rated. Posters need the FULL TMDB URL (poster_url is a bare path).
@@ -30,14 +30,14 @@ function definingFilmsFor(profile: ProfileAggregates): { title: string; poster: 
 // REAL profile data (top_clusters = LLM cluster labels, director/actor = highest
 // avg-rated with ≥2 films, genres = most-watched). No fabricated descriptors.
 type BadgeSource = "clusters" | "auteur" | "genres";
-function badgesFor(profile: ProfileAggregates, on: Record<BadgeSource, boolean>): string[] {
+function badgesFor(profile: ProfileAggregates, on: Record<BadgeSource, boolean>, t: (key: string) => string): string[] {
     const out: string[] = [];
     if (on.clusters) out.push(...profile.top_clusters.slice(0, 3).map((c) => c.name).filter(Boolean));
     if (on.auteur) {
         if (profile.top_director) out.push(profile.top_director);
         if (profile.top_actor) out.push(profile.top_actor);
     }
-    if (on.genres) out.push(...(profile.top_genres ?? []).slice(0, 3));
+    if (on.genres) out.push(...(profile.top_genres ?? []).slice(0, 3).map((g) => genreLabel(g, t)));
     return out;
 }
 
@@ -303,7 +303,7 @@ export function TasteCardModal({ profile, onClose }: { profile: ProfileAggregate
         auteur: !!(profile.top_director || profile.top_actor),
         genres: (profile.top_genres?.length ?? 0) > 0,
     };
-    const badges = badgesFor(profile, sources);
+    const badges = badgesFor(profile, sources, t);
 
     return (
         <ShareCardModal
@@ -314,14 +314,14 @@ export function TasteCardModal({ profile, onClose }: { profile: ProfileAggregate
             onClose={onClose}
             subHeader={
                 <div className="flex flex-wrap items-center gap-1.5 border-b border-border-2 px-4 py-2.5">
-                    <span className="mr-1 font-mono text-[9px] uppercase tracking-[0.15em] text-fg-3">{t("ui.badges")}</span>
+                    <span className="mr-1 font-mono text-[10px] uppercase tracking-[0.15em] text-fg-3">{t("ui.badges")}</span>
                     {BADGE_TOGGLES.filter((b) => available[b.k]).map((b) => (
                         <button
                             key={b.k}
                             onClick={() => setSources((s) => ({ ...s, [b.k]: !s[b.k] }))}
                             aria-pressed={sources[b.k]}
                             className={cn(
-                                "border px-2 py-1 font-mono text-[10px] transition-colors",
+                                "border px-2 py-1 font-mono text-[11px] transition-colors",
                                 sources[b.k] ? "border-primary bg-primary/10 text-primary" : "border-border-2 text-fg-3 hover:border-fg-3",
                             )}
                         >

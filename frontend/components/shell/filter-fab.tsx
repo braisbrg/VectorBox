@@ -28,7 +28,7 @@ export function FilterFab({ count, onClick, aboveTabBar = false }: FilterFabProp
         >
             <SlidersHorizontal className="size-5" />
             {count > 0 && (
-                <span className="absolute -right-1.5 -top-1.5 flex size-5 items-center justify-center bg-primary font-display text-[10px] font-bold text-primary-ink">
+                <span className="absolute -right-1.5 -top-1.5 flex size-5 items-center justify-center bg-primary font-display text-[11px] font-bold text-primary-ink">
                     {count}
                 </span>
             )}

@@ -54,7 +54,7 @@ function MagicCenter({ t }: { t: (k: string) => string }) {
         <button
             onClick={() => openMagicBox()}
             aria-label={label}
-            className="flex min-h-[54px] flex-col items-center justify-center gap-1 text-[9px] uppercase tracking-[0.08em] text-primary"
+            className="flex min-h-[54px] flex-col items-center justify-center gap-1 text-[10px] uppercase tracking-[0.08em] text-primary"
         >
             <span className="flex size-6 items-center justify-center bg-primary">
                 <Sparkles className="size-3.5 text-primary-ink" />
@@ -71,7 +71,7 @@ function Tab({ item, pathname, label, forceActive = false }: { item: NavItem; pa
         <Link
             href={item.href}
             className={cn(
-                "flex min-h-[54px] flex-col items-center justify-center gap-1 text-[9px] uppercase tracking-[0.08em] transition-colors",
+                "flex min-h-[54px] flex-col items-center justify-center gap-1 text-[10px] uppercase tracking-[0.08em] transition-colors",
                 active ? "text-primary" : "text-fg-3"
             )}
         >

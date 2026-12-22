@@ -9,7 +9,7 @@ import { Loader2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { QuickLook, QuickLookFilm } from "@/components/quick-look";
 import { useLanguage } from "@/components/language-provider";
-import { cn, localizedOverview, localizedTitle } from "@/lib/utils";
+import { cn, genreLabel, localizedOverview, localizedTitle } from "@/lib/utils";
 import {
     intentToChips,
     Kbd,
@@ -160,7 +160,7 @@ export function MagicBox({ embedded = false, onClose, initialMode }: {
             overview: localizedOverview(r, language),
             poster_url: r.poster_path,
             q: r.vectorbox_score,
-            contextLine: r.ai_reason || (r.genres || []).slice(0, 3).join(" · ").toLowerCase() || undefined,
+            contextLine: r.ai_reason || (r.genres || []).slice(0, 3).map((g) => genreLabel(g, t)).join(" · ").toLowerCase() || undefined,
         });
     }, [language]);
 
@@ -232,7 +232,7 @@ export function MagicBox({ embedded = false, onClose, initialMode }: {
                         aria-pressed={onlyWatchlist}
                         title={t("mb.only_watchlist")}
                         className={cn(
-                            "shrink-0 border px-2 py-1 font-display text-[9px] uppercase tracking-[0.1em] transition-colors",
+                            "shrink-0 border px-2 py-1 font-display text-[10px] uppercase tracking-[0.1em] transition-colors",
                             onlyWatchlist ? "border-primary bg-primary text-primary-ink" : "border-border-2 text-fg-3 hover:border-fg-3"
                         )}
                     >
@@ -242,7 +242,7 @@ export function MagicBox({ embedded = false, onClose, initialMode }: {
                 {(mode === "title" ? titleSearching : searchMutation.isPending) ? (
                     <Loader2 className="size-4 animate-spin text-primary" />
                 ) : mode === "vibe" && elapsed != null ? (
-                    <span className="font-display text-[10px] tracking-[0.1em] text-fg-3">{elapsed}ms</span>
+                    <span className="font-display text-[11px] tracking-[0.1em] text-fg-3">{elapsed}ms</span>
                 ) : onClose ? (
                     <Kbd k="esc" />
                 ) : null}
@@ -310,7 +310,7 @@ export function MagicBox({ embedded = false, onClose, initialMode }: {
                 />
             )}
 
-            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-t border-border-2 bg-bg-2 px-4 py-2.5 font-mono text-[10px] text-fg-3">
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-t border-border-2 bg-bg-2 px-4 py-2.5 font-mono text-[11px] text-fg-3">
                 <div className="flex items-center gap-3.5" aria-live="polite">
                     {hasMatched && <span>{mode === "title" ? titleResults.length : results.length} {t("mb.matched")}</span>}
                     <span className="hidden md:inline"><Kbd k="↑↓" /> {t("mb.navigate")}</span>

@@ -8,15 +8,15 @@ import { useQuery } from "@tanstack/react-query";
 import { AcidError } from "@/components/ui/acid-error";
 import { getMyStats, StatsResponse } from "@/lib/api";
 import { YouHubTabs } from "@/components/you-hub-tabs";
-import { useLanguage } from "@/components/language-provider";
-import { cn } from "@/lib/utils";
+import { useLanguage, useLocalFields } from "@/components/language-provider";
+import { cn, genreLabel } from "@/lib/utils";
 
 function Panel({ label, note, children }: { label: string; note?: string; children: React.ReactNode }) {
     return (
         <div className="border border-border-2 bg-bg-2">
             <div className="flex items-baseline justify-between gap-3 border-b border-border-2 bg-bg-3 px-3 py-1.5">
-                <span className="font-display text-[9px] uppercase tracking-[0.15em] text-fg-3">{label}</span>
-                {note && <span className="font-mono text-[9px] text-fg-3">{note}</span>}
+                <span className="font-display text-[10px] uppercase tracking-[0.15em] text-fg-3">{label}</span>
+                {note && <span className="font-mono text-[10px] text-fg-3">{note}</span>}
             </div>
             <div className="p-4">{children}</div>
         </div>
@@ -53,7 +53,7 @@ function Columns({ rows }: { rows: { label: string; films: number }[] }) {
                         className="w-full bg-primary opacity-80"
                         style={{ height: r.films ? `${Math.max(2, (r.films / max) * 100)}%` : 0 }}
                     />
-                    <span className="text-center font-mono text-[8px] text-fg-3">{r.label}</span>
+                    <span className="text-center font-mono text-[10px] text-fg-3">{r.label}</span>
                 </div>
             ))}
         </div>
@@ -107,7 +107,7 @@ function MoodPlane({ mood, t }: { mood: StatsResponse["mood"]; t: (k: string) =>
 
     const Cell = ({ q, cls }: { q: string; cls: string }) => (
         <div className={cn("flex flex-col justify-between p-2", cls)}>
-            <span className="font-mono text-[9px] uppercase tracking-wide text-fg-3">{t(`mood.${q}`)}</span>
+            <span className="font-mono text-[10px] uppercase tracking-wide text-fg-3">{t(`mood.${q}`)}</span>
             <span className="font-display text-lg text-fg">{cells[q] ?? 0}</span>
         </div>
     );
@@ -148,9 +148,11 @@ function MoodPlane({ mood, t }: { mood: StatsResponse["mood"]; t: (k: string) =>
 
 export default function StatsPage() {
     const { t, language } = useLanguage();
+    const localFields = useLocalFields();
     const { data, isLoading, isError, refetch } = useQuery<StatsResponse>({
         queryKey: ["stats"],
         queryFn: getMyStats,
+        select: localFields,
         staleTime: 5 * 60 * 1000,
     });
 
@@ -189,6 +191,7 @@ export default function StatsPage() {
 
     // ponytail: Intl already knows every weekday name — no 14 new locale keys.
     const dow = new Intl.DateTimeFormat(language, { weekday: "short" });
+    const languages = new Intl.DisplayNames(language, { type: "language" });
 
     const headline: [string, string][] = [
         [`${data.films}`, t("stats.films")],
@@ -208,7 +211,7 @@ export default function StatsPage() {
 
             <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
                 {headline.map(([v, l]) => (
-                    <div key={l} className="border border-border p-2.5 font-mono text-[9px] uppercase tracking-[0.06em] text-fg-3">
+                    <div key={l} className="border border-border p-2.5 font-mono text-[10px] uppercase tracking-[0.06em] text-fg-3">
                         <span className="mb-0.5 block font-display text-2xl normal-case text-primary">{v}</span>
                         {l}
                     </div>
@@ -272,10 +275,10 @@ export default function StatsPage() {
 
                 {[
                     { key: "decades", rows: data.decades.map((d) => ({ name: `${d.decade}s`, films: d.films })) },
-                    { key: "genres", rows: data.genres },
+                    { key: "genres", rows: data.genres.map((g) => ({ ...g, name: genreLabel(g.name, t) })) },
                     { key: "directors", rows: data.directors },
                     { key: "actors", rows: data.actors, note: t("stats.leads_only") },
-                    { key: "languages", rows: data.languages },
+                    { key: "languages", rows: data.languages.map((l) => ({ ...l, name: languages.of(l.name) ?? l.name })) },
                     { key: "countries", rows: data.countries },
                 ].map((panel) => (
                     <Panel key={panel.key} label={t(`stats.${panel.key}`)} note={panel.note}>

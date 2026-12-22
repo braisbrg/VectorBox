@@ -1,7 +1,9 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { translations, Language } from "@/lib/i18n";
+import { localizeFields } from "@/lib/utils";
 
 interface LanguageContextType {
     language: Language;
@@ -19,6 +21,7 @@ export function LanguageProvider({
     initialLanguage?: Language;
 }) {
     const [language, setLanguage] = useState<Language>(initialLanguage);
+    const router = useRouter();
 
     useEffect(() => {
         const saved = localStorage.getItem("vectorbox_language") as Language | null;
@@ -37,7 +40,8 @@ export function LanguageProvider({
         setLanguage(lang);
         localStorage.setItem("vectorbox_language", lang);
         document.cookie = `NEXT_LOCALE=${lang}; path=/; max-age=31536000; SameSite=Lax`;
-    }, []);
+        router.refresh(); // Clerk takes its texts from the root layout, which reads that cookie.
+    }, [router]);
 
     const t = useCallback((path: string) => {
         const keys = path.split(".");
@@ -72,4 +76,10 @@ export function useLanguage() {
         throw new Error("useLanguage must be used within a LanguageProvider");
     }
     return context;
+}
+
+/** For a query's `select`: its titles in the language of the app. */
+export function useLocalFields() {
+    const { language } = useLanguage();
+    return useCallback(<T,>(data: T): T => localizeFields(data, language), [language]);
 }

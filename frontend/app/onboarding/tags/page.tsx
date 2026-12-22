@@ -51,7 +51,7 @@ export default function OnboardingTagsPage() {
     if (!hydrated) {
         return (
             <div className="min-h-screen flex items-center justify-center bg-background">
-                <span className="font-mono text-xs text-fg-3">[ LOADING ]</span>
+                <span className="font-mono text-xs text-fg-3">{t("ui.loading")}</span>
             </div>
         );
     }
@@ -59,7 +59,7 @@ export default function OnboardingTagsPage() {
     const selectedCount = Object.values(states).filter((v) => v !== "neutral").length;
 
     return (
-        <div className="relative flex min-h-screen flex-col items-center justify-center bg-bg p-4 text-fg">
+        <main className="relative flex min-h-screen flex-col items-center justify-center bg-bg p-4 text-fg">
             <m.div
                 initial={{ opacity: 0, y: 20 }}
                 animate={{ opacity: 1, y: 0 }}
@@ -88,7 +88,7 @@ export default function OnboardingTagsPage() {
                     </button>
                     <div className="flex items-center justify-between gap-4">
                         {selectedCount > 0 && (
-                            <span className="font-mono text-[10px] text-fg-3">{t("wiz.filters_active")}: {selectedCount}</span>
+                            <span className="font-mono text-[11px] text-fg-3">{t("wiz.filters_active")}: {selectedCount}</span>
                         )}
                         <button onClick={handleContinue} className="border border-primary bg-primary px-6 py-2.5 font-display text-xs font-bold uppercase tracking-wider text-primary-ink transition-colors hover:bg-transparent hover:text-primary">
                             {t("gonb.continue")}
@@ -97,11 +97,11 @@ export default function OnboardingTagsPage() {
                 </div>
 
                 <div className="text-center">
-                    <button onClick={() => push("/")} className="font-mono text-[10px] uppercase tracking-wider text-fg-3 transition-colors hover:text-fg-2">
+                    <button onClick={() => push("/")} className="font-mono text-[11px] uppercase tracking-wider text-fg-3 transition-colors hover:text-fg-2">
                         {t("gonb.back_start")}
                     </button>
                 </div>
             </m.div>
-        </div>
+        </main>
     );
 }

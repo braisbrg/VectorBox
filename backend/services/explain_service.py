@@ -22,14 +22,14 @@ ANTI_VECTOR_WARNING_THRESHOLD = 0.72
 def why_library_query(user_id: int, tmdb_id: int):
     """Rated and liked films used to explain why a film was recommended, capped at 400."""
     return (
-        library_rows(Movie.tmdb_id, Movie.title, Movie.year, Movie.poster_path, Movie.vectorbox_score, Movie.directors)
+        library_rows(Movie.tmdb_id, Movie.title, Movie.title_es, Movie.year, Movie.poster_path, Movie.vectorbox_score, Movie.directors)
         .where(UserRating.user_id == user_id, or_(UserRating.rating.isnot(None), UserRating.is_liked.is_(True)), Movie.tmdb_id != tmdb_id)
         .order_by(desc(func.coalesce(UserRating.rating, 4.5)), desc(UserRating.watched_date).nullslast(), UserRating.id)
         .limit(400)
     )
 
 
-_SPACE_COLS = (Movie.tmdb_id, Movie.title, Movie.year, Movie.poster_path, Movie.vectorbox_score)
+_SPACE_COLS = (Movie.tmdb_id, Movie.title, Movie.title_es, Movie.year, Movie.poster_path, Movie.vectorbox_score)
 
 
 def space_queries(user_id: int):
@@ -142,6 +142,7 @@ async def build_why_explanation(
             {
                 "tmdb_id": m.tmdb_id,
                 "title": m.title,
+                "title_es": m.title_es,
                 "year": m.year,
                 "dist": round(max(0.0, 1.0 - sim), 2),
                 "poster_url": m.poster_path,
@@ -167,10 +168,13 @@ async def build_why_explanation(
                 {
                     "tmdb_id": m.tmdb_id,
                     "title": m.title,
+                    "title_es": m.title_es,
                     "year": m.year,
                     "rating": r.rating,
                     "weight": round(max(sim, 0.0) / weight_total, 2),
                     "reason": reason,
+                    "watch_count": r.watch_count or 0,
+                    "watched_date": r.watched_date.strftime("%Y-%m-%d") if r.watched_date else None,
                     "poster_url": m.poster_path,
                 }
             )
@@ -185,7 +189,7 @@ async def build_why_explanation(
         if not disliked and len(rated_rows) >= 400:
             extra_disliked_rows = (
                 await db.execute(
-                    library_rows(Movie.tmdb_id, Movie.title)
+                    library_rows(Movie.tmdb_id, Movie.title, Movie.title_es)
                     .where(
                         UserRating.user_id == user_id,
                         UserRating.rating.isnot(None),
@@ -214,6 +218,7 @@ async def build_why_explanation(
                     anti_vector_warning = {
                         "cosine": round(anti_sim, 3),
                         "closest_title": closest_disliked.title,
+                        "closest_title_es": closest_disliked.title_es,
                         "closest_tmdb_id": closest_disliked.tmdb_id,
                     }
 
@@ -318,9 +323,9 @@ async def build_why_explanation(
 
     rank_info = await get_cached_rank(user_id, tmdb_id)
     return {
-        "tmdb_id": movie.tmdb_id, "title": movie.title, "year": movie.year, "runtime": movie.runtime,
+        "tmdb_id": movie.tmdb_id, "title": movie.title, "title_es": movie.title_es, "year": movie.year, "runtime": movie.runtime,
         "director": director, "q": movie.vectorbox_score, "poster_url": movie.poster_path,
-        "trident": trident, "signals_present": signals_present, "quality_breakdown": quality_breakdown,
+        "trident": trident, "signals_present": {"vibe": vibe_present, "auteur": auteur_present, "crowd": crowd_present}, "quality_breakdown": quality_breakdown,
         "anti_vector_warning": anti_vector_warning, "anchors": anchors, "neighbors": neighbors,
         "cluster": cluster_out, "auteur": auteur_out, "gem": gem_out,
         "rank": rank_info[0] if rank_info else None, "rank_pool": rank_info[1] if rank_info else None,
@@ -406,6 +411,7 @@ async def build_vector_space(user_id: int, db: AsyncSession, qdrant: QdrantServi
         {
             "tmdb_id": m.tmdb_id,
             "title": m.title,
+            "title_es": m.title_es,
             "year": m.year,
             "poster_url": m.poster_path,
             "x": round(float(coords_n[i][0]), 4),

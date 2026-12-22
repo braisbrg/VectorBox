@@ -21,14 +21,14 @@ import {
     rejectMovie,
     SimilarMovie,
 } from "@/lib/api";
-import { useLanguage } from "@/components/language-provider";
+import { useLanguage, useLocalFields } from "@/components/language-provider";
 import { useShell } from "@/components/shell/shell-context";
 import { useContextualBack } from "@/lib/use-back";
 import { SubScreenHeader } from "@/components/shell/sub-screen-header";
 import { scheduleFeedInvalidation } from "@/lib/feed-invalidation";
 import Link from "next/link";
 import { TridentBar, ContributionCards, AnchorList, NeighborStrip, ClusterCard, BreakdownCta } from "@/components/why-breakdown";
-import { fmtRuntime, localizedOverview, localizedTitle } from "@/lib/utils";
+import { fmtRuntime, genreLabel, localizedOverview, localizedTitle } from "@/lib/utils";
 
 const fmtVotos = (n: number) =>
     n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1_000 ? `${Math.round(n / 1_000)}k` : `${n}`;
@@ -46,9 +46,11 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
         queryFn: () => getMovieDetail(tmdbId, countryCode),
         staleTime: 10 * 60 * 1000,
     });
+    const localFields = useLocalFields();
     const { data: why } = useQuery({
         queryKey: ["why", tmdbId],
         queryFn: () => getWhy(tmdbId),
+        select: localFields,
         staleTime: 10 * 60 * 1000,
         retry: 1,
     });
@@ -78,7 +80,7 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
     if (isLoading) {
         return (
             <div className="flex items-center justify-center py-32 font-mono text-xs uppercase tracking-widest text-fg-3">
-                LOADING_DOSSIER…
+                {t("ui.loading")}
             </div>
         );
     }
@@ -143,7 +145,7 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
             <div className="hidden items-center justify-between lg:flex">
                 <button
                     onClick={goBack}
-                    className="border border-border-2 px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.1em] text-fg-2 transition-colors hover:border-primary hover:text-primary"
+                    className="border border-border-2 px-2.5 py-1 font-mono text-[11px] uppercase tracking-[0.1em] text-fg-2 transition-colors hover:border-primary hover:text-primary"
                 >
                     {t("ui.back")}
                 </button>
@@ -179,7 +181,7 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                             )}
                             {movie.directors?.[0] && " · "}
                             {movie.year} · {fmtRuntime(movie.runtime, true) || "—"}
-                            {movie.genres.length > 0 && <span className="text-fg-3"> · {movie.genres.slice(0, 3).join(" / ").toLowerCase()}</span>}
+                            {movie.genres.length > 0 && <span className="text-fg-3"> · {movie.genres.slice(0, 3).map((g) => genreLabel(g, t)).join(" / ").toLowerCase()}</span>}
                         </div>
                     </div>
                     {q != null && (
@@ -211,11 +213,11 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                             <div key={s.l} className="py-2.5">
                                 <div className="font-display text-lg leading-none text-fg">
                                     {s.v != null ? s.v : <span className="text-fg-3">—</span>}
-                                    {s.v != null && <span className="text-[9px] text-fg-3">/{s.max}</span>}
+                                    {s.v != null && <span className="text-[10px] text-fg-3">/{s.max}</span>}
                                 </div>
-                                <div className="mt-1 font-mono text-[8px] uppercase tracking-[0.15em] text-fg-3">{s.l}</div>
+                                <div className="mt-1 font-mono text-[10px] uppercase tracking-[0.15em] text-fg-3">{s.l}</div>
                                 {s.n != null && s.n > 0 && (
-                                    <div className="font-mono text-[8px] text-fg-3">{fmtVotos(s.n)}</div>
+                                    <div className="font-mono text-[10px] text-fg-3">{fmtVotos(s.n)}</div>
                                 )}
                             </div>
                         ))}
@@ -257,7 +259,7 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                             local `decided` cubre el clic recién hecho, para que el
                             botón desaparezca sin esperar a refetch. */}
                         {decided === "watched" || decided === "rejected" ? (
-                            <div className="flex min-h-[36px] items-center justify-center gap-1.5 border border-border-2 bg-bg-2 px-2 py-1.5 font-mono text-[10px] uppercase tracking-[0.05em] text-fg-3">
+                            <div className="flex min-h-[36px] items-center justify-center gap-1.5 border border-border-2 bg-bg-2 px-2 py-1.5 font-mono text-[11px] uppercase tracking-[0.05em] text-fg-3">
                                 {decided === "watched" ? <Check size={10} className="text-primary" /> : <X size={10} />}
                                 {decided === "watched" ? t("dossier.already_seen") : t("dossier.already_passed")}
                                 {userState?.rating != null && (
@@ -269,21 +271,21 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                                 <button
                                     onClick={() => act("rejected")}
                                     disabled={action !== null}
-                                    className="flex min-h-[36px] items-center justify-center gap-1 border border-dashed border-border-2 px-2 py-1.5 font-mono text-[10px] uppercase tracking-[0.05em] text-fg-2 transition-colors hover:border-danger hover:text-danger disabled:opacity-50"
+                                    className="flex min-h-[36px] items-center justify-center gap-1 border border-dashed border-border-2 px-2 py-1.5 font-mono text-[11px] uppercase tracking-[0.05em] text-fg-2 transition-colors hover:border-danger hover:text-danger disabled:opacity-50"
                                 >
                                     {action === "rejected" ? <Loader2 size={10} className="animate-spin" /> : <X size={10} />} {t("dossier.pass")}
                                 </button>
                                 <button
                                     onClick={() => act("watched")}
                                     disabled={action !== null}
-                                    className="flex min-h-[36px] items-center justify-center gap-1 border border-dashed border-border-2 px-2 py-1.5 font-mono text-[10px] uppercase tracking-[0.05em] text-fg-2 transition-colors hover:border-primary hover:text-primary disabled:opacity-50"
+                                    className="flex min-h-[36px] items-center justify-center gap-1 border border-dashed border-border-2 px-2 py-1.5 font-mono text-[11px] uppercase tracking-[0.05em] text-fg-2 transition-colors hover:border-primary hover:text-primary disabled:opacity-50"
                                 >
                                     {action === "watched" ? <Loader2 size={10} className="animate-spin" /> : <Check size={10} />} {t("dossier.seen")}
                                 </button>
                             </div>
                         )}
                         {actionError && (
-                            <p role="status" aria-live="polite" className="border border-danger/50 bg-danger/10 px-2.5 py-2 font-mono text-[10px] text-danger">
+                            <p role="status" aria-live="polite" className="border border-danger/50 bg-danger/10 px-2.5 py-2 font-mono text-[11px] text-danger">
                                 {t("ui.action_failed")}
                             </p>
                         )}
@@ -295,16 +297,16 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                         {movie.streaming_providers && movie.streaming_providers.length > 0 ? (
                             <div className="flex flex-wrap gap-1.5">
                                 {movie.streaming_providers.map((p) => (
-                                    <span key={p} className="border border-primary bg-primary/10 px-2 py-0.5 font-mono text-[10px] lowercase text-primary">
+                                    <span key={p} className="border border-primary bg-primary/10 px-2 py-0.5 font-mono text-[11px] lowercase text-primary">
                                         {p}
                                     </span>
                                 ))}
                             </div>
                         ) : (
-                            <p className="font-mono text-[10px] text-fg-3">{t("dossier.not_streaming")}</p>
+                            <p className="font-mono text-[11px] text-fg-3">{t("dossier.not_streaming")}</p>
                         )}
                         {/* TMDB API ToS: JustWatch credit wherever provider data renders */}
-                        <p className="mt-2 font-mono text-[9px] text-fg-3">{t("insp.justwatch")}</p>
+                        <p className="mt-2 font-mono text-[10px] text-fg-3">{t("insp.justwatch")}</p>
                     </div>
 
                     {/* cast */}
@@ -351,7 +353,7 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                             <div className="mb-3.5 flex items-baseline justify-between">
                                 <div className="font-display text-lg uppercase tracking-[-0.01em] text-fg">{t("dossier.why_title")}</div>
                                 {why.rank != null && why.rank_pool != null && (
-                                    <div className="font-mono text-[10px] uppercase tracking-[0.1em] text-fg-3">
+                                    <div className="font-mono text-[11px] uppercase tracking-[0.1em] text-fg-3">
                                         {t("dossier.rank")} {why.rank} {t("dossier.of")} {why.rank_pool}
                                     </div>
                                 )}
@@ -388,7 +390,7 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                     <div className="mb-3 flex items-center justify-between">
                         <div className="eyebrow">{t("dossier.more_like_this")}</div>
                         <div className="flex items-center gap-3">
-                            <span className="font-mono text-[10px] text-fg-3">{title.toLowerCase()} · {similar.length}</span>
+                            <span className="font-mono text-[11px] text-fg-3">{title.toLowerCase()} · {similar.length}</span>
                             {/* arrows — desktop only (mobile swipes natively); MovieCarousel pattern */}
                             <div className="hidden gap-2 md:flex">
                                 <button
@@ -420,18 +422,18 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                                         <Image src={getTMDBImageUrl(s.poster_path, "w342")} alt={s.title} fill sizes="(max-width: 768px) 118px, 150px" className="object-cover" />
                                     )}
                                     {s.vectorbox_score != null && (
-                                        <span className="absolute right-0 top-0 bg-primary px-1.5 py-0.5 font-display text-[9px] font-bold text-primary-ink">
+                                        <span className="absolute right-0 top-0 bg-primary px-1.5 py-0.5 font-display text-[10px] font-bold text-primary-ink">
                                             Q{Math.round(s.vectorbox_score)}
                                         </span>
                                     )}
                                     {s.similarity_score != null && (
-                                        <span className="absolute bottom-0 left-0 bg-black/85 px-1.5 py-0.5 font-display text-[9px] text-primary">
+                                        <span className="absolute bottom-0 left-0 bg-black/85 px-1.5 py-0.5 font-display text-[10px] text-primary">
                                             {s.similarity_score}%
                                         </span>
                                     )}
                                 </div>
-                                <div className="mt-1 line-clamp-2 font-mono text-[10px] leading-tight text-fg transition-colors group-hover:text-primary">{s.title}</div>
-                                <div className="font-mono text-[9px] text-fg-3">{s.year}</div>
+                                <div className="mt-1 line-clamp-2 font-mono text-[11px] leading-tight text-fg transition-colors group-hover:text-primary">{s.title}</div>
+                                <div className="font-mono text-[10px] text-fg-3">{s.year}</div>
                             </Link>
                         ))}
                     </div>

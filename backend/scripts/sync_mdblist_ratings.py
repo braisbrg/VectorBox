@@ -1,20 +1,21 @@
 """Backfill Letterboxd ratings & vote counts from MDBList without touching VBS v2."""
 import argparse
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import logging
 from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from sqlalchemy import case, select
+from sqlalchemy import and_, case, or_, select
 
 from config import AsyncSessionLocal
 from models.database import Movie
 from services.mdblist_client import MDBListClient
 
 logger = logging.getLogger(__name__)
+RETRY_DAYS = 30
 
 
 async def run_sync(
@@ -38,10 +39,18 @@ async def run_sync(
         (Movie.has_enriched_embedding.is_(True) & Movie.is_excluded.is_(False), 0),
         else_=1,
     )
-    stmt = select(Movie).where(Movie.mdblist_synced_at.is_(None))
+    # Asked once and never again, a film seeded before its release stayed without a rating for good.
+    now = datetime.now(timezone.utc)
+    stmt = select(Movie).where(or_(
+        Movie.mdblist_synced_at.is_(None),
+        and_(
+            Movie.mdblist_synced_at < now - timedelta(days=RETRY_DAYS),
+            or_(Movie.letterboxd_rating.is_(None), Movie.year >= now.year - 1),
+        ),
+    ))
     if only_recommendable:
         stmt = stmt.where(Movie.has_enriched_embedding.is_(True), Movie.is_excluded.is_(False))
-    stmt = stmt.order_by(priority_col, Movie.vote_count.desc().nullslast()).limit(limit)
+    stmt = stmt.order_by(Movie.mdblist_synced_at.is_not(None), priority_col, Movie.vote_count.desc().nullslast()).limit(limit)
 
     client = MDBListClient()
     try:

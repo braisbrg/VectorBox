@@ -154,9 +154,9 @@ function ExtraFilters({
             <div className="grid gap-4 p-4 sm:grid-cols-2 lg:grid-cols-4">
                 {ranges.map((r) => (
                     <div key={r.id}>
-                        <label htmlFor={`${idPrefix}-${r.id}`} className="eyebrow mb-1.5 flex justify-between">
+                        <label htmlFor={`${idPrefix}-${r.id}`} className="eyebrow mb-1.5 flex justify-between gap-2">
                             <span>{r.label}</span>
-                            <span className="text-fg-2">{r.display}</span>
+                            <span className="shrink-0 text-fg-2">{r.display}</span>
                         </label>
                         <input
                             id={`${idPrefix}-${r.id}`}
@@ -164,8 +164,7 @@ function ExtraFilters({
                             min={r.min}
                             max={r.max}
                             step={r.step}
-                            className="w-full"
-                            style={{ accentColor: "var(--primary)" }}
+                            className="filter-range"
                             value={r.value || r.fallback}
                             onChange={(e) => r.onChange(e.target.value)}
                         />
@@ -187,7 +186,7 @@ function ExtraFilters({
             </div>
             <button
                 onClick={onClearAll}
-                className="flex w-full items-center justify-center gap-1 border-t border-border-2 py-2 font-mono text-[10px] uppercase tracking-[0.1em] text-fg-3 transition-colors hover:text-danger"
+                className="flex w-full items-center justify-center gap-1 border-t border-border-2 py-2 font-mono text-[11px] uppercase tracking-[0.1em] text-fg-3 transition-colors hover:text-danger"
             >
                 <X className="size-3" /> {t("wl.clear_all")}
             </button>
@@ -335,12 +334,12 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
                         {totalMin % 60}
                         <span className="text-lg text-fg-3">m</span>
                     </div>
-                    <div className="mt-1 font-mono text-[10px] text-fg-3">~{Math.max(1, Math.ceil(totalMin / 60 / 2))} {t("wl.weekends")}</div>
+                    <div className="mt-1 font-mono text-[11px] text-fg-3">~{Math.max(1, Math.ceil(totalMin / 60 / 2))} {t("wl.weekends")}</div>
                 </div>
                 <div>
                     <div className="eyebrow mb-1">{t("ui.upcoming")}</div>
                     <div className="font-display text-[26px] leading-none text-accent-purple">{stats?.upcoming ?? 0}</div>
-                    <div className="mt-1 font-mono text-[10px] text-fg-3">{t("wl.release_pending")}</div>
+                    <div className="mt-1 font-mono text-[11px] text-fg-3">{t("wl.release_pending")}</div>
                 </div>
                 {/* Fourth cell: server-side roulette so it draws from the whole watchlist, not page 1. */}
                 <div>
@@ -364,7 +363,7 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
                         </m.span>
                     </button>
                     {rollError && (
-                        <div className="mt-1 font-mono text-[10px] text-danger">{t("wl.wish_me_luck_empty")}</div>
+                        <div className="mt-1 font-mono text-[11px] text-danger">{t("wl.wish_me_luck_empty")}</div>
                     )}
                 </div>
             </div>
@@ -390,7 +389,7 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
                     className="min-w-0 flex-1 bg-transparent font-mono text-base text-fg placeholder:text-fg-3 focus:outline-none lg:text-xs"
                 />
                 {isSearching && (
-                    <span className="shrink-0 font-mono text-[10px] uppercase tracking-[0.08em] text-primary">
+                    <span className="shrink-0 font-mono text-[11px] uppercase tracking-[0.08em] text-primary">
                         {!indexData ? "…" : `${searchedItems.length} ${t("wl.search_matches")}`}
                     </span>
                 )}
@@ -432,7 +431,7 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
                     onClick={() => setShowFilters((v) => !v)}
                     aria-expanded={showFilters}
                     className={cn(
-                        "flex items-center gap-1.5 border px-2.5 py-1.5 font-mono text-[10px] uppercase tracking-[0.1em] transition-colors",
+                        "flex items-center gap-1.5 border px-2.5 py-1.5 font-mono text-[11px] uppercase tracking-[0.1em] transition-colors",
                         showFilters || extraFilterCount > 0
                             ? "border-primary text-primary"
                             : "border-border-2 text-fg-3 hover:border-fg-3 hover:text-fg-2"
@@ -555,7 +554,7 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
                             >
                                 {t("ui.prev")}
                             </button>
-                            <span className="font-mono text-[10px] uppercase tracking-[0.1em] text-fg-3">
+                            <span className="font-mono text-[11px] uppercase tracking-[0.1em] text-fg-3">
                                 {t("ui.page")} {page} / {Math.ceil(data.total / LIMIT)}
                             </span>
                             <button

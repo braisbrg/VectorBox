@@ -11,7 +11,7 @@ import { getLetterboxdUrl, getMovieDetail, setWatchlist } from "@/lib/api";
 import { InspectorPoster } from "@/components/inspector-parts";
 import { useLanguage } from "@/components/language-provider";
 import { useDialogA11y } from "@/hooks/useDialogA11y";
-import { cn, fmtRuntime, localizedOverview, localizedTitle } from "@/lib/utils";
+import { cn, fmtRuntime, genreLabel, localizedOverview, localizedTitle } from "@/lib/utils";
 
 export interface QuickLookFilm {
     tmdb_id: number;
@@ -109,7 +109,7 @@ export function QuickLook({ film, context, onClose }: QuickLookProps) {
                         )}
                     >
                         <div className="flex items-center justify-between border-b border-border-2 px-4 py-3">
-                            <span className="font-display text-[10px] uppercase tracking-[0.2em] text-fg-3">
+                            <span className="font-display text-[11px] uppercase tracking-[0.2em] text-fg-3">
                                 quick-look · <span className="text-primary">{CONTEXT_LABEL[context]}</span>
                             </span>
                             <button onClick={onClose} aria-label={t("ui.close")} className="-m-1 flex size-7 items-center justify-center text-fg-3 transition-colors hover:text-primary">
@@ -121,16 +121,16 @@ export function QuickLook({ film, context, onClose }: QuickLookProps) {
                             <InspectorPoster tmdbId={film.tmdb_id} title={displayTitle} posterUrl={film.poster_url} vectorboxScore={film.q} sizes="128px" className="w-28 shrink-0 sm:w-32" />
                             <div className="min-w-0 flex-1">
                                 <h2 id="quick-look-title" className="font-display text-xl uppercase leading-tight tracking-tight text-fg">{displayTitle}</h2>
-                                <div className="mt-1 font-mono text-[10px] text-fg-3">
+                                <div className="mt-1 font-mono text-[11px] text-fg-3">
                                     {film.year || "????"}{runtimeStr ? ` · ${runtimeStr}` : ""}
                                 </div>
                                 {(director || detail?.imdb_rating != null || detail?.user_state?.is_watched) && (
-                                    <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[10px] text-fg-2">
+                                    <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] text-fg-2">
                                         {director && <span>dir. {director}</span>}
                                         {detail?.imdb_rating != null && <span className="text-fg-3">IMDb {detail.imdb_rating}</span>}
                                         {detail?.metacritic_rating != null && <span className="text-fg-3">Meta {detail.metacritic_rating}</span>}
                                         {detail?.user_state?.is_watched && (
-                                            <span className="inline-flex items-center gap-1 border border-border-2 px-1.5 py-0.5 text-[9px] uppercase text-primary">
+                                            <span className="inline-flex items-center gap-1 border border-border-2 px-1.5 py-0.5 text-[10px] uppercase text-primary">
                                                 <Check size={10} /> {t("ql.already_seen")}
                                                 {detail.user_state.rating != null ? ` · ${detail.user_state.rating}★` : ""}
                                             </span>
@@ -140,20 +140,20 @@ export function QuickLook({ film, context, onClose }: QuickLookProps) {
                                 {genres.length > 0 && (
                                     <div className="mt-2 flex flex-wrap gap-1">
                                         {genres.slice(0, 4).map((g) => (
-                                            <span key={g} className="border border-border-2 px-1.5 py-0.5 text-[9px] uppercase tracking-wide text-fg-3">{g}</span>
+                                            <span key={g} className="border border-border-2 px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-fg-3">{genreLabel(g, t)}</span>
                                         ))}
                                     </div>
                                 )}
                                 {detail?.streaming_providers && detail.streaming_providers.length > 0 && (
                                     <div className="mt-2 flex flex-wrap items-center gap-1">
-                                        <span className="font-mono text-[9px] uppercase tracking-widest text-fg-3">{t("ql.on")}</span>
+                                        <span className="font-mono text-[10px] uppercase tracking-widest text-fg-3">{t("ql.on")}</span>
                                         {detail.streaming_providers.slice(0, 4).map((p) => (
-                                            <span key={p} className="border border-primary bg-primary/10 px-1.5 py-0.5 font-mono text-[9px] lowercase text-primary">{p}</span>
+                                            <span key={p} className="border border-primary bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] lowercase text-primary">{p}</span>
                                         ))}
                                     </div>
                                 )}
                                 {film.contextLine && (
-                                    <div className="mt-2 border border-dashed border-border-2 bg-bg-3 px-2 py-1.5 font-mono text-[10px] text-primary">
+                                    <div className="mt-2 border border-dashed border-border-2 bg-bg-3 px-2 py-1.5 font-mono text-[11px] text-primary">
                                         {film.contextLine}
                                     </div>
                                 )}
@@ -162,7 +162,7 @@ export function QuickLook({ film, context, onClose }: QuickLookProps) {
                                 )}
                                 {detail?.user_state?.review?.trim() && (
                                     <div className="mt-2.5 border-l-2 border-primary bg-bg-3 px-2.5 py-2">
-                                        <div className="mb-1 font-mono text-[9px] uppercase tracking-widest text-primary">
+                                        <div className="mb-1 font-mono text-[10px] uppercase tracking-widest text-primary">
                                             {t("ql.your_review")}
                                         </div>
                                         <p className="line-clamp-3 font-mono text-[11px] leading-relaxed text-fg-2">
@@ -170,12 +170,12 @@ export function QuickLook({ film, context, onClose }: QuickLookProps) {
                                         </p>
                                     </div>
                                 )}
-                                {detail?.tagline && <p className="mt-2 font-mono text-[10px] text-primary">“{detail.tagline}”</p>}
+                                {detail?.tagline && <p className="mt-2 font-mono text-[11px] text-primary">“{detail.tagline}”</p>}
                             </div>
                         </div>
 
                         <div className="grid grid-cols-2 gap-2 border-t border-border-2 p-4">
-                            {saveFailed && <p role="alert" className="col-span-2 font-mono text-[10px] text-danger">{t("ui.action_failed")}</p>}
+                            {saveFailed && <p role="alert" className="col-span-2 font-mono text-[11px] text-danger">{t("ui.action_failed")}</p>}
                             {needsAuth ? (
                                 <Link href="/register" onClick={onClose} className="flex min-h-[40px] items-center justify-center border border-primary bg-primary px-3 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.05em] text-primary-ink">
                                     {t("ql.sign_up")}
@@ -195,7 +195,7 @@ export function QuickLook({ film, context, onClose }: QuickLookProps) {
                             <a href={getLetterboxdUrl(film.tmdb_id)} target="_blank" rel="noopener noreferrer" className="flex min-h-[40px] items-center justify-center border border-border-2 px-3 py-2 font-mono text-[11px] uppercase tracking-[0.05em] text-fg transition-colors hover:border-primary hover:text-primary">
                                 letterboxd ↗
                             </a>
-                            <Link href={`/movie/${film.tmdb_id}`} onClick={onClose} className="col-span-2 flex min-h-[40px] items-center justify-center border border-border-2 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.1em] text-fg-2 transition-colors hover:border-primary hover:text-primary">
+                            <Link href={`/movie/${film.tmdb_id}`} onClick={onClose} className="col-span-2 flex min-h-[40px] items-center justify-center border border-border-2 px-3 py-2 font-mono text-[11px] uppercase tracking-[0.1em] text-fg-2 transition-colors hover:border-primary hover:text-primary">
                                 {t("ql.full_page")}
                             </Link>
                         </div>

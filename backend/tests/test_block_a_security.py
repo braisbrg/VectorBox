@@ -88,28 +88,16 @@ def test_validate_pg_identifier_rejects_unsafe_values(bad_ident):
         restore_manager.validate_pg_identifier(bad_ident, "database")
 
 
-def test_restore_postgres_uses_psql_variable_not_interpolation(monkeypatch, tmp_path):
-    monkeypatch.setattr(restore_manager, "PG_HOST", "postgres")
-    monkeypatch.setattr(restore_manager, "PG_PORT", "5432")
-    monkeypatch.setattr(restore_manager, "PG_USER", "vectorbox_user")
-    monkeypatch.setattr(restore_manager, "PG_DB", "vectorbox")
+def test_restore_refuses_an_unsafe_database_name_before_running_anything(monkeypatch, tmp_path):
+    """The name goes quoted into ALTER DATABASE, so only the allowlist stands between it and SQL.
 
-    calls = []
-
-    def fake_run(cmd, **kwargs):
-        calls.append(cmd)
-        return SimpleNamespace(returncode=0)
-
-    monkeypatch.setattr(restore_manager.subprocess, "run", fake_run)
-    sql_path = tmp_path / "dump.sql"
-    sql_path.write_text("-- empty", encoding="utf-8")
-
-    assert restore_manager.restore_postgres(sql_path, dry_run=False) is True
-    assert len(calls) == 2
-    kill_cmd = calls[0]
-    assert "target_db=vectorbox" in kill_cmd
-    assert ":'target_db'" in kill_cmd[-1]
-    assert "'vectorbox'" not in kill_cmd[-1]
+    Until 2026-12-22 this checked the text of a psql command that was itself a syntax error; that
+    the restore works is now tested against Postgres in test_restore_integration.py.
+    """
+    monkeypatch.setattr(restore_manager, "PG_DB", 'vectorbox"; DROP DATABASE postgres;--')
+    monkeypatch.setattr(restore_manager.subprocess, "run", lambda *a, **k: pytest.fail("ran a command"))
+    with pytest.raises(ValueError):
+        restore_manager.restore_postgres(tmp_path / "dump.sql")
 
 
 def test_safe_extract_zip_blocks_zip_slip(tmp_path):

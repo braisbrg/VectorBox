@@ -42,7 +42,7 @@ export function FeedFilterSheet({
     return (
         <>
             <FilterFab count={streamingProviders.length} onClick={() => setOpen(true)} aboveTabBar />
-            <BottomSheet open={open} onClose={() => setOpen(false)} ariaLabel="Filters">
+            <BottomSheet open={open} onClose={() => setOpen(false)} ariaLabel={t("ui.filters")}>
                 <div className="flex items-center justify-between border-b border-border-2 px-5 pb-3">
                     <span className="text-xs font-bold uppercase tracking-widest text-primary">SYS_CONSOLE</span>
                     <div className="size-2 animate-pulse bg-primary" />

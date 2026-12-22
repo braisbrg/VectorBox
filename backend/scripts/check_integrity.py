@@ -88,19 +88,22 @@ async def run(sample=500, vectors=True, repair=False):
         if offset is None:
             break
 
+    # A point with no row: a seed cut between its two writes leaves one, and it has no text to check.
+    orphans = set(payloads) - {m.tmdb_id for m in movies}
     sure, shared, slugs = uri_audit(movies)
     problems = payload_problems(movies, payloads)
     summary = {
         "uris": {"sure": len(sure), "shared": len(shared), "slug": len(slugs)},
         "payload": dict(collections.Counter(kind for _, kind, _ in problems)),
         "payload_points": len({t for t, _, _ in problems}),
+        "orphan_points": len(orphans),
     }
 
     drifted = []
     if vectors:
         from services.embedding_service import embedding_text, get_model
         by_tmdb = {m.tmdb_id: m for m in movies}
-        others = sorted(t for t in dense if t not in library)
+        others = sorted(t for t in dense if t not in library and t not in orphans)
         rng = np.random.default_rng()
         picked = sorted(library & set(dense)) + [
             int(t) for t in rng.choice(others, size=min(sample, len(others)), replace=False)]
@@ -128,7 +131,8 @@ async def run(sample=500, vectors=True, repair=False):
                 qm.PointVectors(id=t, vector={"": encoded[t].tolist()}) for t, _ in drifted[s:s + 256]])
         summary["repaired"] = {"payload_points": len(bad), "vectors": len(drifted)}
 
-    summary["ok"] = not sure and not shared and not slugs and (
+    await qd.aclose()
+    summary["ok"] = not sure and not shared and not slugs and not orphans and (
         repair or (not problems and not drifted))
     return summary
 

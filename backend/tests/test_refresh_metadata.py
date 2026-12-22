@@ -171,6 +171,21 @@ async def test_refresh_persists_all_tmdb_fields():
 
 
 @pytest.mark.asyncio
+async def test_a_postponed_film_gets_its_new_date():
+    """Found 2026-12-22: the refresh re-read the dates stored when the film was added, never TMDB's,
+    so a postponed film kept its first date and left "upcoming" on a day it did not open."""
+    movie = _make_movie(is_upcoming=True, release_dates={"ES": "2026-12-04"}, release_date_es=date(2026, 12, 4))
+    payload = _full_tmdb_payload()
+    payload["release_dates"] = {"results": [
+        {"iso_3166_1": "ES", "release_dates": [{"type": 3, "release_date": "2099-03-01T00:00:00.000Z"}]},
+    ]}
+
+    assert await refresh_movie(movie, _StubTMDB(payload), _StubOMDb(_full_omdb_response())) is True
+    assert movie.release_date_es == date(2099, 3, 1)
+    assert movie.is_upcoming is True
+
+
+@pytest.mark.asyncio
 async def test_refresh_skips_na_omdb_fields():
     """OMDb returns "N/A" for missing data — never persist that as a real value.
     Existing values must also be preserved (don't downgrade a row that had data)."""

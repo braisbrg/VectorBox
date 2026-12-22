@@ -10,8 +10,8 @@ import { useQuery } from "@tanstack/react-query";
 import { getWhy } from "@/lib/api";
 import { useContextualBack } from "@/lib/use-back";
 import { SubScreenHeader } from "@/components/shell/sub-screen-header";
-import { useLanguage } from "@/components/language-provider";
-import { TridentBar, AnchorList, NeighborList, ClusterCard } from "@/components/why-breakdown";
+import { useLanguage, useLocalFields } from "@/components/language-provider";
+import { TridentBar, auteurNote, AnchorList, NeighborList, ClusterCard } from "@/components/why-breakdown";
 import { cn } from "@/lib/utils";
 
 const fmtDur = (m?: number) => (m ? `${m}min` : "");
@@ -22,9 +22,11 @@ export default function WhyPage({ params }: { params: Promise<{ id: string }> })
     const goBack = useContextualBack();
     const { t } = useLanguage();
 
+    const localFields = useLocalFields();
     const { data: why, isLoading, error, refetch } = useQuery({
         queryKey: ["why", tmdbId],
         queryFn: () => getWhy(tmdbId),
+        select: localFields,
         staleTime: 10 * 60 * 1000,
     });
 
@@ -66,7 +68,7 @@ export default function WhyPage({ params }: { params: Promise<{ id: string }> })
             text: "text-accent-purple",
             v: why.trident.auteur,
             active: why.signals_present?.auteur ?? why.trident.auteur > 0,
-            label: why.auteur ? `${why.auteur.name.toLowerCase()} · ${why.auteur.note}` : t("why2.no_auteur"),
+            label: why.auteur ? `${why.auteur.name.toLowerCase()} · ${auteurNote(why.auteur.films_rated, t)}` : t("why2.no_auteur"),
         },
         {
             k: "crowd",
@@ -83,14 +85,14 @@ export default function WhyPage({ params }: { params: Promise<{ id: string }> })
             <SubScreenHeader crumb="crumbs.why" fallback="/feed" />
             <button
                 onClick={goBack}
-                className="hidden border border-border-2 px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.1em] text-fg-2 transition-colors hover:border-primary hover:text-primary lg:inline-block"
+                className="hidden border border-border-2 px-2.5 py-1 font-mono text-[11px] uppercase tracking-[0.1em] text-fg-2 transition-colors hover:border-primary hover:text-primary lg:inline-block"
             >
                 {t("ui.back")}
             </button>
 
             <div className="flex flex-wrap items-end justify-between gap-4 border-b-2 border-primary pb-4">
                 <div>
-                    <div className="font-display text-[9px] uppercase tracking-[0.2em] text-primary">{t("why2.breakdown")}</div>
+                    <div className="font-display text-[10px] uppercase tracking-[0.2em] text-primary">{t("why2.breakdown")}</div>
                     <h1 className="mt-1.5 font-display text-4xl uppercase tracking-[-0.02em] text-fg md:text-5xl">{why.title}</h1>
                     <div className="mt-1 font-mono text-[11px] text-fg-3">
                         {[why.director, why.year, fmtDur(why.runtime)].filter(Boolean).join(" · ")}
@@ -101,7 +103,7 @@ export default function WhyPage({ params }: { params: Promise<{ id: string }> })
                         Q{q ? Math.round(q) : "—"}
                     </div>
                     {why.rank != null && why.rank_pool != null && (
-                        <div className="mt-1 font-mono text-[10px] tracking-[0.1em] text-fg-3">
+                        <div className="mt-1 font-mono text-[11px] tracking-[0.1em] text-fg-3">
                             RANK {why.rank}/{why.rank_pool}
                         </div>
                     )}
@@ -169,7 +171,7 @@ export default function WhyPage({ params }: { params: Promise<{ id: string }> })
                                         {qb.passes_min_vbs ? t("why2.passes") : t("why2.below_floor")}
                                     </span>
                                 </div>
-                                <div className="grid grid-cols-2 gap-2 text-[10px] text-fg-2">
+                                <div className="grid grid-cols-2 gap-2 text-[11px] text-fg-2">
                                     <div>
                                         Letterboxd ({Math.round(qb.sources.letterboxd.weight * 100)}%):{" "}
                                         <b className="text-fg">{qb.sources.letterboxd.rating != null ? `${qb.sources.letterboxd.rating.toFixed(2)}★` : "—"}</b>

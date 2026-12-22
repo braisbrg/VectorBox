@@ -152,7 +152,7 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
                             <ChevronDown className={cn("size-4 transition-transform", collapsed && "-rotate-90")} />
                         </button>
                         {titlePrefix}
-                        <h3 className="font-display text-lg uppercase tracking-tight text-fg md:text-xl">{localTitle}</h3>
+                        <h2 className="font-display text-lg uppercase tracking-tight text-fg md:text-xl">{localTitle}</h2>
                         {showReroll && (
                             <button
                                 onClick={handleReroll}
@@ -185,7 +185,7 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
                                 }}
                                 disabled={isRerolling}
                                 className={cn(
-                                    "border border-border-2 px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-fg-3 transition-colors hover:border-primary hover:text-primary",
+                                    "border border-border-2 px-2 py-0.5 font-mono text-[11px] uppercase tracking-wider text-fg-3 transition-colors hover:border-primary hover:text-primary",
                                     isRerolling && "cursor-not-allowed opacity-50",
                                 )}
                                 title={t("ui.next_cluster")}
@@ -193,7 +193,7 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
                                 [ REROLL ]
                             </button>
                         )}
-                        {rerollFailed && <span role="alert" className="font-mono text-[10px] text-danger">{t("ui.action_failed")}</span>}
+                        {rerollFailed && <span role="alert" className="font-mono text-[11px] text-danger">{t("ui.action_failed")}</span>}
                     </div>
                     {!collapsed && (
                         <div className="hidden gap-2 md:flex">

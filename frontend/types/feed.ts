@@ -10,6 +10,9 @@ export interface Contributor {
     score?: number;
     director?: string;
     actor?: string;
-    release_badge?: string;
-    release_note?: string;
+    region?: string | null;
+    release_date?: string | null;
+    original_out?: boolean;
+    service?: string;
+    days_left?: number;
 }

@@ -178,18 +178,18 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                                 {film.poster_path && (
                                     <Image src={getTMDBImageUrl(film.poster_path, "w154")} alt={film.title} fill sizes="80px" className="object-cover" />
                                 )}
-                                <span className="absolute left-0 top-0 bg-primary px-[5px] py-[2px] font-display text-[10px] font-bold text-primary-ink">
+                                <span className="absolute left-0 top-0 bg-primary px-[5px] py-[2px] font-display text-[11px] font-bold text-primary-ink">
                                     {slot + 1}
                                 </span>
-                                <span className="absolute right-0 top-0 bg-black/85 px-[5px] py-[2px] font-display text-[10px] text-fg">×</span>
+                                <span className="absolute right-0 top-0 bg-black/85 px-[5px] py-[2px] font-display text-[11px] text-fg">×</span>
                             </div>
-                            <div className="mt-1 w-20 truncate font-mono text-[10px] leading-tight text-fg-2">{film.title}</div>
+                            <div className="mt-1 w-20 truncate font-mono text-[11px] leading-tight text-fg-2">{film.title}</div>
                         </button>
                     );
                 })}
                 <div className="flex min-w-[180px] flex-1 flex-col justify-between px-2 py-1">
                     <div>
-                        <div className={cn("font-display text-[10px] uppercase tracking-[0.15em]", blends ? "text-primary" : "text-fg-3")}>
+                        <div className={cn("font-display text-[11px] uppercase tracking-[0.15em]", blends ? "text-primary" : "text-fg-3")}>
                             {blends ? t("mlt2.blend") : t("mlt2.blend_hint")}
                         </div>
                         {blends && (
@@ -199,7 +199,7 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                                         <div key={s.tmdb_id} className="flex-1" style={{ background: `hsl(${(s.tmdb_id * 47) % 360}, 60%, 55%)` }} />
                                     ))}
                                 </div>
-                                <div className="mt-1 font-mono text-[10px] text-fg-3">
+                                <div className="mt-1 font-mono text-[11px] text-fg-3">
                                     {blendMode === "rrf"
                                         ? `${t("mlt2.blend_meta_rrf")} ${seeds.length} ${t("mlt2.blend_meta2")}`
                                         : `${t("mlt2.blend_meta")} ${seeds.length} ${t("mlt2.blend_meta2")}`}
@@ -210,7 +210,7 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                     <button
                         onClick={() => setSeeds([])}
                         disabled={seeds.length === 0}
-                        className="self-end border border-border-2 px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.1em] text-fg-2 transition-colors hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:text-fg-3"
+                        className="self-end border border-border-2 px-2.5 py-1 font-mono text-[11px] uppercase tracking-[0.1em] text-fg-2 transition-colors hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:text-fg-3"
                     >
                         {t("mlt2.clear_all")}
                     </button>
@@ -268,7 +268,7 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                                             </div>
                                             <div className="min-w-0 flex-1">
                                                 <div className={cn("truncate font-mono text-xs", isPicked ? "text-primary" : "text-fg")}>{movie.title}</div>
-                                                <div className="truncate font-mono text-[10px] text-fg-3">
+                                                <div className="truncate font-mono text-[11px] text-fg-3">
                                                     {[movie.year, movie.director].filter(Boolean).join(" · ")}
                                                 </div>
                                             </div>
@@ -299,10 +299,10 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                                                     </div>
                                                 )}
                                             </div>
-                                            <div className={cn("mt-1 truncate font-mono text-[10px] leading-tight", isPicked ? "text-primary" : "text-fg-2")}>
+                                            <div className={cn("mt-1 truncate font-mono text-[11px] leading-tight", isPicked ? "text-primary" : "text-fg-2")}>
                                                 {movie.title}
                                             </div>
-                                            <div className="truncate font-mono text-[9px] text-fg-3">
+                                            <div className="truncate font-mono text-[10px] text-fg-3">
                                                 {[movie.year, movie.director].filter(Boolean).join(" · ")}
                                             </div>
                                         </button>
@@ -321,7 +321,7 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                 <div>
                     <div className="mb-2 flex items-baseline justify-between">
                         <span className="font-display text-[11px] uppercase tracking-[0.18em] text-primary">{t("mlt2.recs")}</span>
-                        <span className="font-mono text-[9px] uppercase text-fg-3">
+                        <span className="font-mono text-[10px] uppercase text-fg-3">
                             {seeds.length === 0 ? t("mlt2.add_one") : `${t("mlt2.from_anchors")} ${seeds.length} ${t("mlt2.anchor_word")}`}
                         </span>
                     </div>
@@ -361,7 +361,7 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                                         i > 0 && "border-t border-dashed border-border-2"
                                     )}
                                 >
-                                    <span className="w-5 font-display text-[10px] text-fg-3">{String(i + 1).padStart(2, "0")}</span>
+                                    <span className="w-5 font-display text-[11px] text-fg-3">{String(i + 1).padStart(2, "0")}</span>
                                     <div className="poster-art relative h-[60px] w-10 shrink-0 border border-border-2">
                                         {f.poster_path && (
                                             <Image src={getTMDBImageUrl(f.poster_path, "w154")} alt={f.title} fill sizes="40px" className="object-cover" />
@@ -372,7 +372,7 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                                             {language === "es" && f.title_es ? f.title_es : f.title}{" "}
                                             <span className="text-fg-3">· {f.year}</span>
                                         </div>
-                                        <div className="mt-px font-mono text-[10px] text-fg-3">
+                                        <div className="mt-px font-mono text-[11px] text-fg-3">
                                             {f.similarity_score != null ? `${f.similarity_score}% ${t("mlt2.match_blend")}` : "—"}
                                         </div>
                                     </div>

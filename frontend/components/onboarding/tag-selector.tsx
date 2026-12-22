@@ -90,7 +90,7 @@ export function TagSelector({ value, onChange, compact = false }: TagSelectorPro
     return (
         <div className="space-y-3">
             {!compact && (
-                <div className="flex items-center gap-4 text-[10px] font-mono text-fg-3 uppercase tracking-widest">
+                <div className="flex items-center gap-4 text-[11px] font-mono text-fg-3 uppercase tracking-widest">
                     <span className="flex items-center gap-1">
                         <span className="size-2 border border-danger/60 bg-danger/20" />
                         {t("gonb.tag_avoid")}

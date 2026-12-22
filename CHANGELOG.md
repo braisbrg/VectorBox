@@ -10,6 +10,29 @@ not just what changed. Where a number appears, it was taken from the running sys
 
 ## [Unreleased]
 
+### Changed & Fixed
+- **Maintenance and backup scripts:**
+  - **Restoring a backup works.** `restore_manager.py` replayed the dump over the existing tables, every statement failed and it still reported success; it also deleted the live Qdrant collection before loading the new one. It now loads both copies aside, swaps them in only when they are whole, keeps the previous ones and exits 1 on failure. Tested against real Postgres and Qdrant servers, a broken dump included.
+  - `backup_manager.py` deletes its snapshot from the Qdrant server after downloading it (five of them held 1 GB) and names the archive `.zip` only once it is complete.
+  - **Release dates follow TMDB.** The refresh reused the dates stored when the film was added, so a postponed film kept its first one. Films without an IMDb id (518) are refreshed too.
+  - Letterboxd averages are asked for again after 30 days when MDBList had none (1,682 films) or the film is recent.
+  - The metadata refresh waits out a network cut. One of about 40 seconds had ended it at 658 of 21,903 films, and the run counted it as a success.
+  - A failed maintenance phase makes the run exit 1; it used to end as a success. One user's failure no longer spoils the re-cluster of those after them.
+  - Mood axes: an anchor title shared by several films means the best known one. "Solaris" was the 2002 remake.
+  - Scheduled jobs missed while the machine was asleep run when it wakes, and the neighbour table that group sync reads is rebuilt if Redis loses it.
+  - `setup -clean` asks before deleting the database.
+  - The maintenance run writes its log again: an import had raised the log level and the whole run was silent. Restores unpack into a folder of their own; with leftovers in the shared one, the older dump was the one restored.
+- **Accessibility and small text:**
+  - Text of 7 to 9.5 px is now 10 px, and text of 10 px is now 11 px (271 places, plus the shared classes).
+  - Dialogs, the accent picker, the error pages, four loading messages and the reason shown for a recommendation follow the chosen language; "Semantic Match" and six other labels were always in English.
+  - The "why this film" page is translated; it mixed in sentences the API writes in English.
+  - A taste cluster is no longer named with half a word ("Wh") when the model runs out of tokens.
+  - A signal that counts in the "why this film" percentages no longer reads "inactive".
+  - In Spanish, the sign-in and sign-up forms, release dates and "leaving soon" notices, genres, and the film titles on the profile, statistics, map and "why" pages are Spanish too.
+  - On desktop, filter sliders were 5 px tall to grab and icon buttons 22 px; both are 24 now, and the sliders have the square thumb and a visible track.
+  - Guest feed and onboarding have the headings and main region a screen reader navigates by, and Clerk's sign-in buttons show keyboard focus.
+- **`/robots.txt` and `/sitemap.xml` can be read by search engines.** Both answered with a redirect to `/login`.
+
 ## [3.3.0] — 2026-12-22
 
 **Upgrading:** back up first, run `alembic upgrade head` (seven new migrations) and rebuild both

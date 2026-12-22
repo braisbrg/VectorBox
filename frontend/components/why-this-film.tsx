@@ -3,7 +3,8 @@
 import { useQuery } from "@tanstack/react-query";
 import type { Contributor } from "@/types/feed";
 import { getWhy } from "@/lib/api";
-import { useLanguage } from "@/components/language-provider";
+import { useLanguage, useLocalFields } from "@/components/language-provider";
+import { contributorLabel, releaseText } from "@/lib/utils";
 import {
     TridentBar,
     NeighborMiniRow,
@@ -12,30 +13,25 @@ import {
     dominantReason,
 } from "@/components/why-breakdown";
 
-function sectionReason(sectionId?: string): string {
-    if (!sectionId) return "MATRIX GENERAL ALGORITHM";
-    if (sectionId.startsWith("because_you_watched")) return "Item-to-Item Semantic Similarity from Anchors";
-    if (sectionId === "niche_picks") return "Matches User Cluster Taste Profile";
-    if (sectionId === "picked_for_you") return "Hybrid RRF Signal Fusion Mechanism";
-    if (sectionId === "available_now") return "Streaming Availability Cross-reference";
-    if (sectionId === "hidden_gems") return "Algorithmically Detected Discovery Metrics";
-    if (sectionId.startsWith("watchlist")) return "User Curated Dataset";
-    if (sectionId === "auteur") return "Auteur/Director Affinity Calculation";
-    if (sectionId === "cult_actor") return "Actor Representation Calculation";
-    if (sectionId.includes("wildcard") || sectionId.includes("random")) return "Anti-Routine Parameter Matrix Injection";
-    return "STANDARD VECTORBOX MATCH";
+const SECTION_REASONS = ["because_you_watched", "niche_picks", "picked_for_you", "available_now", "hidden_gems", "auteur", "cult_actor", "wildcard"];
+
+function sectionReason(sectionId = ""): string {
+    if (sectionId.startsWith("watchlist")) return "hero.label_watchlist";
+    if (sectionId.includes("random")) return "sec_info.wildcard";
+    const known = SECTION_REASONS.find((id) => sectionId.startsWith(id));
+    return known ? `sec_info.${known}` : "why.no_signals";
 }
 
 const WEIGHTED = ["vibe", "auteur", "crowd", "cult_actor", "watchlist"];
 
 /** Legacy contributor-based rendering — fallback when /why is unavailable. */
 function ContributorFallback({ contributors, sectionId }: { contributors?: Contributor[]; sectionId?: string }) {
-    const { t } = useLanguage();
+    const { t, language } = useLanguage();
     if (!contributors || contributors.length === 0) {
         return (
-            <p className="mt-2 text-[10px] uppercase text-fg-2">
-                <span className="mr-2 text-primary opacity-80">LOGIC:</span>
-                {sectionReason(sectionId)}
+            <p className="mt-2 text-[11px] text-fg-2">
+                <span className="mr-2 text-primary">{t("hero.why_this")}</span>
+                {t(sectionReason(sectionId))}
             </p>
         );
     }
@@ -59,21 +55,21 @@ function ContributorFallback({ contributors, sectionId }: { contributors?: Contr
                     )}
                     {c.type === "upcoming" && (
                         <div className="space-y-0.5">
-                            <p className="text-xs text-primary">{c.release_badge}</p>
-                            {c.release_note && <p className="text-[11px] text-fg-3">{c.release_note}</p>}
+                            <p className="text-xs uppercase text-primary">{releaseText(c, t, language)?.badge}</p>
+                            <p className="text-[11px] text-fg-3">{releaseText(c, t, language)?.note}</p>
                         </div>
                     )}
                     {/* El inspector es el sitio con espacio para decir de QUÉ servicio
                         se va: en la carátula sólo cabe el nombre y los días. */}
                     {c.type === "leaving_soon" && (
                         <div className="space-y-0.5">
-                            <p className="text-xs text-warn">{c.label}</p>
-                            {c.release_note && <p className="text-[11px] text-fg-3">{c.release_note}</p>}
+                            <p className="text-xs text-warn">{t("release.leaving").replace("{x}", c.service ?? "")}</p>
+                            <p className="text-[11px] text-fg-3">{releaseText(c, t, language)?.note}</p>
                         </div>
                     )}
                     {WEIGHTED.includes(c.type) && (
                         <div className="flex items-center justify-between gap-2">
-                            <p className="text-xs text-primary">{c.label}</p>
+                            <p className="text-xs text-primary">{contributorLabel(c.label, t)}</p>
                             {contributors.filter((x) => WEIGHTED.includes(x.type)).length > 1 && (
                                 <p className="shrink-0 text-[11px] text-fg-3">{Math.round((c.score ?? 0) * 100)}%</p>
                             )}
@@ -99,9 +95,11 @@ interface WhyThisFilmProps {
  */
 export function WhyThisFilm({ tmdbId, contributors, sectionId }: WhyThisFilmProps) {
     const { t } = useLanguage();
+    const localFields = useLocalFields();
     const { data: why } = useQuery({
         queryKey: ["why", tmdbId],
         queryFn: () => getWhy(tmdbId),
+        select: localFields,
         staleTime: 10 * 60 * 1000,
         retry: 1,
     });

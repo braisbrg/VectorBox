@@ -12,7 +12,7 @@ import { GroupVibeResponse, GroupRecommendation, getGroupVibe, getTMDBImageUrl }
 import { resolveAccent, accentRgba, resolveDisplayFont } from "@/lib/accent";
 import { useLanguage } from "@/components/language-provider";
 import { useDialogA11y } from "@/hooks/useDialogA11y";
-import { cn } from "@/lib/utils";
+import { cn, genreLabel } from "@/lib/utils";
 
 const FORMATS = {
     story: { w: 1080, h: 1920, label: "story · 9:16" },
@@ -88,13 +88,13 @@ function pairwiseAgreement(recs: GroupRecommendation[], a: string, b: string): n
     return Math.min(96, Math.max(5, Math.round(96 - gap * 180)));
 }
 
-function topGenres(recs: GroupRecommendation[], n = 3): string[] {
+function topGenres(recs: GroupRecommendation[], t: (key: string) => string, n = 3): string[] {
     const freq = new Map<string, number>();
     for (const r of recs) for (const g of r.movie.genres ?? []) freq.set(g, (freq.get(g) ?? 0) + 1);
     return [...freq.entries()]
         .sort((x, y) => y[1] - x[1])
         .slice(0, n)
-        .map(([g]) => g.toLowerCase());
+        .map(([g]) => genreLabel(g, t).toLowerCase());
 }
 
 const meanScore = (r: GroupRecommendation) =>
@@ -102,7 +102,7 @@ const meanScore = (r: GroupRecommendation) =>
         ? r.contributors.reduce((s, c) => s + (c.score <= 1 ? c.score : c.score / 100), 0) / r.contributors.length
         : (r.similarity_score <= 1 ? r.similarity_score : r.similarity_score / 100);
 
-export function deriveGroupCard(data: GroupVibeResponse): GroupCardData {
+export function deriveGroupCard(data: GroupVibeResponse, t: (key: string) => string): GroupCardData {
     const members = data.members.map((m, i) => ({ tok: tokenLetter(i), h: `@${m.username}` }));
     const names = data.members.map((m) => m.username);
     const pairs: [string, string, number][] = [];
@@ -127,10 +127,10 @@ export function deriveGroupCard(data: GroupVibeResponse): GroupCardData {
             tone: filmTone(r.movie.title),
             poster: r.movie.poster_path ? getTMDBImageUrl(r.movie.poster_path, "w342") : null,
         }));
-    return { members, compat, pairs: pairs.slice(0, 6), overlap: topGenres(data.recommendations), films };
+    return { members, compat, pairs: pairs.slice(0, 6), overlap: topGenres(data.recommendations, t), films };
 }
 
-export function derivePairCard(data: GroupVibeResponse, you: string, peer: string): PairCardData {
+export function derivePairCard(data: GroupVibeResponse, you: string, peer: string, t: (key: string) => string): PairCardData {
     const iYou = data.members.findIndex((m) => m.username === you);
     const iPeer = data.members.findIndex((m) => m.username === peer);
     const a = { tok: tokenLetter(Math.max(iYou, 0)), h: `@${you}` };
@@ -179,7 +179,7 @@ export function derivePairCard(data: GroupVibeResponse, you: string, peer: strin
             }
         }
     }
-    return { a, b, match, overlap: topGenres(data.recommendations), shared, bridge };
+    return { a, b, match, overlap: topGenres(data.recommendations, t), shared, bridge };
 }
 
 // ---------- real poster loading (CORS-safe) ----------
@@ -596,7 +596,7 @@ export function ShareCardModal({
                 aria-label={title}
             >
                 <div className="flex items-center justify-between border-b border-border-2 px-4 py-3">
-                    <span className="font-display text-[10px] uppercase tracking-[0.2em] text-primary">{title}</span>
+                    <span className="font-display text-[11px] uppercase tracking-[0.2em] text-primary">{title}</span>
                     <div className="flex items-center gap-2">
                         {(Object.keys(FORMATS) as Fmt[]).map((f) => (
                             <button
@@ -604,7 +604,7 @@ export function ShareCardModal({
                                 onClick={() => setFmt(f)}
                                 aria-pressed={fmt === f}
                                 className={cn(
-                                    "border px-2 py-1 font-mono text-[10px] transition-colors",
+                                    "border px-2 py-1 font-mono text-[11px] transition-colors",
                                     fmt === f ? "border-primary bg-primary font-bold text-primary-ink" : "border-border-2 text-fg-2"
                                 )}
                             >
@@ -640,7 +640,7 @@ export function ShareCardModal({
 
 export function GroupCardModal({ data, onClose }: { data: GroupVibeResponse; onClose: () => void }) {
     const { t } = useLanguage();
-    const card = useMemo(() => deriveGroupCard(data), [data]);
+    const card = useMemo(() => deriveGroupCard(data, t), [data, t]);
     return (
         <ShareCardModal
             title={t("ui.group_match")}
@@ -676,7 +676,7 @@ export function PairCardModal({
     });
     useDialogA11y({ open: isLoading, onClose, containerRef: loadingRef });
     const source = pairData ?? data;
-    const card = useMemo(() => derivePairCard(source, you, peer), [source, you, peer]);
+    const card = useMemo(() => derivePairCard(source, you, peer, t), [source, you, peer, t]);
 
     if (isLoading) {
         return (

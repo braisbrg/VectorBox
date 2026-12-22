@@ -158,7 +158,7 @@ cp .env.example .env
 chmod +x setup.sh && ./setup.sh
 ```
 
-Add `-clean` / `--clean` for a fresh volume wipe.
+`-clean` / `--clean` starts from zero: it deletes the database and the vectors, after asking.
 
 ### Access
 
@@ -210,13 +210,11 @@ or it measures the rate limiter instead of the engine.
 
 ```bash
 docker compose exec backend python -m pytest -q                    # hermetic
-docker compose exec backend python scripts/verify_search_branches.py --repeat 3
+docker compose exec backend python -m pytest -q -m integration     # needs the stack, reaches OMDb
 ```
 
 The default suite touches no external service; the few that do are marked
-`integration` and deselected. `verify_search_branches.py` pins search behaviour
-using `forced_intent`, which bypasses the LLM entirely — so it is deterministic,
-repeatable, and free. Prefer it to anything that measures *through* the parser.
+`integration` and deselected.
 
 Three tests are contract guards, each closing a class of bug that fails in
 silence — something declared that never gets applied:

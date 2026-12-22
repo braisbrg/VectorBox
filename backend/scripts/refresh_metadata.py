@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_object_session
 
 from config import AsyncSessionLocal
 from models.database import Movie
+from services.movie_factory import extract_release_dates_map
 from services.omdb_client import OMDbClient, parse_oscar_wins, split_omdb_csv
 from services.tmdb_client import TMDBClient, extract_extended_tmdb_metadata
 
@@ -164,6 +165,8 @@ async def refresh_movie(movie: Movie, tmdb: TMDBClient, omdb: OMDbClient) -> boo
                 if (vb := omdb.score_row(movie)).score is not None:
                     movie.vectorbox_score = vb.score
 
+        if fresh_dates := extract_release_dates_map(tmdb_data):
+            movie.release_dates = fresh_dates
         if isinstance(rd := movie.release_dates, dict) and rd:
             if rd.get("ES"):
                 movie.release_date_es = _parse_iso_date(rd["ES"]) or movie.release_date_es

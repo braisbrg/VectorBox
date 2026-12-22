@@ -129,7 +129,7 @@ export function Landing() {
 
             {/* ── the one gesture ─────────────────────────────────────────── */}
             <section className="flex flex-1 flex-col items-center justify-center px-4 py-10 text-center sm:px-6">
-                <p className="font-display text-[9.5px] uppercase tracking-[0.22em] text-fg-3">
+                <p className="font-display text-[10px] uppercase tracking-[0.22em] text-fg-3">
                     {t("land.eyebrow")}
                 </p>
                 <h1 className="mt-5 max-w-[19ch] text-balance font-display text-[clamp(20px,3.1vw,36px)] font-bold uppercase leading-[1.1] tracking-[-0.045em]">
@@ -177,7 +177,7 @@ export function Landing() {
                             onClick={() => setMode("phrase")}
                             aria-pressed={phrase}
                             className={cn(
-                                "border px-2.5 py-1 font-display text-[10px] uppercase tracking-[0.05em] transition-colors",
+                                "border px-2.5 py-1 font-display text-[11px] uppercase tracking-[0.05em] transition-colors",
                                 phrase ? "border-primary text-primary" : "border-border-2 text-fg-2 hover:text-fg"
                             )}
                         >
@@ -187,13 +187,13 @@ export function Landing() {
                             onClick={() => setMode("title")}
                             aria-pressed={!phrase}
                             className={cn(
-                                "border px-2.5 py-1 font-display text-[10px] uppercase tracking-[0.05em] transition-colors",
+                                "border px-2.5 py-1 font-display text-[11px] uppercase tracking-[0.05em] transition-colors",
                                 !phrase ? "border-primary text-primary" : "border-border-2 text-fg-2 hover:text-fg"
                             )}
                         >
                             ⌕ {t("land.mode_title")}
                         </button>
-                        <span className="ml-1 max-w-full font-mono text-[10px] text-fg-3">
+                        <span className="ml-1 max-w-full font-mono text-[11px] text-fg-3">
                             {phrase ? t("land.hint_phrase") : t("land.hint_title")}
                         </span>
                     </div>
@@ -215,7 +215,7 @@ export function Landing() {
                                     }}
                                     aria-pressed={!own && slug === c.slug}
                                     className={cn(
-                                        "max-w-full truncate border px-2.5 py-1 font-mono text-[10px] transition-colors",
+                                        "max-w-full truncate border px-2.5 py-1 font-mono text-[11px] transition-colors",
                                         !own && slug === c.slug
                                             ? "border-primary text-primary"
                                             : "border-border-2 text-fg-3 hover:border-fg-3 hover:text-fg-2"
@@ -232,7 +232,7 @@ export function Landing() {
             {/* ── what the engine actually answered ───────────────────────── */}
             {phrase && (
                 <section className="shrink-0 border-t border-border-2 bg-bg-2 px-5 pb-4 pt-3.5">
-                    <div className="mb-2.5 flex items-center justify-center gap-3.5 font-display text-[9px] uppercase tracking-[0.18em] text-fg-3">
+                    <div className="mb-2.5 flex items-center justify-center gap-3.5 font-display text-[10px] uppercase tracking-[0.18em] text-fg-3">
                         <span>
                             {own ? t("land.results_own") : t("land.results")} ·{" "}
                             <b className="font-normal text-primary">
@@ -269,7 +269,7 @@ export function Landing() {
                                     <div key={i} className="aspect-[2/3] w-[122px] shrink-0 animate-pulse border border-border bg-bg-3" />
                                 ))}
                             </div>
-                            <p className="mt-3 text-center font-display text-[10px] uppercase tracking-[0.16em] text-fg-3">
+                            <p className="mt-3 text-center font-display text-[11px] uppercase tracking-[0.16em] text-fg-3">
                                 {t("land.st_load")}
                             </p>
                         </>
@@ -332,7 +332,7 @@ export function Landing() {
             {/* ── the ask, after the value ────────────────────────────────── */}
             <section className="grid shrink-0 border-t border-border-2 md:grid-cols-2">
                 <div className="flex flex-col items-start gap-2.5 p-5 md:border-r md:border-border-2">
-                    <span className="font-display text-[8.5px] uppercase tracking-[0.18em] text-primary">
+                    <span className="font-display text-[10px] uppercase tracking-[0.18em] text-primary">
                         {t("land.tier_guest")}
                     </span>
                     <p className="max-w-[46ch] font-mono text-[12px] leading-relaxed text-fg-2">
@@ -348,7 +348,7 @@ export function Landing() {
                         >
                             {t("land.cta_profile")}
                         </Link>
-                        <span className="font-mono text-[10px] text-fg-3">
+                        <span className="font-mono text-[11px] text-fg-3">
                             {t("land.cta_or")}{" "}
                             <Link href="/login" className="text-fg-2 transition-colors hover:text-primary">
                                 {t("land.signin")}
@@ -358,7 +358,7 @@ export function Landing() {
                 </div>
 
                 <div className="flex flex-col items-start gap-2.5 border-t border-border-2 p-5 md:border-t-0">
-                    <span className="font-display text-[8.5px] uppercase tracking-[0.18em] text-primary">
+                    <span className="font-display text-[10px] uppercase tracking-[0.18em] text-primary">
                         {t("land.tier_account")}
                     </span>
                     <p className="max-w-[46ch] font-mono text-[12px] leading-relaxed text-fg-2">
@@ -371,7 +371,7 @@ export function Landing() {
                         >
                             {t("land.cta_import")}
                         </Link>
-                        <span className="font-mono text-[10px] text-fg-3">{t("land.group")}</span>
+                        <span className="font-mono text-[11px] text-fg-3">{t("land.group")}</span>
                     </div>
                 </div>
             </section>

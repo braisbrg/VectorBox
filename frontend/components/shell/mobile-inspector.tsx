@@ -34,7 +34,7 @@ export function MobileInspector({
     const overview = movie ? localizedOverview(movie, language) : undefined;
 
     return (
-        <BottomSheet open={!!movie} onClose={onClose} ariaLabel={title || "Film details"}>
+        <BottomSheet open={!!movie} onClose={onClose} ariaLabel={title || t("aria.film_details")}>
             {movie && (
                 <>
                     <div className="flex items-center justify-between border-b border-border-2 px-5 pb-3">
@@ -64,7 +64,7 @@ export function MobileInspector({
                         <Link
                             href={`/movie/${movie.id}`}
                             onClick={onClose}
-                            className="block border border-border-2 px-3 py-2 text-center font-mono text-[10px] uppercase tracking-wider text-fg-2 transition-colors hover:border-primary hover:text-primary"
+                            className="block border border-border-2 px-3 py-2 text-center font-mono text-[11px] uppercase tracking-wider text-fg-2 transition-colors hover:border-primary hover:text-primary"
                         >
                             {t("ql.full_page")}
                         </Link>

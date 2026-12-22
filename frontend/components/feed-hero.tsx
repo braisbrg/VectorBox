@@ -7,10 +7,10 @@ import Link from "next/link";
 import Image from "next/image";
 import { Check, Loader2 } from "lucide-react";
 import { dominantReason } from "@/components/why-breakdown";
-import { useLanguage } from "@/components/language-provider";
+import { useLanguage, useLocalFields } from "@/components/language-provider";
 import { getWhy, setWatchlist, getTMDBImageUrl, getLetterboxdUrl, type FeedItem } from "@/lib/api";
 import type { Contributor } from "@/types/feed";
-import { cn, fmtRuntime, localizedOverview, localizedTitle, roundedQ } from "@/lib/utils";
+import { cn, contributorLabel, fmtRuntime, localizedOverview, localizedTitle, roundedQ } from "@/lib/utils";
 
 type Translate = (key: string) => string;
 
@@ -20,13 +20,13 @@ function contributorReason(c: Contributor | undefined, t: Translate): string | u
     if (c.director) return t("hero.reason_director").replace("{x}", c.director);
     if (c.actor) return t("hero.reason_actor").replace("{x}", c.actor);
     if (c.cluster_name) return t("hero.reason_cluster").replace("{x}", c.cluster_name);
-    return c.label || undefined;
+    return contributorLabel(c.label, t);
 }
 
 function HeroLeg({ label, value, valueCls }: { label: string; value: string; valueCls?: string }) {
     return (
         <div className="flex flex-col gap-0.5">
-            <span className="font-display text-[9px] uppercase tracking-[0.18em] text-fg-3">{label}</span>
+            <span className="font-display text-[10px] uppercase tracking-[0.18em] text-fg-3">{label}</span>
             <span className={cn("font-semibold text-fg", valueCls)}>{value}</span>
         </div>
     );
@@ -50,9 +50,11 @@ export function FeedHero({ item, onSkip }: { item: FeedItem; onSkip: () => void 
     const displayOverview = localizedOverview(item, language);
     const rt = fmtRuntime(item.runtime, false);
 
+    const localFields = useLocalFields();
     const { data: why } = useQuery({
         queryKey: ["why", item.id],
         queryFn: () => getWhy(item.id),
+        select: localFields,
         staleTime: 10 * 60 * 1000,
         retry: 1,
         enabled: Boolean(isSignedIn),
@@ -119,7 +121,7 @@ export function FeedHero({ item, onSkip }: { item: FeedItem; onSkip: () => void 
             </Link>
 
             <div className="relative flex min-w-0 flex-col gap-2.5 py-1.5">
-                <div className="flex items-center gap-2 font-display text-[10px] uppercase tracking-[0.2em] text-primary">
+                <div className="flex items-center gap-2 font-display text-[11px] uppercase tracking-[0.2em] text-primary">
                     {why?.rank != null && <span className="bg-primary px-1.5 py-0.5 font-bold text-primary-ink">#{why.rank}</span>}
                     {t("hero.tonight")}
                 </div>
@@ -175,7 +177,7 @@ export function FeedHero({ item, onSkip }: { item: FeedItem; onSkip: () => void 
                             {saving ? <Loader2 className="size-3.5 animate-spin" /> : onWatchlist ? <Check className="size-3.5" /> : null}
                             {onWatchlist ? t("hero.on_watchlist") : t("hero.add_watchlist")}
                         </button>
-                        {saveFailed && <p role="alert" className="max-w-[200px] font-mono text-[10px] text-danger">{t("ui.action_failed")}</p>}
+                        {saveFailed && <p role="alert" className="max-w-[200px] font-mono text-[11px] text-danger">{t("ui.action_failed")}</p>}
                         <Link href={`/why/${item.id}`} className={actionCls}>
                             {t("hero.why_link")}
                         </Link>

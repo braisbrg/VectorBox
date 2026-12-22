@@ -106,19 +106,19 @@ export function InspectorProviders({
     return (
         <div className={cn("space-y-1.5", className)}>
             {showHeader && (
-                <div className="text-[10px] font-bold uppercase tracking-widest text-fg-3">
+                <div className="text-[11px] font-bold uppercase tracking-widest text-fg-3">
                     {">"} {t("insp.available_on")}
                     {countryCode ? ` · ${countryCode}` : ""}
                 </div>
             )}
             <div className="flex flex-wrap gap-1">
                 {providers.slice(0, max).map((p) => (
-                    <span key={p} className="border border-border-2 bg-bg-2 px-1.5 py-0.5 font-mono text-[10px] lowercase text-fg-2">
+                    <span key={p} className="border border-border-2 bg-bg-2 px-1.5 py-0.5 font-mono text-[11px] lowercase text-fg-2">
                         {p}
                     </span>
                 ))}
             </div>
-            {showJustWatch && <p className="text-[9px] normal-case text-fg-3">{t("insp.justwatch")}</p>}
+            {showJustWatch && <p className="text-[10px] normal-case text-fg-3">{t("insp.justwatch")}</p>}
         </div>
     );
 }
@@ -162,7 +162,7 @@ export function InspectorActions({
                     className={cn(btnCls, "hover:border-primary hover:text-primary")}
                 >
                     {actionLoading === "watchlist" ? <Loader2 className="size-3.5 animate-spin" /> : saved ? <Check className="size-3.5" /> : <Bookmark className="size-3.5" />}
-                    <span className="text-[10px] font-bold uppercase tracking-widest">
+                    <span className="text-[11px] font-bold uppercase tracking-widest">
                         {">"} {t(saved ? "ql.on_watchlist" : "insp.watchlist")}
                     </span>
                 </button>
@@ -174,7 +174,7 @@ export function InspectorActions({
                     className={cn(btnCls, "hover:border-primary hover:text-primary")}
                 >
                     {actionLoading === "watched" ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}
-                    <span className="text-[10px] font-bold uppercase tracking-widest">
+                    <span className="text-[11px] font-bold uppercase tracking-widest">
                         {">"} {t("insp.mark_watched")}
                     </span>
                 </button>
@@ -186,12 +186,12 @@ export function InspectorActions({
                     className={cn(btnCls, "hover:border-danger hover:text-danger")}
                 >
                     {actionLoading === "rejected" ? <Loader2 className="size-3.5 animate-spin" /> : <X className="size-3.5" />}
-                    <span className="text-[10px] font-bold uppercase tracking-widest">
+                    <span className="text-[11px] font-bold uppercase tracking-widest">
                         {">"} {t("insp.not_interested")}
                     </span>
                 </button>
             )}
-            {failedId === tmdbId && <p role="alert" className="text-[10px] text-danger">{t("ui.action_failed")}</p>}
+            {failedId === tmdbId && <p role="alert" className="text-[11px] text-danger">{t("ui.action_failed")}</p>}
         </div>
     );
 }

@@ -9,6 +9,7 @@ import { Providers } from "./providers";
 import { LanguageProvider } from "@/components/language-provider";
 import { AuthBridge } from "@/components/auth-bridge";
 import { clerkAcidAppearance } from "@/lib/clerk-appearance";
+import { clerkSpanish } from "@/lib/clerk-spanish";
 import { isLanguage, type Language } from "@/lib/i18n";
 
 // ACID system is mono-only: IBM Plex Mono is the workhorse (body/UI), Martian
@@ -116,7 +117,7 @@ export default async function RootLayout({
                 />
             </head>
             <body suppressHydrationWarning className={`font-mono antialiased min-h-screen bg-background text-foreground overflow-x-clip selection:bg-primary selection:text-[color:var(--primary-ink)]`}>
-                <ClerkProvider appearance={clerkAcidAppearance}>
+                <ClerkProvider appearance={clerkAcidAppearance} localization={initialLanguage === "es" ? clerkSpanish : {}}>
                     <AuthBridge />
                     <LazyMotion features={domAnimation}>
                         <MotionConfig reducedMotion="user">

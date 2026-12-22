@@ -16,7 +16,7 @@ export default function TryLayout({ children }: { children: React.ReactNode }) {
                     <Wordmark />
                 </Link>
                 <div className="flex items-center gap-2 sm:gap-3">
-                    <span className="hidden font-mono text-[10px] uppercase tracking-[0.1em] text-fg-3 md:inline">
+                    <span className="hidden font-mono text-[11px] uppercase tracking-[0.1em] text-fg-3 md:inline">
                         {t("try.guest_mode")}
                     </span>
                     {/* Toggle and sign-in hidden on phones: the header measured 474px
@@ -27,13 +27,13 @@ export default function TryLayout({ children }: { children: React.ReactNode }) {
                     </div>
                     <Link
                         href="/login"
-                        className="hidden border border-border-2 px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.1em] text-fg-2 transition-colors hover:border-primary hover:text-primary sm:inline-block"
+                        className="hidden border border-border-2 px-3 py-1.5 font-mono text-[11px] uppercase tracking-[0.1em] text-fg-2 transition-colors hover:border-primary hover:text-primary sm:inline-block"
                     >
                         {t("explore.signin")}
                     </Link>
                     <Link
                         href="/register"
-                        className="whitespace-nowrap bg-primary px-3 py-1.5 font-display text-[10px] font-bold uppercase tracking-[0.1em] text-primary-ink"
+                        className="whitespace-nowrap bg-primary px-3 py-1.5 font-display text-[11px] font-bold uppercase tracking-[0.1em] text-primary-ink"
                     >
                         {t("explore.create")}
                     </Link>

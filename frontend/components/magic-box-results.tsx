@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import { getTMDBImageUrl } from "@/lib/api";
-import { cn, localizedTitle, roundedQ } from "@/lib/utils";
+import { cn, genreLabel, localizedTitle, roundedQ } from "@/lib/utils";
 
 export interface SearchResult {
     movie_id: number;
@@ -106,7 +106,7 @@ export const SUGGESTION_KEYS = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => `mb.sug_${n}`
 
 export function Kbd({ k }: { k: string }) {
     return (
-        <span className="border border-border-2 bg-bg-3 px-[5px] py-px font-display text-[9px] tracking-[0.05em] text-fg-2">
+        <span className="border border-border-2 bg-bg-3 px-[5px] py-px font-display text-[10px] tracking-[0.05em] text-fg-2">
             {k}
         </span>
     );
@@ -147,7 +147,7 @@ export function MagicBoxTitleResults({
                             {directorCard.name.charAt(0)}
                         </span>
                     )}
-                    <span className="font-display text-[10px] uppercase tracking-[0.12em] text-primary">{t("mb.director")}</span>
+                    <span className="font-display text-[11px] uppercase tracking-[0.12em] text-primary">{t("mb.director")}</span>
                     <span className="min-w-0 flex-1 truncate font-mono text-[13px] text-fg">{directorCard.name}</span>
                     <span className="font-mono text-[11px] text-fg-3">{directorCard.film_count} {t("director.count")}</span>
                     <span className="font-display text-sm text-fg-3 transition-colors group-hover:text-primary">→</span>
@@ -175,7 +175,7 @@ export function MagicBoxTitleResults({
                                     <button
                                         type="button"
                                         onClick={() => onSelectDirector(r.director!)}
-                                        className="relative z-20 block max-w-full truncate text-left font-mono text-[10px] text-fg-3 hover:text-primary hover:underline"
+                                        className="relative z-20 block max-w-full truncate text-left font-mono text-[11px] text-fg-3 hover:text-primary hover:underline"
                                     >
                                         {r.director}
                                     </button>
@@ -231,14 +231,14 @@ export function MagicBoxVibeResults({
                 <div className="flex flex-wrap gap-1.5">
                     {chips.map((c) => (
                         <span key={c.key + c.value} className="flex items-center border border-border-2 bg-bg-3 font-mono text-[11px]">
-                            <span className="bg-primary px-[7px] py-[3px] font-display text-[9px] font-bold tracking-[0.1em] text-primary-ink">{c.key}</span>
+                            <span className="bg-primary px-[7px] py-[3px] font-display text-[10px] font-bold tracking-[0.1em] text-primary-ink">{c.key}</span>
                             <span className="px-[7px] py-[3px] text-fg">{c.value}</span>
                             {c.clears.length > 0 && isSignedIn && (
                                 <button
                                     type="button"
                                     onClick={() => onRemoveChip(c)}
                                     aria-label={t("aria.remove_filter").replace("{k}", c.key)}
-                                    className="inline-flex min-h-[24px] min-w-[24px] items-center justify-center border-l border-border-2 px-[7px] py-[3px] text-[10px] text-fg-3 transition-colors hover:text-danger"
+                                    className="inline-flex min-h-[24px] min-w-[24px] items-center justify-center border-l border-border-2 px-[7px] py-[3px] text-[11px] text-fg-3 transition-colors hover:text-danger"
                                 >
                                     ×
                                 </button>
@@ -267,7 +267,7 @@ export function MagicBoxVibeResults({
                     return (
                         <div key={r.movie_id} className="contents">
                             {r.outside_filters && !results[i - 1]?.outside_filters && (
-                                <div className="sticky top-0 z-10 -mx-1 mb-1 mt-3 border-y border-primary bg-bg-3 px-2 py-1.5 font-mono text-[10px] leading-snug text-primary">
+                                <div className="sticky top-0 z-10 -mx-1 mb-1 mt-3 border-y border-primary bg-bg-3 px-2 py-1.5 font-mono text-[11px] leading-snug text-primary">
                                     {t(`mb.relaxed_${relaxedFilter ?? r.outside_filters}`)}
                                 </div>
                             )}
@@ -279,7 +279,7 @@ export function MagicBoxVibeResults({
                                     i === active ? "border-l-[3px] border-l-primary bg-bg-2" : "border-l-[3px] border-l-transparent"
                                 )}
                             >
-                                <span className="w-5 font-display text-[10px] text-fg-3">{String(i + 1).padStart(2, "0")}</span>
+                                <span className="w-5 font-display text-[11px] text-fg-3">{String(i + 1).padStart(2, "0")}</span>
                                 <div className="poster-art relative h-[54px] w-9 shrink-0 border border-border-2">
                                     {r.poster_path && <Image src={getTMDBImageUrl(r.poster_path, "w154")} alt={r.title} fill sizes="36px" className="object-cover" />}
                                 </div>
@@ -287,9 +287,9 @@ export function MagicBoxVibeResults({
                                     <div className="truncate font-mono text-[13px] text-fg">
                                         {localizedTitle(r, language)} <span className="text-fg-3">· {r.year}{r.runtime ? ` · ${r.runtime}m` : ""}</span>
                                     </div>
-                                    <div className="mt-0.5 truncate font-mono text-[10px] text-fg-3">
+                                    <div className="mt-0.5 truncate font-mono text-[11px] text-fg-3">
                                         {r.outside_filters && <span className="mr-1.5 text-primary">{t(`mb.outside_${r.outside_filters}`)}</span>}
-                                        {r.ai_reason || (r.genres || []).slice(0, 3).join(" · ").toLowerCase()}
+                                        {r.ai_reason || (r.genres || []).slice(0, 3).map((g) => genreLabel(g, t)).join(" · ").toLowerCase()}
                                     </div>
                                 </div>
                                 <div className="text-right">

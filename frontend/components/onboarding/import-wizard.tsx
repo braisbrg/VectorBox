@@ -50,7 +50,7 @@ function Stepper({ current }: { current: Step }) {
                 <div
                     key={s}
                     className={cn(
-                        "flex items-center gap-1.5 border px-2.5 py-1 font-display text-[10px] uppercase tracking-[0.1em]",
+                        "flex items-center gap-1.5 border px-2.5 py-1 font-display text-[11px] uppercase tracking-[0.1em]",
                         i === idx
                             ? "border-primary bg-primary text-primary-ink"
                             : i < idx
@@ -366,7 +366,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                                 ) : (
                                     <>
                                         <p className="font-mono text-sm text-fg-2">{t("wiz.drop")}</p>
-                                        <p className="font-mono text-[10px] uppercase tracking-[0.08em] text-fg-3">
+                                        <p className="font-mono text-[11px] uppercase tracking-[0.08em] text-fg-3">
                                             {t("wiz.drop_hint")}
                                         </p>
                                     </>
@@ -379,11 +379,11 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                             <div>
                                 <div className="flex items-center gap-2">
                                     <span className="font-mono text-xs text-fg">{t("wiz.rss_auto")}</span>
-                                    <span className="bg-primary px-1.5 py-0.5 font-display text-[8px] font-bold uppercase tracking-[0.12em] text-primary-ink">
+                                    <span className="bg-primary px-1.5 py-0.5 font-display text-[10px] font-bold uppercase tracking-[0.12em] text-primary-ink">
                                         {t("wiz.recommended")}
                                     </span>
                                 </div>
-                                <p className="mt-0.5 font-mono text-[10px] text-fg-3">
+                                <p className="mt-0.5 font-mono text-[11px] text-fg-3">
                                     {t("wiz.rss_auto_note")}
                                 </p>
                             </div>
@@ -415,7 +415,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                                 {zipConflict.reason === "stale_zip" && file && (
                                     <button
                                         onClick={() => uploadMutation.mutate({ f: file, force: true })}
-                                        className="border border-primary px-3 py-1 text-[10px] uppercase tracking-[0.08em] text-primary hover:bg-primary hover:text-primary-ink"
+                                        className="border border-primary px-3 py-1 text-[11px] uppercase tracking-[0.08em] text-primary hover:bg-primary hover:text-primary-ink"
                                     >
                                         {t("wiz.force_upload")}
                                     </button>
@@ -443,7 +443,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                         {saveError === "tags" && <p role="alert" className="mt-2 font-mono text-[11px] text-danger">{t("ui.action_failed")}</p>}
                     </div>
                     <div className="flex items-center justify-between">
-                        <span className="font-mono text-[10px] text-fg-3">
+                        <span className="font-mono text-[11px] text-fg-3">
                             {activeTagCount > 0 ? `${t("wiz.filters_active")}: ${activeTagCount}` : t("wiz.skip_all")}
                         </span>
                         <button
@@ -476,7 +476,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                             transition={{ duration: 0.3, ease: "easeOut" }}
                         />
                     </div>
-                    <div className="mt-1.5 flex justify-between font-mono text-[10px] uppercase tracking-[0.1em] text-fg-3">
+                    <div className="mt-1.5 flex justify-between font-mono text-[11px] uppercase tracking-[0.1em] text-fg-3">
                         <span>{taskError ? t("wiz.status_error") : taskStatus?.status || t("wiz.status_starting")}</span>
                         <span className="font-display text-primary">{taskStatus?.progress || 0}%</span>
                     </div>
@@ -489,7 +489,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                                     setTaskId(null);
                                     setStep("import");
                                 }}
-                                className="border border-border-2 px-3 py-1.5 font-mono text-[10px] uppercase text-fg-2 hover:border-primary hover:text-primary"
+                                className="border border-border-2 px-3 py-1.5 font-mono text-[11px] uppercase text-fg-2 hover:border-primary hover:text-primary"
                             >
                                 {t("wiz.retry_import")}
                             </button>

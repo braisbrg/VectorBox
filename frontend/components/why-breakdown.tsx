@@ -27,7 +27,7 @@ export function TridentBar({ trident, height = 10, showLabels = true }: { triden
                 )}
             </div>
             {showLabels && (
-                <div className="mt-1.5 flex flex-wrap gap-x-3 font-display text-[9px] lowercase tracking-[0.05em]">
+                <div className="mt-1.5 flex flex-wrap gap-x-3 font-display text-[10px] lowercase tracking-[0.05em]">
                     {[
                         { k: "vibe", v: trident.vibe, c: "text-primary" },
                         { k: "auteur", v: trident.auteur, c: "text-accent-purple" },
@@ -140,14 +140,14 @@ export function NeighborStrip({
                         {n.poster_url && (
                             <Image src={getTMDBImageUrl(n.poster_url, "w154")} alt={n.title} fill sizes={`${w}px`} className="object-cover" />
                         )}
-                        <div className="absolute right-0 top-0 bg-primary px-1 py-px font-display text-[9px] font-bold text-primary-ink">
+                        <div className="absolute right-0 top-0 bg-primary px-1 py-px font-display text-[10px] font-bold text-primary-ink">
                             d{n.dist.toFixed(2)}
                         </div>
                     </div>
                     {showMeta && (
                         <>
-                            <div className="mt-1 line-clamp-2 font-mono text-[10px] leading-tight text-fg transition-colors group-hover:text-primary">{n.title}</div>
-                            <div className="font-mono text-[9px] text-fg-3">{n.year}</div>
+                            <div className="mt-1 line-clamp-2 font-mono text-[11px] leading-tight text-fg transition-colors group-hover:text-primary">{n.title}</div>
+                            <div className="font-mono text-[10px] text-fg-3">{n.year}</div>
                         </>
                     )}
                 </Link>
@@ -174,7 +174,7 @@ export function ClusterPill({ cluster }: { cluster: WhyBreakdown["cluster"] }) {
     if (!cluster) return null;
     return (
         <div className="border border-dashed border-border-2 bg-bg-3 px-2 py-1.5">
-            <div className="font-display text-[9px] uppercase tracking-[0.1em] text-fg-3">{t("why.cluster_pill")} #{cluster.id}</div>
+            <div className="font-display text-[10px] uppercase tracking-[0.1em] text-fg-3">{t("why.cluster_pill")} #{cluster.id}</div>
             <div className="mt-0.5 font-mono text-[11px] text-fg-2">{cluster.name}</div>
         </div>
     );
@@ -209,7 +209,7 @@ export function ContributionCards({ why }: { why: WhyBreakdown }) {
             text: "text-accent-purple",
             note: why.auteur ? (
                 <>
-                    <b>{why.auteur.name}</b> — {why.auteur.note}.
+                    <b>{why.auteur.name}</b> — {auteurNote(why.auteur.films_rated, t)}.
                 </>
             ) : (
                 <>{t("why2.no_auteur")}</>
@@ -232,22 +232,37 @@ export function ContributionCards({ why }: { why: WhyBreakdown }) {
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             {cards.map((c) => (
                 <div key={c.k} className={cn("border-t-2 bg-bg-3 px-3 py-2.5", c.border)}>
-                    <div className={cn("font-display text-[9px] uppercase tracking-[0.15em]", c.text)}>
+                    <div className={cn("font-display text-[10px] uppercase tracking-[0.15em]", c.text)}>
                         {c.k} · {c.active ? t("why2.signal_active") : t("why2.signal_off")}
                     </div>
                     <div className="mt-1 font-display text-2xl tracking-[-0.02em] text-fg">
                         {Math.round(c.pct * 100)}%
                     </div>
-                    <div className="mt-1 font-mono text-[10px] leading-snug text-fg-2">{c.note}</div>
+                    <div className="mt-1 font-mono text-[11px] leading-snug text-fg-2">{c.note}</div>
                 </div>
             ))}
         </div>
     );
 }
 
+type Translate = (key: string) => string;
+
+/** Both sentences come from the numbers: the API's own `note` and `reason` are English. */
+export const auteurNote = (films: number, t: Translate) =>
+    t(films === 1 ? "why2.auteur_film" : "why2.auteur_films").replace("{n}", String(films));
+
+function anchorReason(a: WhyAnchor, language: string, t: Translate): string {
+    if ((a.watch_count ?? 0) > 1) return t("why2.seen_times").replace("{n}", String(a.watch_count));
+    if (a.rating == null) return t("why2.liked");
+    const month = a.watched_date
+        ? ` · ${new Date(a.watched_date).toLocaleDateString(language, { month: "short", year: "numeric", timeZone: "UTC" })}`
+        : "";
+    return t("why2.rated").replace("{n}", String(a.rating)) + month;
+}
+
 // ============= ANCHOR LIST (D2/D3) =============
 export function AnchorList({ anchors, posterW = 28 }: { anchors: WhyAnchor[]; posterW?: number }) {
-    const { t } = useLanguage();
+    const { t, language } = useLanguage();
     if (!anchors.length) return <div className="font-mono text-[11px] text-fg-3">{t("why2.no_anchors")}</div>;
     return (
         <div className="flex flex-col">
@@ -265,15 +280,15 @@ export function AnchorList({ anchors, posterW = 28 }: { anchors: WhyAnchor[]; po
                         <div className="truncate font-mono text-[11px] text-fg">
                             {a.title} <span className="text-fg-3">· {a.year}</span>
                         </div>
-                        <div className="mt-px font-mono text-[10px] text-fg-3">{a.reason}</div>
+                        <div className="mt-px font-mono text-[11px] text-fg-3">{anchorReason(a, language, t)}</div>
                     </div>
-                    <div className="font-display text-[10px] tracking-[0.05em] text-primary">
+                    <div className="font-display text-[11px] tracking-[0.05em] text-primary">
                         {a.rating != null ? `${a.rating}★` : "♥"}
                     </div>
                     <div className="h-1 w-[60px] border border-border-2 bg-bg-3">
                         <div className="h-full bg-primary" style={{ width: `${a.weight * 100}%` }} />
                     </div>
-                    <div className="w-8 text-right font-display text-[9px] text-fg-2">{Math.round(a.weight * 100)}%</div>
+                    <div className="w-8 text-right font-display text-[10px] text-fg-2">{Math.round(a.weight * 100)}%</div>
                 </Link>
             ))}
         </div>
@@ -282,7 +297,8 @@ export function AnchorList({ anchors, posterW = 28 }: { anchors: WhyAnchor[]; po
 
 // ============= NEIGHBOR LIST (D3, with distance bars) =============
 export function NeighborList({ neighbors }: { neighbors: WhyNeighbor[] }) {
-    if (!neighbors.length) return <div className="font-mono text-[11px] text-fg-3">no embedding neighbors available.</div>;
+    const { t } = useLanguage();
+    if (!neighbors.length) return <div className="font-mono text-[11px] text-fg-3">{t("why2.no_neighbors")}</div>;
     return (
         <div className="flex flex-col">
             {neighbors.map((n, i) => (
@@ -292,17 +308,17 @@ export function NeighborList({ neighbors }: { neighbors: WhyNeighbor[] }) {
                     href={`/movie/${n.tmdb_id}`}
                     className={cn("group flex items-center gap-3 py-2 transition-colors hover:bg-bg-2", i > 0 && "border-t border-dashed border-border-2")}
                 >
-                    <div className="w-[18px] font-display text-[10px] text-fg-3">{String(i + 1).padStart(2, "0")}</div>
+                    <div className="w-[18px] font-display text-[11px] text-fg-3">{String(i + 1).padStart(2, "0")}</div>
                     <PMicro posterUrl={n.poster_url} title={n.title} w={32} />
                     <div className="min-w-0 flex-1">
                         <div className="truncate font-mono text-xs text-fg transition-colors group-hover:text-primary">{n.title}</div>
-                        <div className="font-mono text-[10px] text-fg-3">{n.year}</div>
+                        <div className="font-mono text-[11px] text-fg-3">{n.year}</div>
                     </div>
                     <div className="w-20">
                         <div className="relative h-1 border border-border-2 bg-bg-3">
                             <div className="absolute inset-y-0 left-0 bg-primary" style={{ width: `${Math.max(0, 1 - n.dist) * 100}%` }} />
                         </div>
-                        <div className="mt-0.5 text-right font-display text-[9px] text-fg-2">d {n.dist.toFixed(2)}</div>
+                        <div className="mt-0.5 text-right font-display text-[10px] text-fg-2">d {n.dist.toFixed(2)}</div>
                     </div>
                 </Link>
             ))}
@@ -312,19 +328,20 @@ export function NeighborList({ neighbors }: { neighbors: WhyNeighbor[] }) {
 
 // ============= CLUSTER CARD (D2/D3) =============
 export function ClusterCard({ cluster }: { cluster: WhyBreakdown["cluster"] }) {
+    const { t } = useLanguage();
     if (!cluster) return null;
     return (
         <div className="border border-primary bg-bg-2 p-3.5">
-            <div className="font-display text-[9px] uppercase tracking-[0.2em] text-primary">cluster #{cluster.id}</div>
+            <div className="font-display text-[10px] uppercase tracking-[0.2em] text-primary">{t("why.cluster_pill")} #{cluster.id}</div>
             <div className="mt-1.5 font-display text-lg tracking-[-0.01em] text-fg">{cluster.name}</div>
             <div className="mt-3 grid grid-cols-2 gap-3">
                 <div>
                     <div className="font-display text-2xl text-primary">{cluster.movie_count}</div>
-                    <div className="font-mono text-[9px] uppercase tracking-[0.1em] text-fg-3">films in your library</div>
+                    <div className="font-mono text-[10px] uppercase tracking-[0.1em] text-fg-3">{t("why2.library_films")}</div>
                 </div>
                 <div>
                     <div className="font-display text-2xl text-fg">{cluster.avg_rating?.toFixed(1) ?? "—"}</div>
-                    <div className="font-mono text-[9px] uppercase tracking-[0.1em] text-fg-3">avg ★</div>
+                    <div className="font-mono text-[10px] uppercase tracking-[0.1em] text-fg-3">{t("why2.avg")} ★</div>
                 </div>
             </div>
         </div>
@@ -338,7 +355,7 @@ export function BreakdownCta({ tmdbId, className }: { tmdbId: number; className?
         <Link
             href={`/why/${tmdbId}`}
             className={cn(
-                "block w-full border border-border-2 bg-transparent px-2 py-1.5 text-center font-mono text-[10px] uppercase tracking-[0.1em] text-fg-2 transition-colors hover:border-primary hover:text-primary",
+                "block w-full border border-border-2 bg-transparent px-2 py-1.5 text-center font-mono text-[11px] uppercase tracking-[0.1em] text-fg-2 transition-colors hover:border-primary hover:text-primary",
                 className
             )}
         >

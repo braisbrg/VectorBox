@@ -42,6 +42,7 @@ function Invoke-Compose {
 
 # 1. Limpieza de seguridad / Deep Clean
 if ($clean) {
+    if ((Read-Host "This deletes the database and the vectors. Type DELETE to go on") -cne "DELETE") { exit 1 }
     Write-Host "🧹 performing DEEP SYSTEM CLEAN (Nuclear Option)..." -ForegroundColor Magenta
     try {
         Invoke-Compose down -v --remove-orphans

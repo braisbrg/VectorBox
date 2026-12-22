@@ -366,6 +366,8 @@ export interface WhyAnchor {
     rating?: number;
     weight: number;
     reason: string;
+    watch_count?: number;
+    watched_date?: string | null;
     poster_url?: string | null;
 }
 

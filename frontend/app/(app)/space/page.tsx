@@ -14,7 +14,7 @@ import { getSpace, SpacePoint } from "@/lib/api";
 import { QuickLook, QuickLookFilm } from "@/components/quick-look";
 import { YouHubTabs } from "@/components/you-hub-tabs";
 import { resolveAccent, resolveDisplayFont } from "@/lib/accent";
-import { useLanguage } from "@/components/language-provider";
+import { useLanguage, useLocalFields } from "@/components/language-provider";
 import { cn } from "@/lib/utils";
 import { buildModel, clamp01, drawSpaceFrame, easeOutCubic, type Model, type SpaceView, type WorldPoint } from "@/lib/space-canvas";
 
@@ -28,7 +28,8 @@ function zoomViewAt(V: SpaceView, ax: number, ay: number, targetK: number) {
 
 export default function SpacePage() {
     const { t } = useLanguage();
-    const { data, isLoading, isError, refetch } = useQuery({ queryKey: ["space"], queryFn: getSpace, staleTime: 10 * 60 * 1000 });
+    const localFields = useLocalFields();
+    const { data, isLoading, isError, refetch } = useQuery({ queryKey: ["space"], queryFn: getSpace, select: localFields, staleTime: 10 * 60 * 1000 });
 
     const wrapRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -276,7 +277,7 @@ export default function SpacePage() {
             <div className="space-y-5 pt-6">
                 <YouHubTabs />
                 <div className="flex items-center justify-center py-24 font-mono text-xs uppercase tracking-widest text-fg-3">
-                    PROJECTING_TASTE_MAP…
+                    {t("ui.loading")}
                 </div>
             </div>
         );
@@ -319,7 +320,7 @@ export default function SpacePage() {
                 {/* HUD */}
                 <div className="pointer-events-none absolute left-3 top-3">
                     <h1 className="font-display text-sm uppercase tracking-tight text-fg">{t("space2.title")}</h1>
-                    <div className="mt-0.5 font-mono text-[9px] uppercase tracking-[0.15em] text-fg-3">
+                    <div className="mt-0.5 font-mono text-[10px] uppercase tracking-[0.15em] text-fg-3">
                         {data.total} · {data.clusters.length} · {t("space2.hud")}
                     </div>
                 </div>
@@ -344,7 +345,7 @@ export default function SpacePage() {
                     ))}
                 </div>
                 {/* legend */}
-                <div className="pointer-events-none absolute bottom-3 left-3 flex gap-3 font-mono text-[9px] uppercase tracking-[0.1em] text-fg-3">
+                <div className="pointer-events-none absolute bottom-3 left-3 flex gap-3 font-mono text-[10px] uppercase tracking-[0.1em] text-fg-3">
                     <span className="flex items-center gap-1.5">
                         <span className="size-2 bg-fg-2" /> {t("space2.seen")}
                     </span>
@@ -364,7 +365,7 @@ export default function SpacePage() {
                         onClick={() => flyToCluster(null)}
                         aria-pressed={focusCluster == null}
                         className={cn(
-                            "border px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.05em] transition-colors",
+                            "border px-2.5 py-1 font-mono text-[11px] uppercase tracking-[0.05em] transition-colors",
                             focusCluster == null
                                 ? "border-primary bg-primary font-bold text-primary-ink"
                                 : "border-border-2 text-fg-2 hover:border-fg-3"
@@ -379,7 +380,7 @@ export default function SpacePage() {
                             aria-pressed={focusCluster === c.id}
                             title={`${data.points.filter((p) => p.cluster_id === c.id && p.seen).length}/${data.points.filter((p) => p.cluster_id === c.id).length} ${t("space2.seen")}`}
                             className={cn(
-                                "border px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.05em] transition-colors",
+                                "border px-2.5 py-1 font-mono text-[11px] uppercase tracking-[0.05em] transition-colors",
                                 focusCluster === c.id
                                     ? "border-primary bg-primary font-bold text-primary-ink"
                                     : "border-border-2 text-fg-2 hover:border-fg-3"
@@ -394,7 +395,7 @@ export default function SpacePage() {
                     <span className="eyebrow">
                         {focusCluster != null ? `${t("space2.nearest_in")} #${focusCluster}` : t("space2.nearest_centroid")}
                     </span>
-                    <span className="font-display text-[10px] text-fg-3">{nearest.length}</span>
+                    <span className="font-display text-[11px] text-fg-3">{nearest.length}</span>
                 </div>
                 <div className="space-y-0">
                     {nearest.map((p, i) => (
@@ -408,23 +409,23 @@ export default function SpacePage() {
                         >
                             <div className="poster-art relative h-[42px] w-7 shrink-0 border border-border-2">
                                 {p.q != null && (
-                                    <span className="absolute inset-x-0 bottom-0 bg-black/85 text-center font-display text-[7px] text-primary">
+                                    <span className="absolute inset-x-0 bottom-0 bg-black/85 text-center font-display text-[10px] text-primary">
                                         Q{Math.round(p.q)}
                                     </span>
                                 )}
                             </div>
                             <div className="min-w-0 flex-1">
                                 <div className="truncate font-mono text-[11px] text-fg">{p.title}</div>
-                                <div className="font-mono text-[9px] text-fg-3">
+                                <div className="font-mono text-[10px] text-fg-3">
                                     {p.year}
                                     {p.cluster_id != null ? ` · #${p.cluster_id}` : ""}
                                 </div>
                             </div>
-                            <span className="font-display text-[9px] text-fg-2">d {p.d2.toFixed(2)}</span>
+                            <span className="font-display text-[10px] text-fg-2">d {p.d2.toFixed(2)}</span>
                         </button>
                     ))}
                     {nearest.length === 0 && (
-                        <p className="py-3 font-mono text-[10px] leading-relaxed text-fg-3">{t("space2.empty")}</p>
+                        <p className="py-3 font-mono text-[11px] leading-relaxed text-fg-3">{t("space2.empty")}</p>
                     )}
                 </div>
 
@@ -435,13 +436,13 @@ export default function SpacePage() {
                         rehacer el alta — ?step=import salta al paso que importa. */}
                     <Link
                         href="/import?step=import"
-                        className="block border border-border-2 px-2.5 py-2 font-mono text-[10px] uppercase tracking-[0.08em] text-fg-2 transition-colors hover:border-primary hover:text-primary"
+                        className="block border border-border-2 px-2.5 py-2 font-mono text-[11px] uppercase tracking-[0.08em] text-fg-2 transition-colors hover:border-primary hover:text-primary"
                     >
                         {t("space2.recal")}
                     </Link>
                     <Link
                         href="/onboarding"
-                        className="block border border-border-2 px-2.5 py-2 font-mono text-[10px] uppercase tracking-[0.08em] text-fg-2 transition-colors hover:border-primary hover:text-primary"
+                        className="block border border-border-2 px-2.5 py-2 font-mono text-[11px] uppercase tracking-[0.08em] text-fg-2 transition-colors hover:border-primary hover:text-primary"
                     >
                         {t("space2.rate_more")}
                     </Link>

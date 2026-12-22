@@ -36,7 +36,7 @@ function SegmentedOptionRow<T extends number | null>({
 }) {
     return (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <span className="w-[92px] font-mono text-[10px] uppercase tracking-[0.08em] text-fg-3">{label}</span>
+            <span className="w-[92px] font-mono text-[11px] uppercase tracking-[0.08em] text-fg-3">{label}</span>
             <div className="flex border border-border-2">
                 {options.map((o) => (
                     <button
@@ -44,7 +44,7 @@ function SegmentedOptionRow<T extends number | null>({
                         onClick={() => onChange(o.v)}
                         aria-pressed={value === o.v}
                         className={cn(
-                            "border-r border-border-2 px-2.5 py-1 font-mono text-[10px] transition-colors last:border-r-0",
+                            "border-r border-border-2 px-2.5 py-1 font-mono text-[11px] transition-colors last:border-r-0",
                             value === o.v ? "bg-primary font-bold text-primary-ink" : "text-fg-3 hover:text-fg",
                         )}
                     >
@@ -167,7 +167,7 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                     {handles.map((h, i) => (
                         <span key={h} className="inline-flex items-center border border-border-2 bg-bg-3 font-mono text-[11px]">
                             <span
-                                className="px-[7px] py-[4px] font-display text-[10px] font-bold tracking-[0.05em] text-black"
+                                className="px-[7px] py-[4px] font-display text-[11px] font-bold tracking-[0.05em] text-black"
                                 style={{ background: tokenColor(i) }}
                             >
                                 {tokenLetter(i)}
@@ -183,7 +183,7 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                                             forcedLb.has(h) ? t("grp.source_lbxd_title") : t("grp.source_auto_title")
                                         }
                                         className={cn(
-                                            "border-l border-border-2 px-[7px] py-[4px] font-display text-[9px] uppercase tracking-[0.05em] transition-colors",
+                                            "border-l border-border-2 px-[7px] py-[4px] font-display text-[10px] uppercase tracking-[0.05em] transition-colors",
                                             forcedLb.has(h) ? "text-primary" : "text-fg-3 hover:text-fg-2"
                                         )}
                                     >
@@ -198,7 +198,7 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                                     </button>
                                 </>
                             ) : (
-                                <span className="border-l border-dashed border-border-2 px-[7px] py-[4px] text-[9px] uppercase text-fg-3">{t("ui.you_label")}</span>
+                                <span className="border-l border-dashed border-border-2 px-[7px] py-[4px] text-[10px] uppercase text-fg-3">{t("ui.you_label")}</span>
                             )}
                         </span>
                     ))}
@@ -217,7 +217,7 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                                 placeholder={t("grp.paste")}
                                 className="w-32 bg-transparent font-mono text-base text-fg placeholder:text-fg-3 focus:outline-none lg:text-[11px]"
                             />
-                            <span className="font-display text-[9px] text-fg-3">↵</span>
+                            <span className="font-display text-[10px] text-fg-3">↵</span>
                         </form>
                     )}
                     <div className="flex-1" />
@@ -234,13 +234,13 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                 {handles.length >= 2 && (
                     <div className="mt-3 space-y-2 border-t border-dashed border-border-2 pt-3">
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                            <span className="w-[92px] font-mono text-[10px] uppercase tracking-[0.08em] text-fg-3">{t("grp.favours")}</span>
+                            <span className="w-[92px] font-mono text-[11px] uppercase tracking-[0.08em] text-fg-3">{t("grp.favours")}</span>
                             <div className="flex border border-border-2">
                                 <button
                                     onClick={() => setFocus(null)}
                                     aria-pressed={focus === null}
                                     className={cn(
-                                        "border-r border-border-2 px-2.5 py-1 font-mono text-[10px] transition-colors",
+                                        "border-r border-border-2 px-2.5 py-1 font-mono text-[11px] transition-colors",
                                         focus === null ? "bg-primary font-bold text-primary-ink" : "text-fg-3 hover:text-fg"
                                     )}
                                 >
@@ -253,7 +253,7 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                                         aria-pressed={focus === h}
                                         title={t("grp.lean_title").replace("{x}", h)}
                                         className={cn(
-                                            "flex items-center gap-1.5 border-r border-border-2 px-2.5 py-1 font-mono text-[10px] transition-colors last:border-r-0",
+                                            "flex items-center gap-1.5 border-r border-border-2 px-2.5 py-1 font-mono text-[11px] transition-colors last:border-r-0",
                                             focus === h ? "bg-primary font-bold text-primary-ink" : "text-fg-2 hover:text-fg"
                                         )}
                                     >
@@ -303,7 +303,7 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                             ]}
                         />
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                            <span className="w-[92px] font-mono text-[10px] uppercase tracking-[0.08em] text-fg-3">{t("grp.providers")}</span>
+                            <span className="w-[92px] font-mono text-[11px] uppercase tracking-[0.08em] text-fg-3">{t("grp.providers")}</span>
                             <div className="flex flex-wrap gap-1">
                                 {getProvidersForCountry(countryCode).map((p) => {
                                     const on = providerFilter.has(p.name);
@@ -320,7 +320,7 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                                                 })
                                             }
                                             className={cn(
-                                                "border px-2 py-1 font-mono text-[10px] lowercase transition-colors",
+                                                "border px-2 py-1 font-mono text-[11px] lowercase transition-colors",
                                                 on ? "border-primary bg-primary/10 text-primary" : "border-border-2 text-fg-3 hover:border-fg-3"
                                             )}
                                         >
@@ -328,16 +328,16 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                                         </button>
                                     );
                                 })}
-                                <span className="self-center font-mono text-[9px] text-fg-3">{t("grp.empty_rerun")}</span>
+                                <span className="self-center font-mono text-[10px] text-fg-3">{t("grp.empty_rerun")}</span>
                             </div>
                         </div>
                     </div>
                 )}
                 {handles.length < 2 && (
-                    <p className="mt-2 font-mono text-[10px] text-fg-3">{t("grp.add_more")}</p>
+                    <p className="mt-2 font-mono text-[11px] text-fg-3">{t("grp.add_more")}</p>
                 )}
                 {runMutation.isError && (
-                    <p className="mt-2 font-mono text-[10px] text-danger">
+                    <p className="mt-2 font-mono text-[11px] text-danger">
                         {t("grp.failed")}
                     </p>
                 )}
@@ -357,7 +357,7 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                             <span className="eyebrow">{t("grp.peers")}</span>
                             <button
                                 onClick={() => setShareGroup(true)}
-                                className="font-mono text-[10px] uppercase tracking-[0.08em] text-primary hover:underline"
+                                className="font-mono text-[11px] uppercase tracking-[0.08em] text-primary hover:underline"
                             >
                                 {t("grp.share_group")}
                             </button>
@@ -376,7 +376,7 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                                         </div>
                                         <div className="min-w-0 flex-1">
                                             <div className="truncate font-mono text-[13px] text-fg">@{mbr.username}</div>
-                                            <div className="mt-0.5 font-mono text-[10px] text-fg-3">
+                                            <div className="mt-0.5 font-mono text-[11px] text-fg-3">
                                                 {mbr.status === "unavailable"
                                                     ? `${mbr.source} · ${t("grp.member_unavailable")}`
                                                     : mbr.status === "low_data"
@@ -388,7 +388,7 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                                             {mbr.username !== currentUsername && (
                                                 <button
                                                     onClick={() => setSharePeer(mbr.username)}
-                                                    className="mt-1.5 font-mono text-[10px] uppercase tracking-[0.05em] text-fg-3 transition-colors hover:text-primary"
+                                                    className="mt-1.5 font-mono text-[11px] uppercase tracking-[0.05em] text-fg-3 transition-colors hover:text-primary"
                                                 >
                                                     {t("grp.you_x")} {tokenLetter(i)} ↗
                                                 </button>
@@ -399,7 +399,7 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                             })}
                         </div>
                         {data.members.some((mbr) => mbr.source === "letterboxd" && mbr.status !== "unavailable") && (
-                            <p className="mt-2 border border-dashed border-border-2 bg-bg-2 px-3 py-2 font-mono text-[10px] leading-relaxed text-fg-3">
+                            <p className="mt-2 border border-dashed border-border-2 bg-bg-2 px-3 py-2 font-mono text-[11px] leading-relaxed text-fg-3">
                                 <span className="text-primary">{t("grp.guest_tip_1")}</span> ·{" "}
                                 {data.members
                                     .filter((mbr) => mbr.source === "letterboxd" && mbr.status !== "unavailable")
@@ -442,7 +442,7 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                     <div>
                         <div className="mb-2 flex items-baseline justify-between">
                             <span className="eyebrow">{t("ui.grp_matrix")}</span>
-                            <div className="flex items-center gap-1 font-mono text-[10px] text-fg-3">
+                            <div className="flex items-center gap-1 font-mono text-[11px] text-fg-3">
                                 <span>{t("ui.grp_sort")}</span>
                                 {(["match", "watchlisted", "quality"] as SortKey[]).map((s) => (
                                     <button
@@ -461,12 +461,12 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                         </div>
                         <div className="border border-border-2 bg-bg-2">
                             <div className="grid grid-cols-[26px_44px_1fr_auto_64px_50px] items-center gap-2 border-b border-border-2 bg-bg-3 px-3.5 py-2.5">
-                                <div className="font-display text-[9px] uppercase tracking-[0.15em] text-fg-3">#</div>
+                                <div className="font-display text-[10px] uppercase tracking-[0.15em] text-fg-3">#</div>
                                 <div />
-                                <div className="font-display text-[9px] uppercase tracking-[0.15em] text-fg-3">{t("ui.grp_film")}</div>
-                                <div className="text-center font-display text-[9px] uppercase tracking-[0.15em] text-fg-3">{t("grp.watchlisted")}</div>
-                                <div className="text-right font-display text-[9px] uppercase tracking-[0.15em] text-fg-3">{t("ui.grp_predict")}</div>
-                                <div className="text-right font-display text-[9px] uppercase tracking-[0.15em] text-fg-3">Q</div>
+                                <div className="font-display text-[10px] uppercase tracking-[0.15em] text-fg-3">{t("ui.grp_film")}</div>
+                                <div className="text-center font-display text-[10px] uppercase tracking-[0.15em] text-fg-3">{t("grp.watchlisted")}</div>
+                                <div className="text-right font-display text-[10px] uppercase tracking-[0.15em] text-fg-3">{t("ui.grp_predict")}</div>
+                                <div className="text-right font-display text-[10px] uppercase tracking-[0.15em] text-fg-3">Q</div>
                             </div>
                             {sorted.map((r, i) => {
                                 const pred = r.contributors.length
@@ -515,7 +515,7 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                                                 {language === "es" && r.movie.title_es ? r.movie.title_es : r.movie.title}{" "}
                                                 <span className="text-fg-3">· {r.movie.year}</span>
                                             </div>
-                                            <div className="mt-px truncate font-mono text-[10px] text-fg-3">{why}</div>
+                                            <div className="mt-px truncate font-mono text-[11px] text-fg-3">{why}</div>
                                         </div>
                                         <div className="flex justify-center gap-[3px]">
                                             {/* Only VectorBox members can light up — guest (RSS) watchlists
@@ -531,7 +531,7 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                                                                 ? `@${mbr2.username} — ${t("grp.guest_hidden")}`
                                                                 : `@${mbr2.username} ${on ? t("grp.has_it") : t("grp.lacks_it")}`
                                                         }
-                                                        className="flex size-[18px] items-center justify-center font-display text-[9px] font-bold text-black"
+                                                        className="flex size-[18px] items-center justify-center font-display text-[10px] font-bold text-black"
                                                         style={{
                                                             background: on ? tokenColor(j) : "transparent",
                                                             border: on ? "1px solid transparent" : "1px dashed var(--border-2)",
@@ -546,7 +546,7 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                                         </div>
                                         <div className="text-right">
                                             <div className="font-display text-[13px] font-bold text-primary">{(pred * 100).toFixed(0)}%</div>
-                                            <div className="font-mono text-[9px] text-fg-3">{t("grp.predicted")}</div>
+                                            <div className="font-mono text-[10px] text-fg-3">{t("grp.predicted")}</div>
                                         </div>
                                         {/* Q as the app-wide filled badge — glance-readable next to the lime predicted % */}
                                         <div className="flex justify-end">

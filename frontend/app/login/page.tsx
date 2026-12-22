@@ -72,7 +72,7 @@ function LoginContent() {
     if (!isLoaded) {
         return (
             <div className="flex min-h-screen items-center justify-center bg-bg">
-                <span className="font-mono text-xs text-fg-3">[ LOADING ]</span>
+                <span className="font-mono text-xs text-fg-3">{t("ui.loading")}</span>
             </div>
         );
     }

@@ -1,4 +1,5 @@
 """Backup manager for VectorBox (Qdrant snapshot, PostgreSQL dump, optional Redis JSON)."""
+import contextlib
 import datetime
 import json
 import logging
@@ -82,11 +83,16 @@ def backup_qdrant():
     resp.raise_for_status()
     snapshot_name = resp.json()["result"]["name"]
     save_path = TEMP_DIR / f"qdrant_snapshot_{TIMESTAMP}.snapshot"
-    with httpx.stream("GET", f"{create_url}/{snapshot_name}", timeout=300.0) as r:
-        r.raise_for_status()
-        with open(save_path, "wb") as f:
-            for chunk in r.iter_bytes(chunk_size=8192):
-                f.write(chunk)
+    try:
+        with httpx.stream("GET", f"{create_url}/{snapshot_name}", timeout=300.0) as r:
+            r.raise_for_status()
+            with open(save_path, "wb") as f:
+                for chunk in r.iter_bytes(chunk_size=1 << 20):
+                    f.write(chunk)
+    finally:
+        # Qdrant keeps every snapshot it makes: five of them held 1 GB of its volume (2026-12-22).
+        with contextlib.suppress(httpx.HTTPError):
+            httpx.delete(f"{create_url}/{snapshot_name}", timeout=60.0)
     return save_path
 
 
@@ -133,9 +139,12 @@ def backup_redis():
 
 def create_archive(files):
     zip_path = BACKUP_DIR / f"vectorbox_backup_{TIMESTAMP}.zip"
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
+    # Named .zip only once whole: a cut-off archive would count as a backup and rotate a good one out.
+    partial = zip_path.with_suffix(".partial")
+    with zipfile.ZipFile(partial, "w", zipfile.ZIP_DEFLATED) as zipf:
         for file in files:
             zipf.write(file, arcname=file.name)
+    partial.replace(zip_path)
     logger.info(f"Created {zip_path.name} ({zip_path.stat().st_size / 1024 / 1024:.2f} MB)")
     return zip_path
 

@@ -144,11 +144,11 @@ export function Sidebar({ collapsed, onToggleCollapse, letterboxdUsername }: Sid
 
                 {!collapsed && (
                     <div className="flex items-center justify-center gap-2 pt-1">
-                        <Link href="/privacy" className="text-[10px] uppercase tracking-wider text-fg-3 hover:text-primary">
+                        <Link href="/privacy" className="text-[11px] uppercase tracking-wider text-fg-3 hover:text-primary">
                             {t("ui.privacy")}
                         </Link>
-                        <span className="text-[10px] text-border-2">·</span>
-                        <Link href="/terms" className="text-[10px] uppercase tracking-wider text-fg-3 hover:text-primary">
+                        <span className="text-[11px] text-border-2">·</span>
+                        <Link href="/terms" className="text-[11px] uppercase tracking-wider text-fg-3 hover:text-primary">
                             {t("ui.terms")}
                         </Link>
                     </div>
@@ -211,7 +211,7 @@ function RssIndicator({ collapsed, letterboxdUsername }: { collapsed: boolean; l
             title={collapsed ? t("ui.rss_sync") : undefined}
             aria-label={t("ui.rss_sync")}
             className={cn(
-                "flex w-full items-center gap-2 px-2.5 py-1.5 text-[10px] uppercase tracking-wider text-fg-3 transition-colors hover:text-primary",
+                "flex w-full items-center gap-2 px-2.5 py-1.5 text-[11px] uppercase tracking-wider text-fg-3 transition-colors hover:text-primary",
                 collapsed && "justify-center px-0"
             )}
         >

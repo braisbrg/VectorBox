@@ -107,6 +107,8 @@ async def test_why_happy_path_shape_and_ordering():
     t = out["trident"]
     assert set(t.keys()) == {"vibe", "auteur", "crowd"}
     assert abs(t["vibe"] + t["auteur"] + t["crowd"] - 1.0) < 0.03
+    # 2026-12-22: a film outside the cached signals read "VIBE · INACTIVE · 43%".
+    assert out["signals_present"] == {k: share > 0 for k, share in t.items()}
     assert out["quality_breakdown"]["passes_min_vbs"] is True
     assert out["quality_breakdown"]["sources"]["letterboxd"]["weight"] == 0.40
     # auteur signal fired: "Jane Doe" also directed a 4★+ film in the library

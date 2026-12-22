@@ -11,6 +11,8 @@ const isPublicRoute = createRouteMatcher([
     "/terms(.*)",
     "/onboarding(.*)",
     "/explore(.*)",
+    "/robots.txt",        // crawlers carry no session: both answered with a redirect to /login
+    "/sitemap.xml",
     // API routes are public AT THE MIDDLEWARE LAYER — each backend
     // endpoint decides its own auth via get_current_user /
     // get_anonymous_user / get_current_or_anonymous_user. The middleware

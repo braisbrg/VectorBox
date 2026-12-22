@@ -324,10 +324,7 @@ class RecommendationEngine:
             local_date = parse_iso_date(raw_local) if raw_local else None
             if local_date and local_date > date.today():
                 contributors.append({
-                    "type": "upcoming",
-                    "label": "Coming soon",
-                    "release_badge": f"{country.upper()} · {local_date.strftime('%d %b').upper()}",
-                    "release_note": None,
+                    "type": "upcoming", "region": country.upper(), "release_date": local_date.isoformat(), "original_out": False,
                 })
 
         return FeedItem(
@@ -1037,9 +1034,7 @@ class RecommendationEngine:
         def _leaving_contrib(movie):
             service, effective_at = meta_by_id[movie.id]
             dias = (effective_at.date() - ahora.date()).days
-            cuando = "Leaves today" if dias <= 0 else ("Leaves tomorrow" if dias == 1 else f"{dias} days left")
-            svc_label = nombre_servicio(service)
-            return [{"type": "leaving_soon", "label": f"Leaving {svc_label}", "release_badge": f"{svc_label.upper()} · " + ("TODAY" if dias <= 0 else f"{dias}D"), "release_note": f"{cuando} · {effective_at.strftime('%d %b')}"}]
+            return [{"type": "leaving_soon", "service": nombre_servicio(service), "days_left": max(dias, 0), "release_date": effective_at.date().isoformat()}]
 
         items = await hydrate_feed_items(self, [m for m, _, _ in candidatas], country, tmdb, provider_service=provider_service, contributors_fn=_leaving_contrib)
         return FeedSection(id="leaving_soon", title="Leaving Your Services", items=items)
@@ -1085,18 +1080,19 @@ class RecommendationEngine:
         candidates = [m for m in (headlines + tail)[:20] if m.tmdb_id not in seen_ids]
 
         def _upcoming_contrib(movie):
-            local_date, us_date, release_note = _local_release(movie), movie.release_date_us, None
+            local_date, us_date = _local_release(movie), movie.release_date_us
+            region, release_date, original_out = None, None, False
             if local_date and local_date > today:
-                release_badge = f"{cc} · {local_date.strftime('%d %b').upper()}"
-                if cc != "US" and us_date and us_date <= today:
-                    release_note = "Available now in original version"
+                region, release_date = cc, local_date
+                original_out = cc != "US" and us_date is not None and us_date <= today
             elif us_date and us_date > today:
-                release_badge = f"WW · {us_date.strftime('%d %b').upper()}"
-            elif us_date and us_date <= today and not local_date:
-                release_badge, release_note = f"OUT · NO {cc} DATE", f"Available in original · Not confirmed for {cc}"
-            else:
-                release_badge = "COMING SOON"
-            return [{"type": "upcoming", "label": "Coming soon", "release_badge": release_badge, "release_note": release_note}]
+                region, release_date = "WW", us_date
+            elif us_date and not local_date:
+                region, original_out = cc, True
+            return [{
+                "type": "upcoming", "region": region, "original_out": original_out,
+                "release_date": release_date.isoformat() if release_date else None,
+            }]
 
         items = await hydrate_feed_items(self, candidates, country, tmdb, provider_service=provider_service, contributors_fn=_upcoming_contrib, seen_ids=seen_ids)
         return FeedSection(id="upcoming", title="On Your Radar", items=items) if items else FeedSection(id="upcoming", title="Coming Soon", items=[])

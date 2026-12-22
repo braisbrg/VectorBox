@@ -14,7 +14,7 @@ import { getMyProfile, getSpace, getTMDBImageUrl, getLetterboxdUrl, unrateFilm, 
 import { AcidError } from "@/components/ui/acid-error";
 import { TasteCardModal } from "@/components/taste-card";
 import { YouHubTabs } from "@/components/you-hub-tabs";
-import { useLanguage } from "@/components/language-provider";
+import { useLanguage, useLocalFields } from "@/components/language-provider";
 import { useVectorboxLogout } from "@/hooks/useVectorboxLogout";
 import { resolveAccent, resolveDisplayFont } from "@/lib/accent";
 import { cn } from "@/lib/utils";
@@ -127,7 +127,8 @@ function Spark({ values }: { values: number[] }) {
 export default function ProfilePage() {
     const { t } = useLanguage();
     const queryClient = useQueryClient();
-    const { data: profile, isLoading, isError, refetch } = useQuery({ queryKey: ["profile"], queryFn: getMyProfile, staleTime: 5 * 60 * 1000 });
+    const localFields = useLocalFields();
+    const { data: profile, isLoading, isError, refetch } = useQuery({ queryKey: ["profile"], queryFn: getMyProfile, select: localFields, staleTime: 5 * 60 * 1000 });
     const handleLogout = useVectorboxLogout();
     const [unrateError, setUnrateError] = useState(false);
     const handleUnrate = async (tmdbId: number) => {
@@ -185,7 +186,7 @@ export default function ProfilePage() {
                     {profile.letterboxd_username ? `@${profile.letterboxd_username} · ` : ""}
                     {t("you2.since")} {profile.member_since ?? "—"}
                 </div>
-                <div className="mt-2.5 inline-block bg-primary px-2 py-1 font-display text-[9px] tracking-[0.14em] text-primary-ink">
+                <div className="mt-2.5 inline-block bg-primary px-2 py-1 font-display text-[10px] tracking-[0.14em] text-primary-ink">
                     {profile.tier}
                 </div>
                 {profile.signature && (
@@ -194,7 +195,7 @@ export default function ProfilePage() {
 
                 <div className="my-4 grid grid-cols-3 gap-2.5">
                     {stats.map(([v, l]) => (
-                        <div key={l} className="border border-border p-2.5 font-mono text-[9px] uppercase tracking-[0.06em] text-fg-3">
+                        <div key={l} className="border border-border p-2.5 font-mono text-[10px] uppercase tracking-[0.06em] text-fg-3">
                             <span className="mb-0.5 block font-display text-xl normal-case text-primary">{v}</span>
                             {l}
                         </div>
@@ -216,7 +217,7 @@ export default function ProfilePage() {
                                     <Image src={getTMDBImageUrl(f.poster_url, "w154")} alt={f.title} fill sizes="58px" className="object-cover" />
                                 )}
                                 {f.rating != null && (
-                                    <span className="absolute inset-x-0 bottom-0 bg-black/85 text-center font-display text-[8px] text-primary">
+                                    <span className="absolute inset-x-0 bottom-0 bg-black/85 text-center font-display text-[10px] text-primary">
                                         {f.rating}★
                                     </span>
                                 )}
@@ -227,7 +228,7 @@ export default function ProfilePage() {
                                 onClick={(e) => { e.preventDefault(); handleUnrate(f.tmdb_id); }}
                                 title={t("you2.unrate")}
                                 aria-label={t("you2.unrate")}
-                                className="absolute -right-2 -top-2 flex size-7 items-center justify-center border border-border-2 bg-bg text-[11px] leading-none text-fg-3 transition-opacity hover:border-danger hover:text-danger lg:size-6 lg:text-[10px] lg:opacity-0 lg:focus-visible:opacity-100 lg:group-hover:opacity-100"
+                                className="absolute -right-2 -top-2 flex size-7 items-center justify-center border border-border-2 bg-bg text-[11px] leading-none text-fg-3 transition-opacity hover:border-danger hover:text-danger lg:size-6 lg:text-[11px] lg:opacity-0 lg:focus-visible:opacity-100 lg:group-hover:opacity-100"
                             >
                                 ✕
                             </button>
@@ -236,7 +237,7 @@ export default function ProfilePage() {
                 </div>
 
                 {unrateError && (
-                    <p role="alert" className="-mt-2 mb-4 font-mono text-[10px] text-danger">{t("ui.action_failed")}</p>
+                    <p role="alert" className="-mt-2 mb-4 font-mono text-[11px] text-danger">{t("ui.action_failed")}</p>
                 )}
 
                 {/* Library rows (handoff /you hub — watchlist entry is the only mobile path to /watch) */}
@@ -290,16 +291,16 @@ export default function ProfilePage() {
                 <div className="mb-3.5 flex items-center gap-2 border-b border-border-2 pb-3 font-display text-xs uppercase tracking-[0.06em] text-fg-2">
                     <span className="size-2 bg-primary" />
                     SYS_PROFILE_V2 · {profile.username}@vectorbox
-                    <span className="ml-auto text-[10px] text-primary">{t("ui.live")}</span>
+                    <span className="ml-auto text-[11px] text-primary">{t("ui.live")}</span>
                 </div>
 
                 {space && space.points.length > 0 && (
                     <Link href="/space" className="relative mb-3 block overflow-hidden border border-border-2">
                         <VectorBand space={space} h={150} />
-                        <span className="absolute left-2.5 top-2 font-display text-[9px] uppercase tracking-[0.14em] text-fg-3">
+                        <span className="absolute left-2.5 top-2 font-display text-[10px] uppercase tracking-[0.14em] text-fg-3">
                             ● {t("ui.vector_space")}
                         </span>
-                        <span className="absolute bottom-2 right-2.5 border border-border-2 bg-bg/80 px-2 py-1 font-mono text-[10px] text-primary">
+                        <span className="absolute bottom-2 right-2.5 border border-border-2 bg-bg/80 px-2 py-1 font-mono text-[11px] text-primary">
                             {t("you2.open_map")}
                         </span>
                     </Link>
@@ -307,20 +308,20 @@ export default function ProfilePage() {
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div className="border border-border bg-bg-2 p-3.5">
-                        <div className="mb-2.5 font-display text-[10px] uppercase tracking-[0.16em] text-primary">TRIDENT</div>
+                        <div className="mb-2.5 font-display text-[11px] uppercase tracking-[0.16em] text-primary">TRIDENT</div>
                         <TridentRows t={profile.trident} />
                     </div>
                     <div className="border border-border bg-bg-2 p-3.5">
-                        <div className="mb-2.5 font-display text-[10px] uppercase tracking-[0.16em] text-primary">
+                        <div className="mb-2.5 font-display text-[11px] uppercase tracking-[0.16em] text-primary">
                             {t("you2.activity_12")}
                         </div>
                         <Spark values={profile.activity_sparkline} />
-                        <div className="mt-2 font-mono text-[10px] text-fg-3">{profile.stats.this_month} {t("you2.this_month")}</div>
+                        <div className="mt-2 font-mono text-[11px] text-fg-3">{profile.stats.this_month} {t("you2.this_month")}</div>
                     </div>
                 </div>
 
                 <div className="mt-3 border border-border bg-bg-2 p-3.5">
-                    <div className="mb-2.5 font-display text-[10px] uppercase tracking-[0.16em] text-primary">
+                    <div className="mb-2.5 font-display text-[11px] uppercase tracking-[0.16em] text-primary">
                         {t("you2.clusters_top")} {profile.top_clusters.length} / {profile.stats.clusters}
                     </div>
                     {profile.top_clusters.map((c, i) => (
@@ -339,7 +340,7 @@ export default function ProfilePage() {
                     ))}
                 </div>
 
-                <div className="mt-3.5 font-mono text-[10px] tracking-[0.04em] text-fg-3">
+                <div className="mt-3.5 font-mono text-[11px] tracking-[0.04em] text-fg-3">
                     {t("you2.derived_1")} {profile.stats.films} {t("you2.derived_2")}
                 </div>
             </div>

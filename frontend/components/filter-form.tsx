@@ -9,7 +9,7 @@ import { COUNTRIES, GENRES, getProvidersForCountry } from "@/lib/constants";
 import { FilterSearchParams } from "@/lib/api";
 import { useLanguage } from "@/components/language-provider";
 import { RUNTIME_CEIL, YEAR_MAX_CEIL, YEAR_MIN_FLOOR, type SliderFiltersState } from "@/hooks/useSliderFilters";
-import { cn } from "@/lib/utils";
+import { cn, genreLabel } from "@/lib/utils";
 
 export interface FilterFormProps {
     sliders: SliderFiltersState;
@@ -48,7 +48,7 @@ function RailSlider({
 }) {
     return (
         <div>
-            <div className="mb-1 flex items-center justify-between text-[9px] uppercase tracking-wide text-fg-3">
+            <div className="mb-1 flex items-center justify-between text-[10px] uppercase tracking-wide text-fg-3">
                 <span>{label}</span>
                 <span className="font-display text-fg">{display}</span>
             </div>
@@ -59,8 +59,7 @@ function RailSlider({
                 step={step}
                 value={value}
                 onChange={(e) => onChange(Number(e.target.value))}
-                className="h-1.5 w-full cursor-pointer appearance-none bg-bg-3"
-                style={{ accentColor: "var(--primary)" }}
+                className="filter-range"
                 aria-label={label}
             />
         </div>
@@ -120,7 +119,7 @@ export function FilterForm({
                 de abajo se aplican DENTRO de lo que elijas aquí. */}
             {onScopeChange && (
                 <div className="space-y-4">
-                    <span className="block border-b border-border pb-2 text-[10px] uppercase tracking-widest text-fg-3">
+                    <span className="block border-b border-border pb-2 text-[11px] uppercase tracking-widest text-fg-3">
                         {">"} SOURCE
                     </span>
                     <div className="flex gap-1">
@@ -130,7 +129,7 @@ export function FilterForm({
                                 onClick={() => onScopeChange(s)}
                                 aria-pressed={scope === s}
                                 className={cn(
-                                    "flex-1 border px-2.5 py-1.5 text-[10px] uppercase tracking-wide transition-colors",
+                                    "flex-1 border px-2.5 py-1.5 text-[11px] uppercase tracking-wide transition-colors",
                                     scope === s
                                         ? "border-primary bg-primary font-bold text-primary-ink"
                                         : "border-border-2 text-fg-3 hover:border-fg-3"
@@ -146,9 +145,9 @@ export function FilterForm({
             {/* Providers + region (handoff provider-rail) */}
             <div className="space-y-4">
                 <div className="flex items-center justify-between border-b border-border pb-2">
-                    <span className="text-[10px] uppercase tracking-widest text-fg-3">{">"} PROVIDERS · {countryCode}</span>
+                    <span className="text-[11px] uppercase tracking-widest text-fg-3">{">"} PROVIDERS · {countryCode}</span>
                     {anyActive && (
-                        <button onClick={resetAll} className="text-[10px] text-primary hover:underline">
+                        <button onClick={resetAll} className="text-[11px] text-primary hover:underline">
                             [RESET]
                         </button>
                     )}
@@ -162,7 +161,7 @@ export function FilterForm({
                             onClick={() => onCountryChange(c.code)}
                             aria-pressed={countryCode === c.code}
                             className={cn(
-                                "border px-2.5 py-1 text-[10px] uppercase tracking-wide transition-colors",
+                                "border px-2.5 py-1 text-[11px] uppercase tracking-wide transition-colors",
                                 countryCode === c.code
                                     ? "border-primary bg-primary font-bold text-primary-ink"
                                     : "border-border-2 text-fg-3 hover:border-fg-3"
@@ -189,7 +188,7 @@ export function FilterForm({
                             >
                                 <span
                                     className={cn(
-                                        "flex size-4 shrink-0 items-center justify-center border font-display text-[10px] leading-none",
+                                        "flex size-4 shrink-0 items-center justify-center border font-display text-[11px] leading-none",
                                         isActive ? "border-primary bg-primary text-primary-ink" : "border-border-2 text-transparent"
                                     )}
                                 >
@@ -204,7 +203,7 @@ export function FilterForm({
 
             {/* Query filters — sliders */}
             <div className="space-y-4">
-                <span className="block border-b border-border pb-2 text-[10px] uppercase tracking-widest text-fg-3">
+                <span className="block border-b border-border pb-2 text-[11px] uppercase tracking-widest text-fg-3">
                     {">"} QUERY_FILTERS
                 </span>
                 <RailSlider label={t("filters.year_min")} min={YEAR_MIN_FLOOR} max={YEAR_MAX_CEIL} step={1} value={yearMin} onChange={(v) => sliders.update({ yearMin: Math.min(v, yearMax) })} display={yearMin > YEAR_MIN_FLOOR ? String(yearMin) : t("filters.any")} />
@@ -219,7 +218,7 @@ export function FilterForm({
                     <button
                         onClick={() => setGenresOpen((o) => !o)}
                         aria-expanded={genresOpen}
-                        className="flex w-full items-center justify-between border border-border-2 px-2.5 py-2 text-[10px] uppercase tracking-widest text-fg-3 transition-colors hover:border-primary hover:text-fg"
+                        className="flex w-full items-center justify-between border border-border-2 px-2.5 py-2 text-[11px] uppercase tracking-widest text-fg-3 transition-colors hover:border-primary hover:text-fg"
                     >
                         <span>{">"} {t("filters.genres")} {genresOpen ? "▾" : "▸"}</span>
                         <span className={cn("font-display", genres.length > 0 ? "text-primary" : "text-fg-3")}>
@@ -236,11 +235,11 @@ export function FilterForm({
                                         onClick={() => toggleGenre(g)}
                                         aria-pressed={on}
                                         className={cn(
-                                            "border px-1.5 py-0.5 text-[9px] lowercase transition-colors",
+                                            "border px-1.5 py-0.5 text-[10px] lowercase transition-colors",
                                             on ? "border-primary bg-primary/10 text-primary" : "border-border-2 text-fg-3 hover:border-fg-3"
                                         )}
                                     >
-                                        {g}
+                                        {genreLabel(g, t)}
                                     </button>
                                 );
                             })}
@@ -250,14 +249,14 @@ export function FilterForm({
 
                 <button
                     onClick={handleFilterSearch}
-                    className="w-full border border-primary py-2 text-[10px] font-bold uppercase tracking-widest text-primary transition-colors hover:bg-primary hover:text-primary-ink"
+                    className="w-full border border-primary py-2 text-[11px] font-bold uppercase tracking-widest text-primary transition-colors hover:bg-primary hover:text-primary-ink"
                 >
                     {submitLabel}
                 </button>
                 <button
                     onClick={sliders.toggleRemember}
                     aria-pressed={sliders.remember}
-                    className="flex w-full items-center gap-2 text-[9px] uppercase tracking-wide text-fg-3 transition-colors hover:text-fg-2"
+                    className="flex min-h-[24px] w-full items-center gap-2 text-[10px] uppercase tracking-wide text-fg-3 transition-colors hover:text-fg-2"
                 >
                     <span className={cn("flex size-3.5 items-center justify-center border", sliders.remember ? "border-primary bg-primary text-primary-ink" : "border-border-2 text-transparent")}>
                         {sliders.remember ? "✓" : ""}
@@ -265,8 +264,8 @@ export function FilterForm({
                     {t("filters.save_filters")}
                 </button>
                 {filteredCount != null && (
-                    <div className="flex items-center justify-between border border-border-2 bg-bg-2 px-3 py-2 text-[10px]">
-                        <span className="text-fg-3">RESULT</span>
+                    <div className="flex items-center justify-between border border-border-2 bg-bg-2 px-3 py-2 text-[11px]">
+                        <span className="text-fg-3">{t("filters.result")}</span>
                         <span>
                             <span className="font-bold text-primary">{filteredCount}</span> {t("filters.films_match")}
                         </span>

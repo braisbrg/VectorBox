@@ -5,7 +5,7 @@ import Link from "next/link";
 import { memo, useState } from "react";
 import type { Contributor } from "@/types/feed";
 import { getTMDBImageUrl } from "@/lib/api";
-import { cn, fmtRuntime, localizedTitle } from "@/lib/utils";
+import { cn, fmtRuntime, localizedTitle, releaseText } from "@/lib/utils";
 import { useLanguage } from "@/components/language-provider";
 
 export interface MovieCardProps {
@@ -63,9 +63,9 @@ export const MovieCard = memo(function MovieCard({
     // (similarity), so unscored films (e.g. upcoming "On Your Radar") show no Q.
     const q = vectorbox_score;
 
-    const badged = contributors?.find((c) => c.release_badge);
-    const status = badged?.release_badge
-        ? { label: badged.release_badge, tone: badged.type === "leaving_soon" ? "leaving-soon" : "upcoming" }
+    const badged = contributors?.find((c) => c.type === "upcoming" || c.type === "leaving_soon");
+    const status = badged
+        ? { label: releaseText(badged, t, language)?.badge, tone: badged.type === "leaving_soon" ? "leaving-soon" : "upcoming" }
         : undefined;
 
     const movieLink = href || `https://letterboxd.com/tmdb/${id}/`;
@@ -105,7 +105,7 @@ export const MovieCard = memo(function MovieCard({
                 {status && (
                     <span
                         className={cn(
-                            "absolute left-1.5 top-1.5 z-10 px-1.5 py-0.5 font-display text-[9px] font-bold uppercase leading-none tracking-[0.08em]",
+                            "absolute left-1.5 top-1.5 z-10 px-1.5 py-0.5 font-display text-[10px] font-bold uppercase leading-none tracking-[0.08em]",
                             STATUS_TONE[status.tone]
                         )}
                     >
@@ -142,7 +142,7 @@ export const MovieCard = memo(function MovieCard({
             </div>
 
             {/* HUD strip — runtime · (year | ★ letterboxd on the popular row) */}
-            <div className="flex items-center justify-between border border-t-0 border-border-2 bg-bg-3 px-[7px] py-[5px] font-display text-[9px] tracking-[0.04em] md:text-[10px]">
+            <div className="flex items-center justify-between border border-t-0 border-border-2 bg-bg-3 px-[7px] py-[5px] font-display text-[10px] tracking-[0.04em] md:text-[11px]">
                 <span className="text-fg-2">{fmtRuntime(runtime, true)}</span>
                 <span className="text-fg-2">{hudRight ?? (year || "????")}</span>
             </div>

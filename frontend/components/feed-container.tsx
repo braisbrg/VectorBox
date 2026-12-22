@@ -399,21 +399,21 @@ export function FeedContainer({
                 </p>
                 <div className="flex items-center gap-2">
                     {dataUpdatedAt > 0 && (
-                        <span className="hidden font-mono text-[10px] text-fg-3 sm:inline">{t("hero.generated").replace("{ago}", agoLabel(dataUpdatedAt, t))}</span>
+                        <span className="hidden font-mono text-[11px] text-fg-3 sm:inline">{t("hero.generated").replace("{ago}", agoLabel(dataUpdatedAt, t))}</span>
                     )}
                     <button
                         onClick={handleForceRefresh}
                         disabled={isRefreshing}
                         title={t("feed_meta.refresh")}
                         aria-label={t("feed_meta.refresh")}
-                        className="inline-flex items-center gap-2 border border-border-2 px-2.5 py-1.5 text-[10px] uppercase tracking-wider text-fg-3 transition-colors hover:border-primary hover:text-primary disabled:opacity-50"
+                        className="inline-flex items-center gap-2 border border-border-2 px-2.5 py-1.5 text-[11px] uppercase tracking-wider text-fg-3 transition-colors hover:border-primary hover:text-primary disabled:opacity-50"
                     >
                         <RotateCw className={cn("size-3.5", isRefreshing && "animate-spin")} />
                     </button>
                     <button
                         onClick={() => setManageOpen((o) => !o)}
                         aria-expanded={manageOpen}
-                        className="inline-flex items-center gap-2 border border-border-2 px-2.5 py-1.5 text-[10px] uppercase tracking-wider text-fg-3 transition-colors hover:border-primary hover:text-primary"
+                        className="inline-flex items-center gap-2 border border-border-2 px-2.5 py-1.5 text-[11px] uppercase tracking-wider text-fg-3 transition-colors hover:border-primary hover:text-primary"
                     >
                         <SlidersHorizontal className="size-3.5" /> {t("feed_meta.manage")}
                     </button>
@@ -442,7 +442,7 @@ export function FeedContainer({
             />
 
             {RATING_GATED_SECTIONS.some((id) => !feedData.feed.some((s) => s.id === id)) && (
-                <p className="pt-2 text-center font-mono text-[10px] lowercase tracking-wide text-fg-3">
+                <p className="pt-2 text-center font-mono text-[11px] lowercase tracking-wide text-fg-3">
                     {t("feed_meta.more_rows_hint")}
                 </p>
             )}

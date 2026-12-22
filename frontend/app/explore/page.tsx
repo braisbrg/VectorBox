@@ -65,7 +65,7 @@ function ExplorePageInner() {
                         <Wordmark />
                     </Link>
                     <div className="flex items-center gap-2">
-                        <span className="mr-1 hidden font-mono text-[9px] uppercase tracking-[0.18em] text-fg-3 sm:inline">
+                        <span className="mr-1 hidden font-mono text-[10px] uppercase tracking-[0.18em] text-fg-3 sm:inline">
                             {t("explore.guest_session")}
                         </span>
                         {/* Toggle and sign-in hidden on phones, as on /try: the header
@@ -93,7 +93,7 @@ function ExplorePageInner() {
             <div className="shrink-0 border-b border-border-2 bg-bg-2 px-4 py-2.5">
                 <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3">
                     <div className="font-mono text-xs text-fg-2">
-                        <span className="mr-2 bg-primary px-1.5 py-0.5 font-display text-[9px] font-bold uppercase tracking-[0.1em] text-primary-ink">
+                        <span className="mr-2 bg-primary px-1.5 py-0.5 font-display text-[10px] font-bold uppercase tracking-[0.1em] text-primary-ink">
                             {t("explore.guest_feed")}
                         </span>
                         {t("explore.save_note")}
@@ -116,6 +116,7 @@ function ExplorePageInner() {
             </div>
 
             <main className={cn("mx-auto w-full max-w-[1600px] flex-1 px-4 py-4", inspected && "lg:pr-80")}>
+                <h1 className="sr-only">{t("explore.guest_feed")}</h1>
                 {!isReady ? (
                     <div className="flex items-center justify-center py-20">
                         <div className="space-y-4 text-center">

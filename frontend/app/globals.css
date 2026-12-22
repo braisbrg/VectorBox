@@ -139,6 +139,9 @@
   --font-mono: var(--font-plex), ui-monospace, "IBM Plex Mono", monospace;
   --font-display: var(--font-departure, var(--font-plex)), ui-monospace, monospace;
 
+  /* The desktop root is 80%, which took text-xs down to 9.6px. */
+  --text-xs: max(0.75rem, 11px);
+
   /* ----- Border radius -----
      Kept as a guardrail, not because anything reads them: the only radius
      utility in the codebase is `rounded-none`. These pin every rounded-* to 0,
@@ -214,13 +217,13 @@
      reused piece of the kit. */
   .eyebrow {
     font-family: var(--font-departure, var(--font-plex)), ui-monospace, monospace; /* Martian */
-    font-size: 10px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--fg-3);
+    font-size: 11px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--fg-3);
   }
 
   /* tiny — metadata line, wider tracking than .eyebrow and Plex rather than
      display. 8 uses. */
   .tiny {
-    font-size: 10px; color: var(--fg-3); letter-spacing: 0.15em;
+    font-size: 11px; color: var(--fg-3); letter-spacing: 0.15em;
     text-transform: uppercase; font-family: var(--font-plex), ui-monospace, monospace;
   }
 
@@ -229,11 +232,20 @@
     display: inline-flex; align-items: center; gap: 4px;
     border: 1px solid var(--border-2); padding: 2px 8px;
     font-family: var(--font-plex), ui-monospace, monospace;
-    font-size: 10px; font-weight: 700;
+    font-size: 11px; font-weight: 700;
     text-transform: uppercase; letter-spacing: 0.1em;
     background: transparent; color: var(--fg-2);
   }
   .chip.accent { background: var(--primary); color: var(--primary-ink); border-color: var(--primary); }
+
+  /* The desktop root is 80%, which took these icon buttons down to 22px; 24 is the WCAG minimum. */
+  button.size-7 { min-width: 24px; min-height: 24px; }
+
+  /* Filter sliders: 24px to grab, a 4px track and a square thumb. */
+  .filter-range { appearance: none; -webkit-appearance: none; width: 100%; height: 24px; margin: -6px 0; cursor: pointer;
+    background: linear-gradient(var(--border-2), var(--border-2)) center / 100% 4px no-repeat; }
+  .filter-range::-webkit-slider-thumb { -webkit-appearance: none; width: 10px; height: 16px; background: var(--primary); }
+  .filter-range::-moz-range-thumb { width: 10px; height: 16px; border: 0; border-radius: 0; background: var(--primary); }
 
   /* Range input in the kit: square track, square thumb, no radius. Only the
      accent picker's hue rail uses it — the UA defaults are rounded everywhere,
@@ -266,7 +278,7 @@
      2 uses; also the shape the landing logo is built from. */
   .trident-mark {
     font-family: var(--font-plex), ui-monospace, monospace;
-    font-weight: 700; font-size: 10px; letter-spacing: 0.15em;
+    font-weight: 700; font-size: 11px; letter-spacing: 0.15em;
     display: inline-flex; gap: 2px;
   }
   .trident-mark b { display: inline-block; width: 3px; height: 12px; background: var(--fg); }

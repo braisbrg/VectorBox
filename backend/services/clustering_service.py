@@ -528,8 +528,10 @@ class ClusteringService:
                         model=model_name, messages=messages, temperature=0.3,
                         max_tokens=120, extra_body={"reasoning_effort": effort} if effort else None,
                     )
-                    label = _strip_think(response.choices[0].message.content or "").strip().rstrip(".!,;:")
-                    if label and 1 < len(label) < 60:
+                    choice = response.choices[0]
+                    label = _strip_think(choice.message.content or "").strip().rstrip(".!,;:")
+                    # Reasoning can eat the token limit and leave half a word.
+                    if choice.finish_reason != "length" and 1 < len(label) < 60:
                         logger.info(f"LLM cluster label '{label}' (model={model_name})")
                         return label, None
                 except Exception as e:

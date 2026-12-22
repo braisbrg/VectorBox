@@ -6,7 +6,7 @@ import { m, AnimatePresence } from "framer-motion";
 import { X } from "lucide-react";
 import { getTMDBImageUrl } from "@/lib/api";
 import { useDialogA11y } from "@/hooks/useDialogA11y";
-import { cn } from "@/lib/utils";
+import { cn, genreLabel } from "@/lib/utils";
 
 export interface OnboardingMovie {
     tmdb_id: number;
@@ -87,12 +87,12 @@ export function OnboardingAside({
                         );
                     })}
                     {ratedCount === 0 && (
-                        <div className="flex h-full items-center justify-center font-mono text-[10px] uppercase tracking-widest text-fg-3">
+                        <div className="flex h-full items-center justify-center font-mono text-[11px] uppercase tracking-widest text-fg-3">
                             {t("gonb.rate_to_place")}
                         </div>
                     )}
                 </div>
-                <div className="mt-2 flex gap-3 border-t border-border pt-2 font-mono text-[9px] uppercase tracking-[0.08em] text-fg-3">
+                <div className="mt-2 flex gap-3 border-t border-border pt-2 font-mono text-[10px] uppercase tracking-[0.08em] text-fg-3">
                     <span className="flex items-center gap-1"><span className="size-1.5 bg-primary" /> {t("gonb.legend_loved")}</span>
                     <span className="flex items-center gap-1"><span className="size-1.5 bg-fg-3" /> {t("gonb.legend_ok")}</span>
                     <span className="flex items-center gap-1"><span className="size-1.5 border border-danger" /> {t("gonb.not_for_me")}</span>
@@ -108,7 +108,7 @@ export function OnboardingAside({
                         ))}
                     </div>
                 ) : (
-                    <p className="font-mono text-[10px] text-fg-3">
+                    <p className="font-mono text-[11px] text-fg-3">
                         {t("gonb.reveal_pre")} {Math.max(0, SIGNAL_REVEALS[0] - ratedCount)} {t("gonb.reveal_post")}
                     </p>
                 )}
@@ -116,14 +116,14 @@ export function OnboardingAside({
 
             {coldStart && (
                 <div className="border border-border-2 bg-bg-2 p-3">
-                    <div className="mb-1.5 flex items-baseline justify-between font-display text-[9px] uppercase tracking-[0.15em] text-fg-3">
+                    <div className="mb-1.5 flex items-baseline justify-between font-display text-[10px] uppercase tracking-[0.15em] text-fg-3">
                         <span>{t("gonb.start")}</span>
                         <span className="text-primary">{t("gonb.unlock_15")}</span>
                     </div>
                     <div className="h-1.5 border border-border-2 bg-bg-3">
                         <m.div className="h-full bg-primary" initial={{ width: 0 }} animate={{ width: `${progress}%` }} transition={{ duration: 0.3 }} />
                     </div>
-                    <p className="mt-2 font-mono text-[9px] uppercase tracking-[0.08em] text-fg-3">{t("gonb.skips_note")}</p>
+                    <p className="mt-2 font-mono text-[10px] uppercase tracking-[0.08em] text-fg-3">{t("gonb.skips_note")}</p>
                 </div>
             )}
         </aside>
@@ -172,7 +172,7 @@ export function GuestForkBanner({
                     {t("gonb.fork_keep")}
                 </button>
             </div>
-            <p className="mt-3 font-mono text-[10px] text-fg-3">{t("gonb.fork_note")}</p>
+            <p className="mt-3 font-mono text-[11px] text-fg-3">{t("gonb.fork_note")}</p>
         </m.div>
     );
 }
@@ -229,7 +229,7 @@ export function OnboardingSearchModal({
                                 placeholder={t("gonb.search_ph")}
                                 className="flex-1 bg-transparent font-mono text-base text-fg outline-none placeholder:text-fg-3 sm:text-sm"
                             />
-                            <button onClick={onClose} aria-label={t("gonb.dismiss_aria")} className="ml-3 flex min-h-[28px] items-center border border-border-2 bg-bg-3 px-2 py-0.5 font-display text-[9px] text-fg-2">
+                            <button onClick={onClose} aria-label={t("gonb.dismiss_aria")} className="ml-3 flex min-h-[28px] items-center border border-border-2 bg-bg-3 px-2 py-0.5 font-display text-[10px] text-fg-2">
                                 esc
                             </button>
                         </div>
@@ -243,9 +243,9 @@ export function OnboardingSearchModal({
                                     )}
                                     <div className="min-w-0 flex-1">
                                         <div className="truncate font-mono text-xs text-fg">{movie.title}</div>
-                                        <div className="font-mono text-[10px] text-fg-3">
+                                        <div className="font-mono text-[11px] text-fg-3">
                                             {movie.year}
-                                            {movie.genres && movie.genres.length > 0 && <> · {movie.genres.slice(0, 2).join("/")}</>}
+                                            {movie.genres && movie.genres.length > 0 && <> · {movie.genres.slice(0, 2).map((g) => genreLabel(g, t)).join("/")}</>}
                                         </div>
                                     </div>
                                     <div className="flex flex-shrink-0 gap-1 self-center">
@@ -273,7 +273,7 @@ export function OnboardingSearchModal({
                                 <div className="p-4 font-mono text-xs text-fg-3">{t("gonb.no_results_for")} &quot;{query.toUpperCase()}&quot;</div>
                             )}
                             {!loading && query.trim().length < 2 && (
-                                <div className="p-4 font-mono text-[10px] uppercase tracking-wider text-fg-3">{t("gonb.min_chars")}</div>
+                                <div className="p-4 font-mono text-[11px] uppercase tracking-wider text-fg-3">{t("gonb.min_chars")}</div>
                             )}
                         </div>
                     </div>

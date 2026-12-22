@@ -106,7 +106,7 @@ export function RightConsole({
                         </div>
 
                         <div className="border-t border-border-2 bg-bg-2 p-4">
-                            <div className="flex items-center justify-between text-[9px] text-fg-3">
+                            <div className="flex items-center justify-between text-[10px] text-fg-3">
                                 <span>STATUS: ONLINE</span>
                                 <span>V{APP_VERSION}_PROD</span>
                             </div>
@@ -159,7 +159,7 @@ export function RightConsole({
                                         <h2 className="font-display text-lg uppercase leading-tight tracking-tight text-fg">
                                             {displayTitle}
                                         </h2>
-                                        <div className="flex gap-4 text-[10px] font-bold text-fg-3">
+                                        <div className="flex gap-4 text-[11px] font-bold text-fg-3">
                                             <span>{inspectedMovie.year || "????"}</span>
                                             <span>{inspectedMovie.runtime ? `${inspectedMovie.runtime} MIN` : "?? MIN"}</span>
                                         </div>
@@ -173,7 +173,7 @@ export function RightConsole({
                                         className="w-full cursor-pointer select-none border border-border-2 bg-bg-3 p-4 text-left"
                                     >
                                         <div className="mb-1 flex items-center justify-between">
-                                            <span className="text-[10px] font-bold uppercase text-fg-3">VECTORBOX_SCORE</span>
+                                            <span className="text-[11px] font-bold uppercase text-fg-3">VECTORBOX_SCORE</span>
                                             <div className="flex items-center gap-2">
                                                 {/* No fallback to match_score: that is a
                                                     SIMILARITY, and this box is labelled
@@ -183,7 +183,7 @@ export function RightConsole({
                                                 <span className="font-display text-xl text-primary">
                                                     {inspectedMovie.vectorbox_score ?? "—"}
                                                 </span>
-                                                <span className="text-[9px] text-fg-3">{scoreExpanded ? "▲" : "▼"}</span>
+                                                <span className="text-[10px] text-fg-3">{scoreExpanded ? "▲" : "▼"}</span>
                                             </div>
                                         </div>
                                         <div className="h-1 w-full overflow-hidden bg-border">
@@ -195,20 +195,20 @@ export function RightConsole({
                                         {scoreExpanded && (inspectedMovie.imdb_rating || inspectedMovie.metacritic_rating || inspectedMovie.rating) && (
                                             <div className="mt-3 space-y-1 border-t border-border pt-2">
                                                 {inspectedMovie.imdb_rating != null && (
-                                                    <div className="flex justify-between text-[10px]">
+                                                    <div className="flex justify-between text-[11px]">
                                                         <span className="text-fg-3">IMDb</span>
                                                         <span className="text-fg-2">{inspectedMovie.imdb_rating}/10</span>
                                                     </div>
                                                 )}
                                                 {inspectedMovie.metacritic_rating != null && (
-                                                    <div className="flex justify-between text-[10px]">
+                                                    <div className="flex justify-between text-[11px]">
                                                         <span className="text-fg-3">Metacritic</span>
                                                         <span className="text-fg-2">{inspectedMovie.metacritic_rating}/100</span>
                                                     </div>
                                                 )}
                                                 {/* TMDB pone 0 cuando nadie ha votado: no es una nota. */}
                                                 {inspectedMovie.rating != null && inspectedMovie.rating > 0 && (
-                                                    <div className="flex justify-between text-[10px]">
+                                                    <div className="flex justify-between text-[11px]">
                                                         <span className="text-fg-3">TMDB</span>
                                                         <span className="text-fg-2">{inspectedMovie.rating.toFixed(1)}/10</span>
                                                     </div>
@@ -219,7 +219,7 @@ export function RightConsole({
 
                                     {/* Synopsis */}
                                     <div className="space-y-2">
-                                        <span className="block border-b border-border pb-2 text-[10px] uppercase tracking-widest text-fg-3">
+                                        <span className="block border-b border-border pb-2 text-[11px] uppercase tracking-widest text-fg-3">
                                             {">"} DATA_SYNOPSIS
                                         </span>
                                         <p
@@ -233,7 +233,7 @@ export function RightConsole({
                                         {overviewIsLong && (
                                             <button
                                                 onClick={() => setOverviewExpanded((v) => !v)}
-                                                className="text-[10px] uppercase tracking-widest text-fg-3 transition-colors hover:text-primary"
+                                                className="text-[11px] uppercase tracking-widest text-fg-3 transition-colors hover:text-primary"
                                             >
                                                 {overviewExpanded ? t("insp.less") : t("insp.more")}
                                             </button>
@@ -249,11 +249,11 @@ export function RightConsole({
                                         />
                                     ) : (
                                         <div className="space-y-2">
-                                            <span className="block border-b border-border pb-2 text-[10px] uppercase tracking-widest text-fg-3">
+                                            <span className="block border-b border-border pb-2 text-[11px] uppercase tracking-widest text-fg-3">
                                                 {">"} {t("insp.available_on")} · {countryCode}
                                             </span>
-                                            <p className="text-[10px] uppercase tracking-wide text-fg-3">{t("insp.not_streaming")} {countryCode}</p>
-                                            <p className="text-[9px] normal-case text-fg-3">{t("insp.justwatch")}</p>
+                                            <p className="text-[11px] uppercase tracking-wide text-fg-3">{t("insp.not_streaming")} {countryCode}</p>
+                                            <p className="text-[10px] normal-case text-fg-3">{t("insp.justwatch")}</p>
                                         </div>
                                     )}
 
@@ -264,7 +264,7 @@ export function RightConsole({
 
                                     <Link
                                         href={`/movie/${inspectedMovie.id}`}
-                                        className="block w-full border border-border-2 py-2 text-center font-mono text-[10px] uppercase tracking-[0.1em] text-fg-2 transition-colors hover:border-primary hover:text-primary"
+                                        className="block w-full border border-border-2 py-2 text-center font-mono text-[11px] uppercase tracking-[0.1em] text-fg-2 transition-colors hover:border-primary hover:text-primary"
                                     >
                                         {t("ql.full_page")}
                                     </Link>

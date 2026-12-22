@@ -36,6 +36,8 @@ fi
 
 # 1. Limpieza de seguridad
 if [[ "$1" == "--clean" ]]; then
+    read -r -p "This deletes the database and the vectors. Type DELETE to go on: " answer
+    [[ "$answer" == "DELETE" ]] || exit 1
     echo -e "\033[1;35m🧹 performing DEEP SYSTEM CLEAN (Nuclear Option)...\033[0m"
     $COMPOSE_CMD down -v --remove-orphans
     docker system prune -f

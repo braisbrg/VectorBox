@@ -30,7 +30,8 @@ from services.omdb_client import OMDbClient
 from services.qdrant_service import QdrantService
 from services.tmdb_client import TMDBClient
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+# force: check_embeddings, imported above, had already set the level to WARNING and the whole run was silent.
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", force=True)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger("maintenance")
 
@@ -39,7 +40,9 @@ REFRESH_STALE_DAYS = 7
 NO_OMDB_RETRY_DAYS = 30
 REFRESH_DAILY_DAYS = 1
 RECENT_RELEASE_DAYS = 90
-STOP_AFTER_CONSECUTIVE_FAILURES = 25
+PAUSE_AFTER_CONSECUTIVE_FAILURES = 25
+OUTAGE_PAUSE_SECONDS = 60
+MAX_OUTAGE_PAUSES = 10
 STREAMING_COUNTRIES = ["es"]
 STREAMING_PAGES_PER_TYPE = 1
 DEFAULT_PHASES = "10,1,14,6,2,3,4,7,12,13,5,8,9,11"
@@ -115,7 +118,6 @@ async def phase_refresh_metadata(omdb_budget: int, dry_run: bool) -> dict:
         daily_cutoff = now - timedelta(days=REFRESH_DAILY_DAYS)
         query = (
             select(Movie)
-            .where(Movie.imdb_id.isnot(None))
             .where(or_(
                 Movie.last_metadata_refresh.is_(None),
                 and_(Movie.imdb_vote_count.isnot(None), Movie.last_metadata_refresh < now - timedelta(days=REFRESH_STALE_DAYS)),
@@ -139,14 +141,20 @@ async def phase_refresh_metadata(omdb_budget: int, dry_run: bool) -> dict:
             for i, movie in enumerate(movies, 1):
                 if await refresh_movie(movie, tmdb, omdb):
                     stats["refreshed"] += 1
-                    stats["omdb_used"] += 1
+                    stats["omdb_used"] += bool(movie.imdb_id)
                     consecutive_failures = 0
                 else:
                     stats["failed"] += 1
                     consecutive_failures += 1
-                    if consecutive_failures >= STOP_AFTER_CONSECUTIVE_FAILURES:
-                        logger.error(f"[Phase 1] {consecutive_failures} consecutive failures — stopping after {i}/{len(movies)}")
-                        break
+                    if consecutive_failures % PAUSE_AFTER_CONSECUTIVE_FAILURES == 0:
+                        if consecutive_failures > PAUSE_AFTER_CONSECUTIVE_FAILURES * MAX_OUTAGE_PAUSES:
+                            stats["error"] = f"{consecutive_failures} consecutive failures, stopped after {i}/{len(movies)}"
+                            logger.error(f"[Phase 1] {stats['error']}")
+                            break
+                        # A failed lookup returns at once: 40 seconds offline used to burn 25 films and end the phase.
+                        logger.warning(f"[Phase 1] {consecutive_failures} consecutive failures — waiting {OUTAGE_PAUSE_SECONDS}s")
+                        await db.commit()
+                        await asyncio.sleep(OUTAGE_PAUSE_SECONDS)
                 if stats["refreshed"] and stats["refreshed"] % 25 == 0:
                     await db.commit()
                 prog.step(i)
@@ -329,6 +337,7 @@ async def phase_reset_profiles(dry_run: bool) -> dict:
                     stats["clusters_rebuilt"] += 1
                 except Exception as e:
                     logger.warning(f"[Phase 5] Cluster rebuild failed for user {uid}: {e}")
+                    await db.rollback()  # or every user after this one fails too
                 prog.step(i)
     finally:
         await _close_llm(groq)
@@ -448,14 +457,18 @@ async def phase_seed_new(limit: int, dry_run: bool) -> dict:
 
     async with AsyncSessionLocal() as db:
         before = await db.scalar(select(func.count()).select_from(Movie))
+    errors = []
     for strategy in ("upcoming", "recent"):
         try:
             await DatabaseSeeder(limit=limit, strategy=strategy, dry_run=dry_run).run()
         except Exception as e:
             logger.error(f"[Phase 10] strategy {strategy} failed: {e}")
+            errors.append(f"{strategy}: {e}")
     async with AsyncSessionLocal() as db:
         after = await db.scalar(select(func.count()).select_from(Movie))
     stats = {"before": before, "after": after, "ingested": after - before}
+    if errors:
+        stats["error"] = "; ".join(errors)
     logger.info(f"[Phase 10] Done: {stats}")
     return stats
 
@@ -551,7 +564,8 @@ PHASE_FNS = {
 async def run(
     phases: List[int], omdb_budget: int, embed_limit: int, audit_limit: int,
     seed_limit: int, dry_run: bool, mdblist_limit: int = 2000,
-) -> None:
+) -> List[str]:
+    """Run the phases in order; return the names of those that failed."""
     arg_map = {
         1: {"omdb_budget": omdb_budget},
         2: {"limit": audit_limit},
@@ -574,6 +588,10 @@ async def run(
     logger.info(f"=== Done in {(datetime.utcnow() - started).total_seconds():.0f}s ===")
     for name, stats in summary.items():
         logger.info(f"  {name}: {stats}")
+    failed = [name for name, stats in summary.items() if stats.get("error")]
+    if failed:
+        logger.error(f"=== {len(failed)} phase(s) failed: {', '.join(failed)} ===")
+    return failed
 
 
 def main():
@@ -589,7 +607,8 @@ def main():
     phases = [int(p.strip()) for p in args.phases.split(",") if p.strip()]
     if invalid := [p for p in phases if p not in PHASE_FNS]:
         parser.error(f"Invalid phase numbers: {invalid}. Valid: {sorted(PHASE_FNS)}")
-    asyncio.run(run(phases, args.omdb_budget, args.embed_limit, args.audit_limit, args.seed_limit, args.dry_run, mdblist_limit=args.mdblist_limit))
+    failed = asyncio.run(run(phases, args.omdb_budget, args.embed_limit, args.audit_limit, args.seed_limit, args.dry_run, mdblist_limit=args.mdblist_limit))
+    sys.exit(1 if failed else 0)
 
 
 if __name__ == "__main__":

@@ -230,13 +230,14 @@ async def get_my_profile(
         "top_genres": top_genres,
         # Taste-card "defining films" — your loved films (≥4★/liked), highest first.
         "defining_films": [
-            {"tmdb_id": m.tmdb_id, "title": m.title, "year": m.year, "poster_url": m.poster_path}
+            {"tmdb_id": m.tmdb_id, "title": m.title, "title_es": m.title_es, "year": m.year, "poster_url": m.poster_path}
             for m in defining
         ],
         "recently_rated": [
             {
                 "tmdb_id": m.tmdb_id,
                 "title": m.title,
+                "title_es": m.title_es,
                 "year": m.year,
                 "poster_url": m.poster_path,
                 "rating": r.rating,
@@ -289,7 +290,7 @@ def stats_buckets(rows: list) -> dict:
         if is_liked:
             liked_count += 1
         plays = max(watch_count or 1, 1)
-        film = {"tmdb_id": tmdb_id, "title": title, "year": year}
+        film = {"tmdb_id": tmdb_id, "title": title, "title_es": row_tuple[18] if len(row_tuple) > 18 else None, "year": year}
         if rating is not None:
             # Letterboxd half-stars land exactly on the buckets; clamp anything else.
             bucket = min(max(round(rating * 2) / 2, 0.5), 5.0)
@@ -404,7 +405,7 @@ async def get_my_stats(
                 Movie.directors, Movie.title, Movie.tmdb_id, Movie.imdb_rating,
                 Movie.imdb_vote_count, Movie.omdb_countries, Movie.cast,
                 Movie.mood_gravedad, Movie.mood_humanidad,
-                UserRating.is_liked, Movie.letterboxd_rating,
+                UserRating.is_liked, Movie.letterboxd_rating, Movie.title_es,
             )
             .join(Movie, Movie.id == UserRating.movie_id)
             .where(UserRating.user_id == current_user.user_id, UserRating.is_watched.is_(True))

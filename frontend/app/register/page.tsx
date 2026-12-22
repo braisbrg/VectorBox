@@ -15,7 +15,7 @@ export default function RegisterPage() {
                     <h1 className="font-display text-4xl uppercase leading-none tracking-[-0.02em] text-fg">
                         {t("auth.create_title")}
                     </h1>
-                    <p className="mt-2 font-mono text-[10px] text-fg-3">
+                    <p className="mt-2 font-mono text-[11px] text-fg-3">
                         {t("land.auth_note")}
                     </p>
                 </div>

@@ -45,7 +45,10 @@ async def main(dry_run: bool):
         idx = {tmdb_id: i for i, tmdb_id in enumerate(ids)}
 
         async with AsyncSessionLocal() as db:
-            rows = (await db.execute(select(Movie.tmdb_id, Movie.title))).all()
+            # Anchors go by title, and titles repeat: without an order, 'Solaris' was the 2002 remake.
+            rows = (await db.execute(
+                select(Movie.tmdb_id, Movie.title).order_by(Movie.vote_count.desc().nullslast(), Movie.id)
+            )).all()
         by_title = {}
         for tmdb_id, title in rows:
             by_title.setdefault((title or "").lower(), tmdb_id)

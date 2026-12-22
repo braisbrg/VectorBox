@@ -9,6 +9,7 @@
 // ancestor's `position: relative` does not place it. Hence the toggle handler.
 
 import { useRef, useState } from "react";
+import { useLanguage } from "@/components/language-provider";
 
 /** HSV is what a square-and-rail picker is; hex is what everything else stores. */
 function hsvToHex(h: number, s: number, v: number): string {
@@ -40,6 +41,7 @@ export function AccentPicker({
     label: string;
     className?: string;
 }) {
+    const { t } = useLanguage();
     const pop = useRef<HTMLDivElement>(null);
     const btn = useRef<HTMLButtonElement>(null);
     const [[h, s, v], setHsv] = useState<[number, number, number]>(() => hexToHsv(value));
@@ -95,7 +97,8 @@ export function AccentPicker({
                     role="slider"
                     tabIndex={0}
                     aria-label={label}
-                    aria-valuetext={`saturation ${Math.round(s * 100)}, brightness ${Math.round(v * 100)}`}
+                    aria-valuenow={Math.round(s * 100)}
+                    aria-valuetext={t("aria.sat_bright").replace("{s}", `${Math.round(s * 100)}`).replace("{b}", `${Math.round(v * 100)}`)}
                     onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); pick(e); }}
                     onPointerMove={pick}
                     onKeyDown={nudge}
@@ -114,7 +117,7 @@ export function AccentPicker({
                     min={0}
                     max={360}
                     value={h}
-                    aria-label="hue"
+                    aria-label={t("aria.hue")}
                     onChange={(e) => emit([+e.target.value, s, v])}
                     className="acid-range hue-rail mt-2 w-full"
                 />

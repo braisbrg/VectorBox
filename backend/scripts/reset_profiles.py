@@ -61,6 +61,7 @@ async def reset_profiles(force: bool = False, recluster: bool = True):
                     logger.info(f"User {uid} re-clustered.")
                 except Exception as e:
                     logger.error(f"Failed for user {uid}: {e}")
+                    await db.rollback()  # or every user after this one fails too
     finally:
         await qdrant.aclose()
         if groq_client:

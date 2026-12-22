@@ -52,7 +52,7 @@ export function ShellTopbar() {
                         <span className="text-primary">⌕</span>
                         <span>{t("mb.mode_title")}</span>
                     </button>
-                    <kbd className="ml-0.5 border border-border-2 bg-bg-3 px-1.5 py-0.5 font-display text-[9px] text-fg-2">⌘K</kbd>
+                    <kbd className="ml-0.5 border border-border-2 bg-bg-3 px-1.5 py-0.5 font-display text-[10px] text-fg-2">⌘K</kbd>
                 </div>
                 <Link
                     href="/you"

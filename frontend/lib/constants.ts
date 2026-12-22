@@ -50,8 +50,8 @@ export const COUNTRIES = [
 ] as const;
 
 // F10 — TMDB standard genre names for the rail's genre filter. These are DATA
-// values (must match Movie.genres exactly), so they stay EN in both locales,
-// same as the ONBOARDING_TAGS precedent.
+// values (must match Movie.genres exactly), so they stay EN; `genreLabel` translates
+// what is shown.
 export const GENRES = [
     "Action", "Adventure", "Animation", "Comedy", "Crime", "Documentary",
     "Drama", "Family", "Fantasy", "History", "Horror", "Music", "Mystery",

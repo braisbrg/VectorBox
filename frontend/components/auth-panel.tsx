@@ -73,7 +73,7 @@ export function AuthSplit({ children }: { children: React.ReactNode }) {
                 <div className="py-8">
                     <Constellation />
                 </div>
-                <div className="font-mono text-[10px] uppercase tracking-[0.15em] text-fg-3">
+                <div className="font-mono text-[11px] uppercase tracking-[0.15em] text-fg-3">
                     trident engine · clerk-powered
                 </div>
             </aside>

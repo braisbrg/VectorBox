@@ -16,6 +16,7 @@ import { isAxiosError } from "axios";
 import { AcidError } from "@/components/ui/acid-error";
 import { Loader2 } from "lucide-react";
 import { useLanguage } from "@/components/language-provider";
+import { genreLabel } from "@/lib/utils";
 
 import { getDirector, getTMDBImageUrl, DirectorSort } from "@/lib/api";
 
@@ -148,8 +149,8 @@ export default function DirectorPage({ params }: { params: Promise<{ name: strin
                     <div className="eyebrow mb-2">{t("dir.signature")}</div>
                     <div className="flex flex-wrap gap-1.5">
                         {data.genres.map((g) => (
-                            <span key={g.name} className="border border-border-2 px-1.5 py-0.5 font-mono text-[10px] text-fg-2">
-                                {g.name} <b className="font-display font-normal text-primary">{g.films}</b>
+                            <span key={g.name} className="border border-border-2 px-1.5 py-0.5 font-mono text-[11px] text-fg-2">
+                                {genreLabel(g.name, t)} <b className="font-display font-normal text-primary">{g.films}</b>
                             </span>
                         ))}
                     </div>
@@ -202,14 +203,14 @@ export default function DirectorPage({ params }: { params: Promise<{ name: strin
                                     className="object-cover transition-[filter] duration-150 group-hover:brightness-110"
                                 />
                             ) : (
-                                <div className="flex h-full items-center justify-center font-mono text-[10px] text-fg-3">
+                                <div className="flex h-full items-center justify-center font-mono text-[11px] text-fg-3">
                                     {f.title}
                                 </div>
                             )}
                         </div>
                         <div className="min-w-0">
                             <p className="truncate font-mono text-[11px] text-fg">{language === "es" && f.title_es ? f.title_es : f.title}</p>
-                            <p className="font-mono text-[10px] text-fg-3">
+                            <p className="font-mono text-[11px] text-fg-3">
                                 {[f.year, f.vectorbox_score != null ? `Q${Math.round(f.vectorbox_score)}` : null]
                                     .filter(Boolean)
                                     .join(" · ")}

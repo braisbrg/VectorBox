@@ -9,7 +9,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { Star } from "lucide-react";
 import { getTMDBImageUrl, api } from "@/lib/api";
-import { cn, fmtRuntime, roundedQ } from "@/lib/utils";
+import { cn, fmtRuntime, genreLabel, roundedQ } from "@/lib/utils";
 import { useLanguage } from "@/components/language-provider";
 import { AcidError } from "@/components/ui/acid-error";
 import {
@@ -274,7 +274,7 @@ export default function OnboardingCarouselPage() {
 
     if (showSelection) {
         return (
-            <div className="flex min-h-screen flex-col items-center justify-center bg-bg p-4 text-fg">
+            <main className="flex min-h-screen flex-col items-center justify-center bg-bg p-4 text-fg">
                 <div className="w-full max-w-lg space-y-6">
                     <div>
                         <p className="eyebrow mb-2 text-primary">{t("gonb.sel_eyebrow")}</p>
@@ -303,7 +303,7 @@ export default function OnboardingCarouselPage() {
                         </button>
                     ))}
                 </div>
-            </div>
+            </main>
         );
     }
 
@@ -325,37 +325,37 @@ export default function OnboardingCarouselPage() {
                     <div className="flex items-baseline gap-3">
                         <div className="font-display text-lg uppercase tracking-tight"><Link href="/"><Wordmark /></Link></div>
                         <h1 className="sr-only">{t("gonb.coldstart")}</h1>
-                        <span className="hidden font-mono text-[9px] uppercase tracking-[0.18em] text-fg-3 sm:inline">
+                        <span className="hidden font-mono text-[10px] uppercase tracking-[0.18em] text-fg-3 sm:inline">
                             {isSignedIn ? t("gonb.session") : `${t("gonb.guest_session")} · ${t("gonb.coldstart")}`}
                         </span>
                     </div>
                     <div className="flex items-center gap-3">
                         {isSignedIn ? (
                             <>
-                                <Link href="/import" className="border border-border-2 px-3 py-1.5 font-mono text-[10px] uppercase tracking-wider text-fg-2 transition-colors hover:border-primary hover:text-primary">
+                                <Link href="/import" className="border border-border-2 px-3 py-1.5 font-mono text-[11px] uppercase tracking-wider text-fg-2 transition-colors hover:border-primary hover:text-primary">
                                     {t("gonb.import_lb")}
                                 </Link>
                                 {jailed ? (
-                                    <span className="font-mono text-[10px] uppercase text-fg-3">
+                                    <span className="font-mono text-[11px] uppercase text-fg-3">
                                         {t("gonb.rated")} <span className="text-primary">{ratedCount}</span> / 15
                                     </span>
                                 ) : (
-                                    <button onClick={() => router.push("/feed?onboarding_complete=true")} className="border border-border-2 px-3 py-1.5 font-mono text-[10px] uppercase tracking-wider text-fg-2 transition-colors hover:border-primary hover:text-primary">
+                                    <button onClick={() => router.push("/feed?onboarding_complete=true")} className="border border-border-2 px-3 py-1.5 font-mono text-[11px] uppercase tracking-wider text-fg-2 transition-colors hover:border-primary hover:text-primary">
                                         {t("gonb.back_to_feed")}
                                     </button>
                                 )}
                             </>
                         ) : (
                             <>
-                                <span className={cn("font-mono text-[10px] uppercase text-fg-3", ratedCount >= 15 && "hidden sm:inline")}>
+                                <span className={cn("font-mono text-[11px] uppercase text-fg-3", ratedCount >= 15 && "hidden sm:inline")}>
                                     {t("gonb.film")} {currentIndex + 1} · {t("gonb.rated")} <span className="text-primary">{Math.min(ratedCount, 15)}</span> / 15
                                 </span>
                                 {ratedCount >= 15 && (
                                     <>
-                                        <button onClick={() => router.push("/explore?onboarding_complete=true")} className="border border-primary px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-primary transition-colors hover:bg-primary hover:text-primary-ink">
+                                        <button onClick={() => router.push("/explore?onboarding_complete=true")} className="border border-primary px-3 py-1.5 font-mono text-[11px] font-bold uppercase tracking-wider text-primary transition-colors hover:bg-primary hover:text-primary-ink">
                                             {t("gonb.view_explore")}
                                         </button>
-                                        <button onClick={handleSaveProfile} className="bg-primary px-3 py-1.5 font-display text-[10px] font-bold uppercase tracking-wider text-primary-ink">
+                                        <button onClick={handleSaveProfile} className="bg-primary px-3 py-1.5 font-display text-[11px] font-bold uppercase tracking-wider text-primary-ink">
                                             {t("gonb.save_profile")}
                                         </button>
                                     </>
@@ -371,7 +371,7 @@ export default function OnboardingCarouselPage() {
                     <div className="mb-4 space-y-2.5 lg:hidden">
                         {coldStart && (
                             <div>
-                                <div className="mb-1 flex items-baseline justify-between font-display text-[9px] uppercase tracking-[0.15em] text-fg-3">
+                                <div className="mb-1 flex items-baseline justify-between font-display text-[10px] uppercase tracking-[0.15em] text-fg-3">
                                     <span>{t("gonb.start")}</span>
                                     <span className="text-primary">{t("gonb.unlock_15")}</span>
                                 </div>
@@ -390,7 +390,7 @@ export default function OnboardingCarouselPage() {
                     <button onClick={openSearch} className="mb-3.5 flex w-full items-center gap-3 border border-border-2 bg-bg-2 px-4 py-2.5 font-mono text-xs text-fg-3 transition-colors hover:border-primary md:mb-5 md:py-3">
                         <span className="text-primary">⌕</span>
                         <span className="flex-1 truncate text-left">{t("gonb.primer")}</span>
-                        <kbd className="border border-border-2 bg-bg-3 px-1.5 py-0.5 font-display text-[9px] text-fg-2">/</kbd>
+                        <kbd className="border border-border-2 bg-bg-3 px-1.5 py-0.5 font-display text-[10px] text-fg-2">/</kbd>
                     </button>
 
                     {saveFailed && (
@@ -441,7 +441,7 @@ export default function OnboardingCarouselPage() {
                                             </div>
                                             {currentMovie.genres && currentMovie.genres.length > 0 && (
                                                 <div className="flex flex-wrap gap-1.5">
-                                                    {currentMovie.genres.map((g) => <span key={g} className="chip">{g}</span>)}
+                                                    {currentMovie.genres.map((g) => <span key={g} className="chip">{genreLabel(g, t)}</span>)}
                                                 </div>
                                             )}
                                             {currentMovie.overview && (
@@ -472,7 +472,7 @@ export default function OnboardingCarouselPage() {
                                             <span className="block text-xs leading-none text-fg md:text-sm">
                                                 {t(label)}{fav && <span className="text-primary"> ★</span>}
                                             </span>
-                                            <span className="hidden text-[10px] text-fg-3 md:block">{t(sub)}</span>
+                                            <span className="hidden text-[11px] text-fg-3 md:block">{t(sub)}</span>
                                         </button>
                                     ))}
                                 </div>
@@ -480,14 +480,14 @@ export default function OnboardingCarouselPage() {
                                 <div className="mt-2 flex items-center justify-between gap-2">
                                     <button onClick={handleSkip} className="flex items-center gap-2 border border-dashed border-border-2 px-4 py-2 font-mono text-xs text-fg-3 transition-colors hover:border-fg-3 hover:text-fg-2">
                                         {t("gonb.havent_seen")}
-                                        <span className="text-[9px] uppercase opacity-60">{t("gonb.doesnt_count")}</span>
+                                        <span className="text-[10px] uppercase opacity-60">{t("gonb.doesnt_count")}</span>
                                     </button>
                                     <div className="flex gap-2">
                                         <button onClick={handleUndo} disabled={currentIndex <= 0} className="flex items-center gap-1 border border-border-2 px-3 py-2 font-mono text-xs text-fg-3 transition-colors hover:border-fg-3 hover:text-fg-2 disabled:cursor-not-allowed disabled:opacity-30">
                                             {t("gonb.undo")}
                                         </button>
                                         <button onClick={openSearch} className="flex items-center gap-1 border border-border-2 px-3 py-2 font-mono text-xs text-fg-3 transition-colors hover:border-fg-3 hover:text-fg-2">
-                                            <span className="text-[10px] opacity-60">/</span> {t("gonb.search")}
+                                            <span className="text-[11px] opacity-60">/</span> {t("gonb.search")}
                                         </button>
                                     </div>
                                 </div>
@@ -496,7 +496,7 @@ export default function OnboardingCarouselPage() {
                                     <div className="mt-4 animate-pulse text-center font-mono text-xs text-fg-3">{t("gonb.loading_more")}</div>
                                 )}
 
-                                <div className="hidden items-center justify-center gap-4 font-mono text-[9px] uppercase text-fg-3 md:flex">
+                                <div className="hidden items-center justify-center gap-4 font-mono text-[10px] uppercase text-fg-3 md:flex">
                                     {SIGNAL_BUTTONS.map((b) => <span key={b.key}>{b.key} · {t(b.label)}</span>)}
                                     <span>{t("gonb.kbd_space_skip")}</span>
                                     <span>{t("gonb.kbd_undo")}</span>
@@ -531,9 +531,9 @@ export default function OnboardingCarouselPage() {
                                 <div className="flex items-center justify-between">
                                     <div className="space-y-1">
                                         <p className="font-display text-xs uppercase tracking-wider text-primary">{t("gonb.peek_title")}</p>
-                                        <p className="font-mono text-[10px] text-fg-3">{t("gonb.peek_note")}</p>
+                                        <p className="font-mono text-[11px] text-fg-3">{t("gonb.peek_note")}</p>
                                     </div>
-                                    <button onClick={() => setShowPeek(false)} className="font-mono text-[10px] uppercase text-fg-3 transition-colors hover:text-fg-2">
+                                    <button onClick={() => setShowPeek(false)} className="font-mono text-[11px] uppercase text-fg-3 transition-colors hover:text-fg-2">
                                         {t("gonb.dismiss")}
                                     </button>
                                 </div>

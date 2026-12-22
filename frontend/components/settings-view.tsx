@@ -267,7 +267,7 @@ export function SettingsView() {
                                             {!confirmUnlink ? (
                                                 <button
                                                     onClick={() => setConfirmUnlink(true)}
-                                                    className="border border-border-2 px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.06em] text-fg-2 transition-colors hover:border-danger hover:text-danger"
+                                                    className="border border-border-2 px-3 py-1.5 font-mono text-[11px] uppercase tracking-[0.06em] text-fg-2 transition-colors hover:border-danger hover:text-danger"
                                                 >
                                                     {t("setb.unlink_lbxd")}
                                                 </button>
@@ -276,7 +276,7 @@ export function SettingsView() {
                                                     <button
                                                         onClick={() => unlinkMutation.mutate()}
                                                         disabled={unlinkMutation.isPending}
-                                                        className="inline-flex items-center gap-1.5 border border-danger bg-danger px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-bg disabled:opacity-50"
+                                                        className="inline-flex items-center gap-1.5 border border-danger bg-danger px-3 py-1.5 font-mono text-[11px] font-bold uppercase tracking-[0.06em] text-bg disabled:opacity-50"
                                                     >
                                                         {unlinkMutation.isPending && <Loader2 className="size-3 animate-spin" />}
                                                         {t("setb.unlink_lbxd_confirm")}
@@ -284,7 +284,7 @@ export function SettingsView() {
                                                     <button
                                                         onClick={() => setConfirmUnlink(false)}
                                                         disabled={unlinkMutation.isPending}
-                                                        className="border border-border-2 px-3 py-1.5 font-mono text-[10px] uppercase text-fg-2 hover:text-fg"
+                                                        className="border border-border-2 px-3 py-1.5 font-mono text-[11px] uppercase text-fg-2 hover:text-fg"
                                                     >
                                                         {t("ui.cancel")}
                                                     </button>
@@ -357,7 +357,7 @@ export function SettingsView() {
                                             <div className="flex items-center justify-between gap-4 border-t border-border pt-3">
                                                 <div className="min-w-0">
                                                     <span className="block font-mono text-xs text-fg-2">{t("setb.rss_auto_label")}</span>
-                                                    <span className="block font-mono text-[10px] text-fg-3">{t("setb.rss_auto_note")}</span>
+                                                    <span className="block font-mono text-[11px] text-fg-3">{t("setb.rss_auto_note")}</span>
                                                 </div>
                                                 <BracketToggle
                                                     checked={userPrefs.rss_auto_sync !== false}
@@ -475,12 +475,12 @@ export function SettingsView() {
                                                 </div>
                                                 <div className="min-w-0 flex-1">
                                                     <p className="truncate font-mono text-xs text-fg">{movie.title}</p>
-                                                    {movie.year && <p className="font-mono text-[10px] text-fg-3">{movie.year}</p>}
+                                                    {movie.year && <p className="font-mono text-[11px] text-fg-3">{movie.year}</p>}
                                                 </div>
                                                 <button
                                                     onClick={() => unrejectMutation.mutate(movie.tmdb_id)}
                                                     disabled={unrejectMutation.isPending}
-                                                    className="flex min-h-[28px] items-center gap-1 border border-border-2 px-2 py-1 font-mono text-[10px] uppercase text-fg-2 transition-[opacity,color,border-color] hover:border-primary hover:text-primary lg:border-transparent lg:text-fg-3 lg:opacity-0 lg:focus-visible:opacity-100 lg:group-hover:opacity-100"
+                                                    className="flex min-h-[28px] items-center gap-1 border border-border-2 px-2 py-1 font-mono text-[11px] uppercase text-fg-2 transition-[opacity,color,border-color] hover:border-primary hover:text-primary lg:border-transparent lg:text-fg-3 lg:opacity-0 lg:focus-visible:opacity-100 lg:group-hover:opacity-100"
                                                     title={t("setb.undo_rejection")}
                                                 >
                                                     <Undo2 className="size-3" /> {t("ui.undo")}
@@ -523,7 +523,7 @@ export function SettingsView() {
                                             value={HEX_RE.test(draft) ? draft : seed}
                                             onChange={setAccent}
                                             className={cn(
-                                                "size-3.5 cursor-pointer border",
+                                                "relative size-3.5 cursor-pointer border before:absolute before:-inset-[7px]",
                                                 custom ? "border-black/40" : "border-dashed border-fg-3 opacity-60"
                                             )}
                                         />
@@ -548,7 +548,7 @@ export function SettingsView() {
 
                             <Section title={t("settings.about.title")} note={t("settings.about.desc")}>
                                 <p className="font-mono text-[11px] text-fg-3">{`v${APP_VERSION}`}</p>
-                                <div className="mt-4 space-y-2 border-t border-border-2 pt-4 font-mono text-[10px] text-fg-3">
+                                <div className="mt-4 space-y-2 border-t border-border-2 pt-4 font-mono text-[11px] text-fg-3">
                                     {/* eslint-disable-next-line @next/next/no-img-element */}
                                     <img src="/tmdb.svg" alt="TMDB" width={80} height={10} className="h-2.5 w-auto" />
                                     <p>{t("settings.about.credits_tmdb")}</p>
@@ -664,7 +664,7 @@ function QualityFloorSection({
                                 {`Q${sliderVal}`}
                             </span>
                         </div>
-                        <div className="flex justify-between font-mono text-[9px] uppercase text-fg-3">
+                        <div className="flex justify-between font-mono text-[10px] uppercase text-fg-3">
                             <span>{t("setb.min_vbs_low")}</span>
                             <span>{t("setb.min_vbs_high")}</span>
                         </div>
@@ -716,7 +716,7 @@ function ProvidersSection() {
                                 <BracketToggle checked={on} onChange={() => toggleProvider(p.id)} label={p.name} />
                                 <div className="min-w-0 flex-1">
                                     <div className={cn("font-mono text-xs lowercase", on ? "text-fg" : "text-fg-3")}>{p.name}</div>
-                                    <div className="font-mono text-[10px] text-fg-3">{countryCode}</div>
+                                    <div className="font-mono text-[11px] text-fg-3">{countryCode}</div>
                                 </div>
                             </div>
                         );

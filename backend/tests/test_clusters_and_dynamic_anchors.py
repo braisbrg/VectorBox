@@ -176,7 +176,7 @@ def test_generate_cluster_label_forbids_meta_filler_and_strips_punctuation(monke
     async def _fake_create(**kwargs):
         captured["messages"] = kwargs["messages"]
         return SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content="  Hardboiled 40s Noir. "))]
+            choices=[SimpleNamespace(message=SimpleNamespace(content="  Hardboiled 40s Noir. "), finish_reason="stop")]
         )
 
     groq_client = MagicMock()

@@ -95,7 +95,7 @@ export function WebWatchesPanel() {
                 </button>
             </div>
 
-            <p className="text-[10px] leading-relaxed text-fg-3">
+            <p className="text-[11px] leading-relaxed text-fg-3">
                 {t("web_watches.drop_pre")}{" "}
                 <a
                     href="https://letterboxd.com/import/"
@@ -126,7 +126,7 @@ export function WebWatchesPanel() {
                             <p className="truncate text-xs text-fg">
                                 {film.title} {film.year ? `(${film.year})` : ""}
                             </p>
-                            <p className="text-[10px] text-fg-3">
+                            <p className="text-[11px] text-fg-3">
                                 {t("web_watches.marked")} {film.watched_date ?? "—"}
                             </p>
                         </div>

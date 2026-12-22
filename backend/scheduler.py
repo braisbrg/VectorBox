@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import sys
 from datetime import datetime, timedelta, timezone
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -9,7 +10,8 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 logger = logging.getLogger(__name__)
 
-scheduler = AsyncIOScheduler()
+# APScheduler drops a job that starts more than 1 s late: a machine asleep at midnight skipped the day.
+scheduler = AsyncIOScheduler(job_defaults={"misfire_grace_time": 6 * 3600, "coalesce": True})
 
 MAX_AUTO_SYNC_USERS = 15
 AUTO_SYNC_ACTIVE_DAYS = 14
@@ -61,6 +63,20 @@ async def warm_showcase_if_cold():
                 await warm_one(client, redis, slug, lang, False)
     except Exception as e:
         logger.error(f"[showcase] warm falló: {e}")
+
+
+async def build_neighbor_table_if_missing():
+    """Rebuild the table group sync reads. It lives only in Redis, so a flush loses it in silence."""
+    from services.cache_service import get_shared_redis
+
+    try:
+        if await get_shared_redis(os.getenv("REDIS_URL", "redis://redis:6379")).get("knn:v1:meta"):
+            return
+        # A process of its own: the matrix product would hold the event loop for seconds.
+        proc = await asyncio.create_subprocess_exec(sys.executable, "scripts/build_neighbor_table.py")
+        logger.info("[neighbours] table was missing, rebuilt (exit=%s)", await proc.wait())
+    except Exception as e:
+        logger.error(f"[neighbours] rebuild failed: {e}")
 
 
 async def run_anonymous_cleanup():
@@ -148,6 +164,13 @@ def start_scheduler():
         id="warm_showcase",
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=3),
         replace_existing=True
+    )
+    scheduler.add_job(
+        build_neighbor_table_if_missing,
+        IntervalTrigger(hours=6),
+        id="neighbor_table",
+        next_run_time=datetime.now(timezone.utc) + timedelta(minutes=5),
+        replace_existing=True,
     )
     if os.getenv("ENVIRONMENT", "development") == "production":
         scheduler.add_job(
