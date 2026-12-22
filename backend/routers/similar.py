@@ -3,6 +3,7 @@ Get similar movie recommendations based on a specific movie
 """
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, BackgroundTasks
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import DataError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from typing import List, Optional
@@ -272,7 +273,7 @@ async def get_similar_movies(
             )
         return {"source_movie": {"tmdb_id": tmdb_id, "title": movie_title}, "recommendations": recommendations}
         
-    except HTTPException:
+    except (HTTPException, DataError):
         raise
     except Exception as e:
         logger.error(f"Failed to get similar movies for {tmdb_id}: {e}")

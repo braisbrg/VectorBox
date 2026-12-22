@@ -4,6 +4,7 @@ from pydantic import BaseModel, confloat, constr
 from typing import Optional
 from limiter import limiter
 from sqlalchemy import select
+from sqlalchemy.exc import DataError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.dialects.postgresql import insert
 from datetime import datetime, timezone
@@ -201,7 +202,7 @@ async def get_movie_details(
             overview_es=details.get("overview_es"),
             vote_average=details.get("vote_average"), vote_count=details.get("vote_count"),
         )
-    except HTTPException:
+    except (HTTPException, DataError):
         raise
     except Exception as e:
         logger.error(f"Failed to fetch movie details for {tmdb_id}: {e}")
@@ -242,7 +243,7 @@ async def rate_movie(
 
         return {"status": "success", "message": "Rating updated."}
 
-    except HTTPException:
+    except (HTTPException, DataError):
         raise
     except Exception as e:
         logger.error(f"Failed to rate movie {tmdb_id}: {e}")

@@ -12,6 +12,7 @@ const CLIENT_STATE_KEYS = [
     "vb_guest_tags:v1",
     "vb_last_rss_sync",
     "watchlist_filters",
+    "vb_mb_recents", // what they searched for, on a browser someone else may use next
 ];
 
 export function useVectorboxLogout() {

@@ -9,7 +9,7 @@ import httpx
 from contextlib import asynccontextmanager
 from urllib.parse import urlparse
 
-from fastapi import Depends, FastAPI, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
+from sqlalchemy.exc import DataError
 
 # Observability
 from telemetry import setup_telemetry
@@ -27,6 +28,7 @@ from opentelemetry.instrumentation.redis import RedisInstrumentor
 from routers import upload, recommendations, users, search, rss, auth, tasks, movies, onboarding, directors
 from routers.similar import router as similar_router
 from services.qdrant_service import QdrantService
+from services.upload_pipeline import MAX_FILE_SIZE
 from models.schemas import HealthResponse, RootResponse
 from database import engine
 from dependencies import close_services, get_qdrant_service
@@ -195,7 +197,9 @@ app.add_middleware(GZipMiddleware, minimum_size=1000)
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
     """Handle validation errors securely."""
-    logger.warning(f"Validation error from {request.client.host}: {exc.errors()}")
+    # Never the input: it is whatever the caller sent, reviews and searches included.
+    summary = [(".".join(map(str, e["loc"])), e["type"]) for e in exc.errors()]
+    logger.warning(f"Validation error from {request.client.host}: {summary}")
     return JSONResponse(
         status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
         content={
@@ -209,6 +213,13 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
             ]
         }
     )
+
+
+@app.exception_handler(DataError)
+async def data_error_handler(request: Request, exc: DataError):
+    """A value Postgres cannot hold (an id past int32, a NUL in a text) is the caller's mistake, not a 500."""
+    logger.warning(f"Value out of range ({request.method} {request.url.path}): {type(exc.orig).__name__}")
+    return JSONResponse(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, content={"detail": "Invalid request data"})
 
 
 @app.exception_handler(Exception)
@@ -319,6 +330,36 @@ class _SecurityHeadersMiddleware:
         await self.app(scope, receive, _send_with_headers)
 
 
+# The ZIP cap plus its multipart envelope; every other body is a small JSON.
+_MAX_UPLOAD_BODY = MAX_FILE_SIZE + 1024 * 1024
+_MAX_JSON_BODY = 1024 * 1024
+
+
+class _BodyLimitMiddleware:
+    """Stop an oversized body while it arrives: FastAPI reads all of it before it checks the session."""
+
+    def __init__(self, asgi_app):
+        self.app = asgi_app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        limit = _MAX_UPLOAD_BODY if scope["path"] == "/api/upload/export" else _MAX_JSON_BODY
+        received = 0
+
+        async def _limited_receive():
+            nonlocal received
+            message = await receive()
+            received += len(message.get("body") or b"")
+            if received > limit:
+                raise HTTPException(status_code=413, detail="Request body too large")
+            return message
+
+        await self.app(scope, _limited_receive, send)
+
+
+app.add_middleware(_BodyLimitMiddleware)
 app.add_middleware(_SecurityHeadersMiddleware)
 
 # Include routers

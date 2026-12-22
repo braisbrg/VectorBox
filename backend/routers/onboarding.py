@@ -7,7 +7,7 @@ from typing import Dict, List, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, conlist, constr
-from sqlalchemy import select, desc, delete, literal_column, or_
+from sqlalchemy import select, desc, delete, literal_column, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.dialects.postgresql import ARRAY, insert as pg_insert
 from sqlalchemy import String, cast
@@ -389,7 +389,10 @@ async def rate_movie(
         )
         .on_conflict_do_update(
             index_elements=[UserRating.user_id, UserRating.movie_id],
-            set_={"rating": rating_value, "is_watched": True, "is_liked": or_(UserRating.is_liked, is_favorite)},
+            set_={
+                "rating": rating_value, "is_watched": True, "is_rejected": False,
+                "is_liked": or_(UserRating.is_liked, is_favorite),
+            },
         )
         .returning(literal_column("(xmax = 0)"))
     )
@@ -440,13 +443,13 @@ async def remove_carousel_rating(db: AsyncSession, user_id: int, tmdb_id: int) -
     """Undo one carousel rating (only deletes watch_count=0 app rows)."""
     # Only remove carousel-written rows (watch_count=0); never delete Letterboxd imports.
     movie_id = select(Movie.id).where(Movie.tmdb_id == tmdb_id).scalar_subquery()
+    mine = (UserRating.user_id == user_id, UserRating.movie_id == movie_id, UserRating.watch_count == 0)
+    # A film already on the watchlist (rated from the search modal) goes back to just that.
     await db.execute(
-        delete(UserRating).where(
-            UserRating.user_id == user_id,
-            UserRating.movie_id == movie_id,
-            UserRating.watch_count == 0,
-        )
+        update(UserRating).where(*mine, UserRating.is_watchlist.is_(True))
+        .values(rating=None, is_watched=False, is_liked=False)
     )
+    await db.execute(delete(UserRating).where(*mine, UserRating.is_watchlist.isnot(True)))
     count = await count_real_onboarding_ratings(db, user_id)
     user = await db.get(User, user_id)
     if user is not None:
