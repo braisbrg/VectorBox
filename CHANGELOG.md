@@ -10,6 +10,14 @@ not just what changed. Where a number appears, it was taken from the running sys
 
 ## [Unreleased]
 
+## [3.3.0] — 2026-12-22
+
+**Upgrading:** back up first, run `alembic upgrade head` (seven new migrations) and rebuild both
+images, since the lockfiles changed. `.env.example` lists the new optional settings.
+
+**Removed endpoints:** `GET /api/recommendations/clusters/{user_id}` and `GET /api/users/{username}/activity`, which the
+web app no longer called.
+
 ### Security
 - **Patched `semver` (`GHSA-rfgr-cjwv-66j6`) & dependency cleanup (`feature/block-0-deps-security`):**
   - Added `semver: '>=7.8.6'` override in `frontend/pnpm-workspace.yaml` and updated frontend dependencies from Dependabot PR `#141` (`@clerk/nextjs 7.15.3`, `@tanstack/react-query 5.108.4`, `axios 1.22.0`, `framer-motion 14.14.0`, `lucide-react 1.84.0`, `tailwind-merge 3.7.1`, `tailwindcss`/`@tailwindcss/postcss 4.3.5`, `postcss ^8.5.34`, `@playwright/test 1.66.1`, `@types/node 26.6.11`, `@types/react 19.3.3`), removing the redundant direct `@clerk/shared` pin (single deduplicated `@clerk/shared@4.55.0` in lockfile). Verified `pnpm -C frontend audit --audit-level=low` reports **0 vulnerabilities**, `tsc --noEmit` exits `0`, and `pnpm -C frontend build` completes `25/25`.
@@ -609,6 +617,7 @@ Tags `v2.0.0` through `v2.3.1` predate this file. Use `git log` and `git tag` fo
 `CUADERNO.md` (the lab notebook) carries the decision record and bug history in full, and
 `BACKLOG.md` lists what is still open.
 
+[3.3.0]: https://github.com/braisbrg/VectorBox/compare/v3.2.1...v3.3.0
 [3.2.1]: https://github.com/braisbrg/VectorBox/compare/v3.2.0...v3.2.1
 [3.2.0]: https://github.com/braisbrg/VectorBox/compare/v3.1.3...v3.2.0
 [3.1.3]: https://github.com/braisbrg/VectorBox/compare/v3.1.2...v3.1.3

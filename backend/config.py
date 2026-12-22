@@ -14,7 +14,7 @@ DATABASE_URL = os.getenv("DATABASE_URL", "").replace("postgresql://", "postgresq
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379")
 
 # Keep APP_VERSION synced manually with frontend/package.json.
-APP_VERSION = "3.2.1"
+APP_VERSION = "3.3.0"
 CLERK_JWKS_URL = os.getenv("CLERK_JWKS_URL", "")
 # Pin iss to prevent cross-instance replay; verify_aud=False (Clerk omits aud).
 CLERK_ISSUER = os.getenv("CLERK_ISSUER", "").strip() or (CLERK_JWKS_URL.replace("/.well-known/jwks.json", "").rstrip("/") if CLERK_JWKS_URL else "")
