@@ -11,6 +11,9 @@ not just what changed. Where a number appears, it was taken from the running sys
 ## [Unreleased]
 
 ### Changed & Fixed
+- **Browser tests rewritten** on Clerk's testing tools: a guest's ratings reach their account, filters survive opening a film, title search to watchlist, no sideways scroll at 375 px, and the sign-in form's language. The old suite drove a PIN form that no longer exists.
+- **"Popular on Letterboxd" survives a feed cache bump.** The list was stored under the feed's cache version, so raising it to v4 hid the row until the next daily scrape.
+- **Rating films quickly on the carousel** started one clustering per film, all at once: 14 collided in one run of 15 films. A burst now rebuilds the clusters once, after the last rating.
 - **Maintenance and backup scripts:**
   - **Restoring a backup works.** `restore_manager.py` replayed the dump over the existing tables, every statement failed and it still reported success; it also deleted the live Qdrant collection before loading the new one. It now loads both copies aside, swaps them in only when they are whole, keeps the previous ones and exits 1 on failure. Tested against real Postgres and Qdrant servers, a broken dump included.
   - `backup_manager.py` deletes its snapshot from the Qdrant server after downloading it (five of them held 1 GB) and names the archive `.zip` only once it is complete.

@@ -1,4 +1,5 @@
 """Onboarding router — guest carousel flow and tag preferences."""
+import asyncio
 import logging
 import random
 import uuid
@@ -411,19 +412,7 @@ async def rate_movie(
     # Trigger clustering when enough ratings accumulate
     final_count = user.onboarding_ratings_count if user else 0
     if final_count >= 5 and was_new_rating:
-        qdrant_singleton = qdrant
-
-        async def _run_clustering(uid: int):
-            from services.clustering_service import ClusteringService
-            async with AsyncSessionLocal() as session:
-                try:
-                    clustering = ClusteringService(qdrant=qdrant_singleton)
-                    await clustering.create_user_clusters(uid, session, groq_client=None)
-                except Exception as e:
-                    logger.error(f"[rate] Clustering failed for user {uid}: {e}")
-            await _invalidate_after_rate(uid)
-
-        background_tasks.add_task(_run_clustering, user_id)
+        background_tasks.add_task(_cluster_after_rating, user_id, final_count, qdrant)
 
     return {
         "status": "ok",
@@ -431,6 +420,20 @@ async def rate_movie(
         "signal": body.signal,
         "ratings_count": final_count,
     }
+
+
+async def _cluster_after_rating(uid: int, count: int, qdrant: QdrantService) -> None:
+    """Rebuild the clusters once per burst of ratings: only the last one does the work."""
+    from services.clustering_service import ClusteringService
+    await asyncio.sleep(1)
+    async with AsyncSessionLocal() as session:
+        try:
+            if await count_real_onboarding_ratings(session, uid) > count:
+                return  # a newer rating has its own task, and sees more films
+            await ClusteringService(qdrant=qdrant).create_user_clusters(uid, session, groq_client=None)
+        except Exception as e:
+            logger.error(f"[rate] Clustering failed for user {uid}: {e}")
+    await _invalidate_after_rate(uid)
 
 
 async def _invalidate_after_rate(uid: int) -> None:

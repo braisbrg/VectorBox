@@ -12,7 +12,8 @@ from config import FEED_CACHE_VERSION
 
 logger = logging.getLogger(__name__)
 
-POPULAR_IDS_KEY = f"cache:{FEED_CACHE_VERSION}:popular_letterboxd:ids"
+# Not versioned: it is scraped once a day, so a version bump would hide the row until the next scrape.
+POPULAR_IDS_KEY = "cache:popular_letterboxd:ids"
 TRENDING_WEEK_KEY = f"trending:{FEED_CACHE_VERSION}:letterboxd:week"
 
 class TrendingService:

@@ -127,7 +127,7 @@ Single entry point for routine DB maintenance. Replaces ad-hoc sequencing of `re
 | 5 | `reset_profiles` | none | runs once over every user with at least one rating |
 | 6 | `recalc_vbs` | none | runs once over the whole `movies` table + un scroll de Qdrant para sincronizar `vectorbox_score` |
 | 7 | `vector_presence_check` | none | runs once; re-encodes & upserts films missing from Qdrant |
-| 8 | `popular_refresh` | Letterboxd HTML | one scrape (3 attempts, 120s apart); writes `cache:{FEED_CACHE_VERSION}:popular_letterboxd:ids` with 7d TTL |
+| 8 | `popular_refresh` | Letterboxd HTML | one scrape (3 attempts, 120s apart); writes `cache:popular_letterboxd:ids` with 7d TTL |
 | 9 | `neighbor_table` | none | one pass; ~16s for 20k films. MUST run after anything that changes vectors (3, 4, 7) |
 | **10** | **`seed_new`** | TMDB Discover | `--seed-limit` per strategy. **Runs FIRST** in the default order |
 | 11 | `streaming_changes` | MovieOfTheNight | 1,000 requests a month |

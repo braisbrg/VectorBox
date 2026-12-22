@@ -12,9 +12,9 @@ VectorBox ingests your film history — via Letterboxd export, RSS feed, or an o
 
 It's built for people who care about *what* they watch next, not just that something is on.
 
-> **Note:** the last tagged release is v3.1.2, on `master`. CI runs the type check, the production
-> build, the hermetic pytest suite and both dependency audits. The Playwright e2e harness
-> predates the Clerk migration and stays out of CI until it is rewritten.
+> **Note:** CI runs the type check, the production build, the hermetic pytest suite and both
+> dependency audits. The browser tests (`pnpm -C frontend test:e2e`) run by hand: they need the
+> stack up and the Clerk development keys in the root `.env`.
 
 ## How It Works — The Trident Engine
 
