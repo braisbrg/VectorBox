@@ -15,7 +15,8 @@ def _reply(text, finish_reason):
 
 
 @pytest.mark.asyncio
-async def test_a_cut_label_moves_on_to_the_next_model():
+async def test_a_cut_label_moves_on_to_the_next_model(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "test-groq-key")  # the model chain is empty without one
     groq = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
         create=AsyncMock(side_effect=[_reply("Wh", "length"), _reply("Whimsical Animated Fantasy", "stop")]))))
     label = await ClusteringService.generate_cluster_label([{"title": "Up", "year": 2009}], ["Animation"], groq)
