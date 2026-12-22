@@ -11,6 +11,8 @@ import pytest
 from sqlalchemy.exc import DataError
 
 import main
+from config import get_db
+from limiter import limiter
 
 
 def _client():
@@ -51,7 +53,9 @@ async def test_the_log_never_carries_what_the_caller_sent(caplog):
 
 
 @pytest.mark.asyncio
-async def test_a_value_postgres_cannot_hold_is_a_422():
+async def test_a_value_postgres_cannot_hold_is_a_422(monkeypatch):
+    monkeypatch.setattr(limiter, "enabled", False)  # it counts in Redis, which CI does not have
+
     class OutOfRange:
         async def execute(self, *_args, **_kwargs):
             raise DataError("SELECT", {}, ValueError("value out of int32 range"))
@@ -59,15 +63,10 @@ async def test_a_value_postgres_cannot_hold_is_a_422():
     async def out_of_range_db():
         yield OutOfRange()
 
-    main.app.dependency_overrides[main_get_db()] = out_of_range_db
+    main.app.dependency_overrides[get_db] = out_of_range_db
     try:
         async with _client() as client:
             response = await client.get("/api/movies/99999999999999")
     finally:
-        main.app.dependency_overrides.pop(main_get_db())
+        main.app.dependency_overrides.pop(get_db)
     assert response.status_code == 422
-
-
-def main_get_db():
-    from config import get_db
-    return get_db
