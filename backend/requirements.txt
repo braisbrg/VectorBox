@@ -1,5 +1,5 @@
-fastapi==0.168.0
-uvicorn[standard]==0.56.0
+fastapi==0.168.3
+uvicorn[standard]==0.58.0
 httpx[http2]==0.29.0
 itsdangerous==2.2.0
 sqlalchemy[asyncio]==2.1.10
@@ -8,7 +8,7 @@ alembic==1.20.1
 sentence-transformers>=6.0.0
 transformers>=5.27.1
 torch>=2.15.0
-scikit-learn==1.9.1
+scikit-learn==1.10.0
 # Va a la par del servidor (`qdrant/qdrant` en docker-compose.yml): no se sube sin él.
 qdrant-client==1.19.0
 redis==4.6.0
@@ -23,7 +23,7 @@ asyncpg==0.32.0
 
 openai==2.54.0
 
-tqdm==4.70.1
+tqdm==4.70.2
 pip-audit==2.10.1
 feedparser==6.0.14
 beautifulsoup4==4.15.0
@@ -33,12 +33,12 @@ apscheduler==3.11.3
 curl_cffi==0.17.1
 
 # Observability (OpenTelemetry)
-opentelemetry-api==1.46.1
-opentelemetry-sdk==1.46.1
+opentelemetry-api==1.46.2
+opentelemetry-sdk==1.46.2
 opentelemetry-instrumentation-fastapi==0.67b1
 opentelemetry-instrumentation-sqlalchemy==0.67b1
 opentelemetry-instrumentation-redis==0.67b1
-opentelemetry-exporter-otlp-proto-grpc==1.46.1
+opentelemetry-exporter-otlp-proto-grpc==1.46.2
 
 # Build & Test Tools
 wheel>=0.46.2          # GHSA-8rrh-rw8j-w5fx
