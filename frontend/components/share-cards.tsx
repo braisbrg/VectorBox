@@ -602,6 +602,7 @@ export function ShareCardModal({
                             <button
                                 key={f}
                                 onClick={() => setFmt(f)}
+                                aria-pressed={fmt === f}
                                 className={cn(
                                     "border px-2 py-1 font-mono text-[10px] transition-colors",
                                     fmt === f ? "border-primary bg-primary font-bold text-primary-ink" : "border-border-2 text-fg-2"

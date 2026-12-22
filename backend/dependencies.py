@@ -95,7 +95,7 @@ async def get_http_client(request: Request) -> httpx.AsyncClient:
 
 # Auth Dependencies
 from fastapi import Request, HTTPException, status, Depends
-from sqlalchemy import exists, select, func
+from sqlalchemy import exists, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional

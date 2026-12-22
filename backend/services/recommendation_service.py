@@ -13,7 +13,6 @@ import numpy as np
 import redis.asyncio as redis
 from sqlalchemy import desc, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Load
 
 from config import AsyncSessionLocal
 from models.database import Movie, User, UserRating
@@ -24,7 +23,7 @@ from services.movie_service import MovieService
 from services.provider_service import ProviderService
 from services.qdrant_service import QdrantService
 from services.tmdb_client import TMDBClient
-from services.user_library import get_excluded_movie_ids
+from services.user_library import get_excluded_movie_ids, id_not_in, library_rows
 from telemetry import get_tracer
 from utils.anti_vector import UNSET, most_anti_similar
 from utils.decorators import safe_execution
@@ -351,8 +350,7 @@ class RecommendationService:
         """Weighted person affinity with floored 1095d decay, like boost, and per-franchise attenuation."""
         from services.recommendation_engine import _director_weight
         rows = (await self.db.execute(
-            select(UserRating, Movie).join(Movie, UserRating.movie_id == Movie.id)
-            .options(Load(Movie).load_only(getattr(Movie, attr), Movie.collection_id))
+            library_rows(getattr(Movie, attr), Movie.collection_id)
             .where(UserRating.user_id == user_id, or_(UserRating.rating >= min_rating, UserRating.is_liked.is_(True)))
         )).all()
         if not rows:
@@ -475,11 +473,10 @@ class RecommendationService:
         if not self.tmdb:
             return []
         seed_rows = (await self.db.execute(
-            select(Movie, UserRating).join(UserRating, Movie.id == UserRating.movie_id)
-            .options(Load(Movie).load_only(Movie.id, Movie.tmdb_id, Movie.genres))
+            library_rows(Movie.tmdb_id, Movie.genres)
             .where(UserRating.user_id == user_id, or_(UserRating.rating >= 4.0, UserRating.is_liked.is_(True)))
         )).all()
-        seeds = self._select_signal_c_seeds(seed_rows)
+        seeds = self._select_signal_c_seeds([(m, ur) for ur, m in seed_rows])
         if not seeds:
             return []
         seed_tids = [s.tmdb_id for s in seeds]
@@ -729,8 +726,7 @@ class RecommendationService:
                 .where(
                     *gate,
                     Movie.directors.overlap(names),
-                    Movie.id.notin_(excluded_internal),
-                    Movie.id.notin_(seen_local),
+                    id_not_in(Movie.id, excluded_internal | seen_local),
                 )
                 .where(Movie.vectorbox_score >= 60, Movie.vote_count >= 50, Movie.year.isnot(None))
                 .order_by(desc(Movie.vectorbox_score))
@@ -812,7 +808,7 @@ class RecommendationService:
             per_actor: Dict[str, int] = {n: 0 for n in names}
             stmt = apply_rail_filters(
                 select(Movie)
-                .where(*gate, Movie.cast.overlap(names), Movie.id.notin_(excluded_internal))
+                .where(*gate, Movie.cast.overlap(names), id_not_in(Movie.id, excluded_internal))
                 .where(Movie.vectorbox_score >= 60, Movie.vote_count >= 50, Movie.year.isnot(None))
                 .order_by(desc(Movie.vectorbox_score))
                 .limit(limit_mult * len(names)),

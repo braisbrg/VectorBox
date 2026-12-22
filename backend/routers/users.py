@@ -7,11 +7,10 @@ from statistics import median
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, desc, func, delete, or_
-from sqlalchemy.exc import IntegrityError
 import logging
 
 from config import get_db
-from dependencies import get_current_user, get_http_client, verify_user_ownership
+from dependencies import get_current_user, verify_user_ownership
 from limiter import limiter
 from models.database import Movie, StreamingProvider, User, UserCluster, UserRating, ZipUpload
 from models.schemas import UserResponse, TokenResponse, LinkLetterboxdRequest, UserPreferencesRequest
@@ -82,7 +81,7 @@ async def get_my_profile(
         await db.execute(
             select(UserCluster)
             .where(UserCluster.user_id == user_id)
-            .order_by(desc(UserCluster.movie_count))
+            .order_by(desc(UserCluster.movie_count).nullslast())
         )
     ).scalars().all()
 

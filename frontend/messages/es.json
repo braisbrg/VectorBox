@@ -193,6 +193,8 @@
     "watchlist_load_error": "No se pudo cargar la watchlist. Inténtalo de nuevo."
   },
   "aria": {
+    "expand_section": "Desplegar sección",
+    "collapse_section": "Plegar sección",
     "scroll_left": "Desplazar carrusel a la izquierda",
     "scroll_right": "Desplazar carrusel a la derecha",
     "more_info": "Más información",
@@ -264,6 +266,7 @@
     "already_seen": "vista"
   },
   "feed_meta": {
+    "section_refreshes": "LA SECCIÓN SE RENUEVA EN LA PRÓXIMA CARGA",
     "picked": "elegido para ti",
     "sections": "secciones",
     "filtered_view": "VISTA FILTRADA",
@@ -282,6 +285,7 @@
     "data_incomplete_body": "Tu importación parece haberse interrumpido. Vuelve a subir tu export de Letterboxd para arreglar tu perfil."
   },
   "wl": {
+    "load_more": "cargar más",
     "films_saved": "guardadas",
     "total_runtime": "duración total",
     "weekends": "findes",
@@ -333,6 +337,22 @@
     "stats": "tú / stats"
   },
   "grp": {
+    "source_lbxd_title": "Leyendo el RSS público de Letterboxd — pulsa para volver a auto (se prefiere la cuenta de VectorBox)",
+    "source_auto_title": "Auto: usa la cuenta de VectorBox si coincide alguna — pulsa para forzar el RSS de Letterboxd",
+    "lean_title": "Inclinar el orden hacia el gusto de @{x}",
+    "rated": "puntuadas",
+    "guest_diary": "invitado de letterboxd · diario público",
+    "you_x": "tú ×",
+    "on_vectorbox": "en vectorbox",
+    "unseen_by_all": "sin ver por nadie",
+    "agree_strong": "alto · se puede recomendar con confianza",
+    "agree_moderate": "moderado",
+    "agree_divergent": "gustos divergentes",
+    "in_watchlist_of": "en la watchlist de",
+    "fits_everyone": "encaja con todos",
+    "guest_hidden": "invitado de letterboxd · watchlist no visible",
+    "has_it": "la tiene en la watchlist",
+    "lacks_it": "no la tiene en la watchlist",
     "subtitle": "→ pega handles de letterboxd o usuarios de vectorbox. tú siempre eres el miembro A.",
     "source_hint_1": "cada handle tiene un selector de fuente:",
     "source_hint_auto": "auto",
@@ -381,6 +401,8 @@
     "no_signals": "Aún no hay suficientes señales vectoriales para explicar esta recomendación."
   },
   "insp": {
+    "no_overview": "Sin sinopsis disponible.",
+    "not_streaming": "no está en streaming en",
     "available_on": "DISPONIBLE_EN",
     "justwatch": "disponibilidad de streaming vía JustWatch",
     "mark_watched": "VISTA",
@@ -396,6 +418,16 @@
     "appearance": "apariencia y acerca de"
   },
   "mb": {
+    "search_failed": "la búsqueda ha fallado · inténtalo otra vez",
+    "rate_limited": "demasiadas búsquedas en un minuto · espera un poco y vuelve a intentarlo",
+    "sug_1": "una película para un domingo de lluvia",
+    "sug_2": "corta y rara, como las de Lanthimos",
+    "sug_3": "noir de neón de los 90",
+    "sug_4": "thrillers de los 90 con óscar",
+    "sug_5": "joyas ocultas del crimen coreano",
+    "sug_6": "cine quinqui español",
+    "sug_7": "animación familiar de menos de 100 min",
+    "sug_8": "algo como In the Mood for Love pero más corto",
     "only_watchlist": "mi lista",
     "recent": "recientes",
     "try_": "prueba",
@@ -465,6 +497,7 @@
     "below_floor": "BAJO SUELO"
   },
   "space2": {
+    "from_centroid": "de tu centroide",
     "title": "espacio vectorial",
     "hud": "colocadas · clústeres · arrastra · pellizca · toca un punto",
     "seen": "vistas",
@@ -562,7 +595,7 @@
     "rss_auto_label": "sincronización diaria automática",
     "rss_auto_note": "Lee tu actividad reciente del RSS público una vez al día.",
     "group_discoverable": "descubrimiento en grupos",
-    "group_discoverable_note": "Controla si otros usuarios con sesión iniciada pueden añadir tu handle de VectorBox en Grupo (igual que en Letterboxd público). Si lo desactivas, solo tú podrás incluir tu cuenta.",
+    "group_discoverable_note": "Controla si otros usuarios con sesión iniciada pueden usar tu biblioteca de VectorBox en Grupo. Si lo desactivas, solo puedes tú. Si tu handle también es una cuenta pública de Letterboxd, otros podrán seguir añadiéndolo desde su feed público.",
     "group_discoverable_label": "permitir que otros me añadan a Grupo",
     "min_vbs_title": "suelo de calidad (VBS)",
     "min_vbs_note": "Define el VectorBox Score mínimo en tus recomendaciones. Auto se adapta a la mediana de tu biblioteca entre Q45 y Q62.",

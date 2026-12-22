@@ -1,14 +1,13 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, BackgroundTasks
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import case, desc, func, or_, select
-from typing import List, Optional, Set, Dict
+from typing import List, Optional, Dict
 import random
 import logging
-import asyncio
 
-from config import get_db, AsyncSessionLocal
+from config import get_db
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from models.database import MovieAvailability, UserRating, Movie, UserCluster
+from models.database import MovieAvailability, UserRating, Movie
 from models.schemas import (
     FeedResponse,
     FeedSection,
@@ -611,6 +610,7 @@ async def reroll_cluster(
         )
     except Exception as e:
         logger.warning(f"Niche theme reroll failed: {e}")
+        raise HTTPException(status_code=503, detail="Could not change the theme, try again")
 
     return {"status": "ok", "message": "Niche theme will rotate on next feed load"}
 

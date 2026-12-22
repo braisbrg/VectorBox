@@ -12,6 +12,8 @@ import { useState, use } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
+import { isAxiosError } from "axios";
+import { AcidError } from "@/components/ui/acid-error";
 import { Loader2 } from "lucide-react";
 import { useLanguage } from "@/components/language-provider";
 
@@ -23,7 +25,7 @@ export default function DirectorPage({ params }: { params: Promise<{ name: strin
     const { t, language } = useLanguage();
     const [sort, setSort] = useState<DirectorSort>("popularity");
 
-    const { data, isLoading, isError } = useQuery({
+    const { data, isLoading, error, refetch } = useQuery({
         // The bio is language-dependent, so the locale belongs in the key —
         // otherwise switching language serves the cached English page.
         queryKey: ["director", decoded, sort, language],
@@ -38,7 +40,11 @@ export default function DirectorPage({ params }: { params: Promise<{ name: strin
         );
     }
 
-    if (isError || !data) {
+    if (!data && error && !(isAxiosError(error) && error.response?.status === 404)) {
+        return <AcidError onRetry={() => refetch()} />;
+    }
+
+    if (!data) {
         return (
             <div className="flex min-h-[60vh] flex-col items-center justify-center gap-2 font-mono text-sm text-fg-3">
                 <span className="font-display text-lg text-fg">{decoded}</span>
@@ -166,6 +172,7 @@ export default function DirectorPage({ params }: { params: Promise<{ name: strin
                     <button
                         key={s}
                         onClick={() => setSort(s)}
+                        aria-pressed={sort === s}
                         className={
                             "border px-2.5 py-1 font-mono text-[11px] transition-colors " +
                             (sort === s

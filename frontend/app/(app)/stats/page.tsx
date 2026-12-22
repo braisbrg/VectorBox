@@ -5,6 +5,7 @@
 // recharts would ship ~90kb to draw a div with a width.
 
 import { useQuery } from "@tanstack/react-query";
+import { AcidError } from "@/components/ui/acid-error";
 import { getMyStats, StatsResponse } from "@/lib/api";
 import { YouHubTabs } from "@/components/you-hub-tabs";
 import { useLanguage } from "@/components/language-provider";
@@ -147,11 +148,20 @@ function MoodPlane({ mood, t }: { mood: StatsResponse["mood"]; t: (k: string) =>
 
 export default function StatsPage() {
     const { t, language } = useLanguage();
-    const { data, isLoading } = useQuery<StatsResponse>({
+    const { data, isLoading, isError, refetch } = useQuery<StatsResponse>({
         queryKey: ["stats"],
         queryFn: getMyStats,
         staleTime: 5 * 60 * 1000,
     });
+
+    if (isError && !data) {
+        return (
+            <div className="space-y-5 pt-6">
+                <YouHubTabs />
+                <AcidError onRetry={() => refetch()} />
+            </div>
+        );
+    }
 
     if (isLoading || !data) {
         return (

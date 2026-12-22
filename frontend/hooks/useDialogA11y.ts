@@ -34,7 +34,8 @@ export function useDialogA11y({ open, onClose, containerRef, initialFocusRef }: 
 
         const focusTimer = requestAnimationFrame(() => {
             const root = containerRef.current;
-            if (!root) return;
+            // Content that focused its own field on mount (the Magic Box input) keeps it.
+            if (!root || root.contains(document.activeElement)) return;
             const target = initialFocusRef?.current ?? root.querySelector<HTMLElement>(FOCUSABLE_SELECTOR) ?? root;
             if (target === root && root.getAttribute("tabindex") === null) {
                 root.setAttribute("tabindex", "-1");

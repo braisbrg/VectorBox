@@ -1,11 +1,28 @@
 """Shared UserRating/Movie query and FeedItem hydration helpers."""
 from typing import Callable, Iterable, Optional, Set
 from fastapi import HTTPException
-from sqlalchemy import or_, select
+from sqlalchemy import ARRAY, Integer, all_, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Bundle
 
 from models.database import Movie, User, UserRating
 from models.schemas import FeedItem
+
+
+def library_rows(*movie_cols):
+    """SELECT of (ur, movie) as plain rows, for queries that read a user's whole library.
+
+    ORM instances were most of the CPU of a cold feed: 16,758 per request (2026-12-22).
+    """
+    return select(
+        Bundle("ur", UserRating.rating, UserRating.is_liked, UserRating.watched_date, UserRating.watch_count),
+        Bundle("movie", *movie_cols),
+    ).join_from(UserRating, Movie, UserRating.movie_id == Movie.id)
+
+
+def id_not_in(column, ids: Iterable[int]):
+    """`column` NOT IN `ids` as one array parameter: a library is thousands of ids, repeated per row."""
+    return column != all_(literal(list(ids), ARRAY(Integer)))
 
 
 async def get_movie_by_tmdb_or_404(db: AsyncSession, tmdb_id: int, detail: str = "Movie not found") -> Movie:

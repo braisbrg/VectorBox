@@ -193,6 +193,8 @@
     "watchlist_load_error": "Failed to load watchlist. Please try again."
   },
   "aria": {
+    "expand_section": "Expand section",
+    "collapse_section": "Collapse section",
     "scroll_left": "Scroll carousel left",
     "scroll_right": "Scroll carousel right",
     "more_info": "More information",
@@ -264,6 +266,7 @@
     "already_seen": "seen"
   },
   "feed_meta": {
+    "section_refreshes": "SECTION REFRESHES ON NEXT LOAD",
     "picked": "picked for you",
     "sections": "sections",
     "filtered_view": "FILTERED VIEW",
@@ -282,6 +285,7 @@
     "data_incomplete_body": "Your data import seems to have been interrupted. Please upload your Letterboxd export again to fix your profile."
   },
   "wl": {
+    "load_more": "load more",
     "films_saved": "films saved",
     "total_runtime": "total runtime",
     "weekends": "weekends",
@@ -333,6 +337,22 @@
     "stats": "you / stats"
   },
   "grp": {
+    "source_lbxd_title": "Reading the public Letterboxd RSS — click for auto (VectorBox account preferred)",
+    "source_auto_title": "Auto: uses the VectorBox account if one matches — click to force Letterboxd RSS",
+    "lean_title": "Lean the ranking toward @{x}'s taste",
+    "rated": "rated",
+    "guest_diary": "letterboxd guest · public diary",
+    "you_x": "you ×",
+    "on_vectorbox": "on vectorbox",
+    "unseen_by_all": "unseen by all",
+    "agree_strong": "strong · safe to recommend",
+    "agree_moderate": "moderate",
+    "agree_divergent": "divergent tastes",
+    "in_watchlist_of": "in the watchlist of",
+    "fits_everyone": "fits everyone",
+    "guest_hidden": "letterboxd guest · watchlist not visible",
+    "has_it": "has it in the watchlist",
+    "lacks_it": "not in the watchlist",
     "subtitle": "→ paste letterboxd handles or vectorbox usernames. you are always member A.",
     "source_hint_1": "each handle has a source switch:",
     "source_hint_auto": "auto",
@@ -381,6 +401,8 @@
     "no_signals": "Not enough vector or signal data yet to explain this pick."
   },
   "insp": {
+    "no_overview": "No synopsis available.",
+    "not_streaming": "not streaming in",
     "available_on": "AVAILABLE_ON",
     "justwatch": "streaming availability via JustWatch",
     "mark_watched": "MARK_WATCHED",
@@ -396,6 +418,16 @@
     "appearance": "appearance & about"
   },
   "mb": {
+    "search_failed": "the search failed · try again",
+    "rate_limited": "too many searches in a minute · wait a little and try again",
+    "sug_1": "a film for a rainy sunday",
+    "sug_2": "short and weird, like Lanthimos",
+    "sug_3": "90s neon noir",
+    "sug_4": "oscar-winning thrillers from the 90s",
+    "sug_5": "hidden gem korean crime",
+    "sug_6": "cine quinqui español",
+    "sug_7": "family-friendly animation under 100 min",
+    "sug_8": "something like In the Mood for Love but shorter",
     "only_watchlist": "my list",
     "recent": "recent",
     "try_": "try",
@@ -465,6 +497,7 @@
     "below_floor": "BELOW FLOOR"
   },
   "space2": {
+    "from_centroid": "from your centroid",
     "title": "vector space",
     "hud": "placed · clusters · drag · pinch · tap a point",
     "seen": "seen",
@@ -562,7 +595,7 @@
     "rss_auto_label": "automatic daily sync",
     "rss_auto_note": "Pulls recent diary activity from your public RSS feed once a day.",
     "group_discoverable": "group discovery",
-    "group_discoverable_note": "Controls whether other signed-in users can include your VectorBox handle in Group Sync (matching public Letterboxd behavior). When off, only you can include your account.",
+    "group_discoverable_note": "Controls whether other signed-in users can use your VectorBox library in Group Sync. When off, only you can. If your handle is also a public Letterboxd account, others can still add it from its public feed.",
     "group_discoverable_label": "allow others to add me to Group Sync",
     "min_vbs_title": "quality floor (VBS)",
     "min_vbs_note": "Sets the minimum VectorBox Score used in recommendations. Auto adapts to your library's median between Q45 and Q62.",

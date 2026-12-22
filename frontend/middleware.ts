@@ -47,9 +47,10 @@ function negotiateLocale(request: NextRequest) {
 }
 
 // True when the request already carries Clerk auth state or is returning from a
-// Clerk OAuth/handshake redirect. Requests without any of these can skip
-// `clerkMiddleware` in development so Clerk does not bounce cookieless browsers
-// through `*.clerk.accounts.dev/v1/client/handshake` (`dev-browser-missing`).
+// Clerk OAuth/handshake redirect. Requests without any of these skip
+// `clerkMiddleware`, in production too: there is no session to read, and in
+// development Clerk would bounce cookieless browsers through
+// `*.clerk.accounts.dev/v1/client/handshake` (`dev-browser-missing`).
 function hasClerkAuthState(request: NextRequest): boolean {
     if (request.cookies.get("__session")?.value) return true;
     if (request.cookies.get("__clerk_db_jwt")?.value) return true;

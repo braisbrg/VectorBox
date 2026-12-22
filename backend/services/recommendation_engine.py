@@ -3,7 +3,6 @@ import functools
 import hashlib
 import json
 import logging
-import math
 import random
 from collections import Counter
 from datetime import datetime, timezone, date, timedelta
@@ -22,17 +21,16 @@ from services.tmdb_client import TMDBClient
 from services.qdrant_service import QdrantService
 from services.clustering_service import ClusteringService, guarded_rewatch_bonus
 from services.provider_service import ProviderService
-from services.recommendation_service import RecommendationService
 from services.embedding_service import EmbeddingService
 from services.movie_factory import parse_iso_date
 from services.movie_service import MovieService
 from services.trending_service import TrendingService
 from services.cache_service import get_shared_redis
-from services.user_library import get_excluded_movie_ids, get_excluded_tmdb_ids, hydrate_feed_items
-from config import FEED_CACHE_VERSION, REDIS_URL
-import time
+from services.user_library import (
+    get_excluded_movie_ids, get_excluded_tmdb_ids, hydrate_feed_items, id_not_in, library_rows,
+)
+from config import FEED_CACHE_VERSION
 
-from opentelemetry import trace
 from telemetry import get_tracer
 
 logger = logging.getLogger(__name__)
@@ -384,8 +382,10 @@ class RecommendationEngine:
         """Score and rank rated/liked anchor candidates using median neutral recency decay."""
         rows = (
             await db.execute(
-                select(UserRating, Movie)
-                .join(Movie, UserRating.movie_id == Movie.id)
+                library_rows(
+                    Movie.tmdb_id, Movie.title, Movie.year, Movie.genres,
+                    Movie.overview, Movie.keywords, Movie.cinematic_description,
+                )
                 .where(
                     UserRating.user_id == user_id,
                     or_(UserRating.rating >= 3.5, UserRating.is_liked.is_(True)),
@@ -467,7 +467,7 @@ class RecommendationEngine:
                 if not anchor_vector:
                     continue
 
-                similar_results = await qdrant.search_similar(query_vector=anchor_vector, limit=500, filters=filters)
+                similar_results = await qdrant.search_similar(query_vector=anchor_vector, limit=500, filters=filters, with_payload=False)
                 found_tmdb_ids = [res["movie_id"] for res in similar_results]
                 existing_tmdb_ids = set((await db.execute(select(Movie.tmdb_id).where(Movie.tmdb_id.in_(found_tmdb_ids)))).scalars().all())
 
@@ -560,7 +560,7 @@ class RecommendationEngine:
         # UserRating.watched_date is TIMESTAMP WITHOUT TIME ZONE -> asyncpg requires naive UTC.
         cutoff = (now_utc - timedelta(days=REMEMBER_MIN_AGE_DAYS)).replace(tzinfo=None)
         rows = (await db.execute(
-            select(UserRating, Movie).join(Movie, UserRating.movie_id == Movie.id).where(
+            library_rows(Movie.tmdb_id, Movie.title, Movie.year, Movie.collection_id).where(
                 UserRating.user_id == user_id, UserRating.watched_date.is_not(None), UserRating.watched_date < cutoff,
                 or_(UserRating.rating >= 4.5, UserRating.is_liked.is_(True)),
                 or_(Movie.embedding_quality_score >= 0.25, Movie.embedding_quality_score.is_(None)),
@@ -605,7 +605,7 @@ class RecommendationEngine:
         anchor_tmdb_ids = {m.tmdb_id for _, m, _ in valid_anchors}
         best_by_tmdb: Dict[int, tuple[float, Movie, UserRating]] = {}
         search_batches = await asyncio.gather(
-            *[qdrant.search_similar(query_vector=list(vec), limit=40, filters=qdrant_filters) for _, _, vec in valid_anchors]
+            *[qdrant.search_similar(query_vector=list(vec), limit=40, filters=qdrant_filters, with_payload=False) for _, _, vec in valid_anchors]
         )
         for (anchor_ur, anchor_m, _), hits in zip(valid_anchors, search_batches):
             for hit in hits:
@@ -630,7 +630,7 @@ class RecommendationEngine:
             Movie.vectorbox_score >= eff_min_vbs,
         ]
         if excluded_internal:
-            conds.append(Movie.id.notin_(excluded_internal))
+            conds.append(id_not_in(Movie.id, excluded_internal))
         cand_rows = (await db.execute(select(Movie).where(*conds))).scalars().all()
         if not cand_rows:
             return None
@@ -703,7 +703,7 @@ class RecommendationEngine:
             filters,
         )
         if excluded_ids:
-            q = q.where(Movie.id.notin_(excluded_ids))
+            q = q.where(id_not_in(Movie.id, excluded_ids))
         for key, builder in clause_builders.items():
             if key in theme:
                 q = q.where(builder(theme[key]))
@@ -769,6 +769,7 @@ class RecommendationEngine:
                     hits = await self.qdrant.search_similar(
                         query_vector=(global_center.tolist() if hasattr(global_center, "tolist") else list(global_center)),
                         limit=SIGNAL_C_POOL,
+                        with_payload=False,
                         filters={
                             "min_vectorbox_score": thresholds["min_score"],
                             "min_vote_count": thresholds["min_votes"],
@@ -777,7 +778,7 @@ class RecommendationEngine:
                         },
                     )
                     for h in hits:
-                        tid = int((h.get("metadata") or {}).get("tmdb_id") or h["movie_id"])
+                        tid = int(h["movie_id"])
                         affinity_ids.append(tid)
                         affinity_scores[tid] = float(h.get("score", 0.5))
                 except Exception as e:
@@ -790,7 +791,7 @@ class RecommendationEngine:
                 .where(Movie.vectorbox_score >= thresholds["min_score"])
                 .where(Movie.imdb_vote_count <= SIGNAL_C_MAX_VOTES)
                 .where(Movie.vote_count >= thresholds["min_votes"])
-                .where(Movie.id.notin_(excluded_internal_ids) if excluded_internal_ids else True)
+                .where(id_not_in(Movie.id, excluded_internal_ids))
                 .where(*_movie_filter_clauses(filters))
                 .order_by(desc(Movie.vectorbox_score))
             )
@@ -855,27 +856,33 @@ class RecommendationEngine:
         self, user_id: int, db: AsyncSession, tmdb: TMDBClient, seen_ids: Set[int], country: str, streaming_providers: List[int]
     ) -> FeedSection:
         """Available on Your Services."""
-        items, orden = [], []
-        watchlist_movies = (await db.execute(
-            select(Movie).join(UserRating, Movie.id == UserRating.movie_id)
-            .where(UserRating.user_id == user_id, UserRating.is_watchlist.is_(True), UserRating.is_watched.is_(False))
-            .order_by(Movie.vectorbox_score.desc().nullslast()).limit(200)
-        )).scalars().all()
-        if streaming_providers:
-            providers_map = await ProviderService(db, tmdb).get_providers_batch([m.id for m in watchlist_movies if m.tmdb_id not in seen_ids], country)
-            for movie in watchlist_movies:
-                if movie.tmdb_id in seen_ids:
-                    continue
-                available = [p["provider_name"] for p in providers_map.get(movie.id, []) if p["provider_id"] in streaming_providers]
-                if not available or (not movie.vectorbox_score and not movie.vote_average):
-                    continue
-                orden.append(min(99, movie.vectorbox_score) if movie.vectorbox_score and movie.vectorbox_score > 0 else 0.0)
+        if not streaming_providers:
+            return FeedSection(id="available_now", title="Available on Your Services", items=[])
+        # The whole watchlist by id, best first; only the films that make the row are loaded.
+        candidates = (await db.execute(
+            select(Movie.id, Movie.tmdb_id).join(UserRating, Movie.id == UserRating.movie_id)
+            .where(
+                UserRating.user_id == user_id, UserRating.is_watchlist.is_(True), UserRating.is_watched.is_(False),
+                or_(Movie.vectorbox_score > 0, Movie.vote_average > 0),
+            )
+            .order_by(Movie.vectorbox_score.desc().nullslast(), Movie.id)
+        )).all()
+        ids = [mid for mid, tmdb_id in candidates if tmdb_id not in seen_ids]
+        providers_map = await ProviderService(db, tmdb).get_providers_batch(ids, country)
+        names = {
+            mid: available for mid in ids
+            if (available := [p["provider_name"] for p in providers_map.get(mid, []) if p["provider_id"] in streaming_providers])
+        }
+        chosen = list(names)[:20]
+        movies = {m.id: m for m in (await db.execute(select(Movie).where(Movie.id.in_(chosen)))).scalars().all()} if chosen else {}
+        items = []
+        for mid in chosen:
+            if movie := movies.get(mid):
                 items.append(await self.create_feed_item(
-                    movie, None, country, tmdb, streaming_providers=available,
+                    movie, None, country, tmdb, streaming_providers=names[mid],
                     contributors=[{"type": "watchlist", "label": "In your watchlist"}],
                 ))
                 seen_ids.add(movie.tmdb_id)
-        items = [it for _, it in sorted(zip(orden, items), key=lambda p: -p[0])][:20]
         return FeedSection(id="available_now", title="Available on Your Services", items=items)
 
     async def _random_discovery_section(
@@ -1003,7 +1010,7 @@ class RecommendationEngine:
             .where(
                 StreamingChange.change_type == "expiring", StreamingChange.country_code == (country or "ES").lower(),
                 StreamingChange.effective_at > ahora, *movie_quality_gate(include_shorts),
-                Movie.vectorbox_score >= MIN_QUALITY_SCORE, Movie.tmdb_id.notin_(seen_ids) if seen_ids else True,
+                Movie.vectorbox_score >= MIN_QUALITY_SCORE, id_not_in(Movie.tmdb_id, seen_ids),
                 StreamingChange.service.in_([s for s, pid in SERVICE_TO_TMDB_PROVIDER.items() if pid in pedidos]),
             )
             .order_by(StreamingChange.effective_at.asc())
@@ -1049,7 +1056,7 @@ class RecommendationEngine:
         user_genres = [g for g, _ in prefs[:5]]
         query = select(Movie).where(
             Movie.is_upcoming.is_(True), Movie.is_adult.is_(False),
-            Movie.is_excluded.is_(False), Movie.tmdb_id.notin_(seen_ids), Movie.year.isnot(None),
+            Movie.is_excluded.is_(False), id_not_in(Movie.tmdb_id, seen_ids), Movie.year.isnot(None),
         )
         if user_genres:
             query = query.where(Movie.genres.overlap(cast(user_genres, ARRAY(String))))

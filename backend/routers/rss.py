@@ -1,5 +1,4 @@
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Request
-from sqlalchemy.orm import Session
 from sqlalchemy import select, func, or_
 from typing import List, Dict
 from pydantic import BaseModel, Field, conlist, constr, field_validator

@@ -1,3 +1,4 @@
+import asyncio
 import csv
 from datetime import date, datetime
 import io
@@ -82,7 +83,10 @@ class DataProcessor:
             raise HTTPException(status_code=400, detail="Invalid file format. Please upload a ZIP file.")
 
         content = raw_bytes if raw_bytes is not None else await file.read()
+        return await asyncio.to_thread(DataProcessor._parse_export, content)
 
+    @staticmethod
+    def _parse_export(content: bytes) -> Tuple[List[Dict], List[str]]:
         movies_map: Dict[str, Dict] = {} # Key: Title+Year, Value: Movie Data
         errors = []
         remaining = DataProcessor.MAX_TOTAL_UNCOMPRESSED

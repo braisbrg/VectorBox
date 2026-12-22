@@ -60,8 +60,7 @@ async def enrich_vectors(missing_only: bool = True, limit: int = None):
                             movie.keywords = details.get("keywords_flat", [])
                         if needs_cr:
                             movie.directors = details.get("directors", [])
-                            raw_cast = (details.get("credits") or {}).get("cast") or []
-                            movie.cast = [m["name"] for m in sorted(raw_cast, key=lambda x: x.get("order", 999))[:8]]
+                            movie.cast = details.get("cast", [])
                         for field in ("title_es", "overview_es"):
                             if not getattr(movie, field) and details.get(field):
                                 setattr(movie, field, details[field])

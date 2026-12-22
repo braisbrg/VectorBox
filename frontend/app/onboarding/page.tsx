@@ -11,6 +11,7 @@ import { Star } from "lucide-react";
 import { getTMDBImageUrl, api } from "@/lib/api";
 import { cn, fmtRuntime, roundedQ } from "@/lib/utils";
 import { useLanguage } from "@/components/language-provider";
+import { AcidError } from "@/components/ui/acid-error";
 import {
     GuestForkBanner,
     OnboardingAside,
@@ -32,6 +33,7 @@ export default function OnboardingCarouselPage() {
     const [ratedCount, setRatedCount] = useState(0);
     const [completed, setCompleted] = useState(false);
     const [loading, setLoading] = useState(true);
+    const [loadFailed, setLoadFailed] = useState(false);
     const [showSelection, setShowSelection] = useState<boolean | null>(null);
     useEffect(() => {
         if (isSignedIn !== undefined) setShowSelection(!isSignedIn && localStorage.getItem("vb_onb_rate") !== "1");
@@ -68,6 +70,7 @@ export default function OnboardingCarouselPage() {
                 if (isMounted.current) setMovies(data as OnboardingMovie[]);
             } catch (e) {
                 console.error("Failed to load onboarding movies:", e);
+                if (isMounted.current) setLoadFailed(true);
             } finally {
                 if (isMounted.current) setLoading(false);
             }
@@ -134,9 +137,11 @@ export default function OnboardingCarouselPage() {
     const loadMoreMovies = useCallback(async () => {
         setIsLoadingMore(true);
         const nextPage = page + 1;
-        const savedTags = localStorage.getItem("vb_guest_tags:v1");
-        const avoided = savedTags ? JSON.parse(savedTags).avoided || [] : [];
         try {
+            let avoided: string[] = [];
+            try {
+                avoided = JSON.parse(localStorage.getItem("vb_guest_tags:v1") || "{}").avoided || [];
+            } catch { /* corrupt tags - load without them */ }
             const { data: newMovies } = await api.get<OnboardingMovie[]>("/api/onboarding/movies", {
                 params: {
                     page: nextPage,
@@ -283,6 +288,14 @@ export default function OnboardingCarouselPage() {
                         </button>
                     ))}
                 </div>
+            </div>
+        );
+    }
+
+    if (loadFailed && movies.length === 0) {
+        return (
+            <div className="flex min-h-screen items-center justify-center bg-bg p-4">
+                <AcidError onRetry={() => window.location.reload()} className="max-w-2xl" />
             </div>
         );
     }

@@ -15,6 +15,7 @@ import { getProvidersForCountry } from "@/lib/constants";
 import { filterAndRankWatchlist } from "@/lib/watchlist-search";
 import { SubScreenHeader } from "@/components/shell/sub-screen-header";
 import { useLanguage } from "@/components/language-provider";
+import { AcidError } from "@/components/ui/acid-error";
 import { MovieCard } from "@/components/ui/movie-card";
 import { FilterFab } from "@/components/shell/filter-fab";
 import { BottomSheet } from "@/components/shell/bottom-sheet";
@@ -202,6 +203,8 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
     const [searchQuery, setSearchQuery] = useState("");
     const [page, setPage] = useState(1);
     const LIMIT = 20;
+    const SEARCH_STEP = 60;
+    const [shown, setShown] = useState(SEARCH_STEP);
     const [filters, setFilters] = useState<WatchlistFilters>(() => {
         const base: WatchlistFilters = {
             sortBy: "date_added",
@@ -272,7 +275,7 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
     const extraFilterCount = [filters.runtimeMax, filters.yearMin, filters.yearMax, filters.minRating].filter(Boolean).length;
 
     const isSearching = searchQuery.trim().length > 0;
-    const { data: indexData, isFetching: indexFetching } = useQuery({
+    const { data: indexData, isFetching: indexFetching, isError: indexError, refetch: refetchIndex } = useQuery({
         queryKey: ["watchlist-index", userId, countryCode, !!filters.includeWatched],
         queryFn: () => getWatchlistIndex(countryCode, !!filters.includeWatched),
         enabled: userId > 0,
@@ -372,7 +375,10 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
                 <input
                     type="search"
                     value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onChange={(e) => {
+                        setSearchQuery(e.target.value);
+                        setShown(SEARCH_STEP);
+                    }}
                     onKeyDown={(e) => {
                         if (e.key === "Escape" && searchQuery) {
                             e.preventDefault();
@@ -385,7 +391,7 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
                 />
                 {isSearching && (
                     <span className="shrink-0 font-mono text-[10px] uppercase tracking-[0.08em] text-primary">
-                        {indexFetching && !indexData ? "…" : `${searchedItems.length} ${t("wl.search_matches")}`}
+                        {!indexData ? "…" : `${searchedItems.length} ${t("wl.search_matches")}`}
                     </span>
                 )}
                 {searchQuery && (
@@ -424,6 +430,7 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
 
                 <button
                     onClick={() => setShowFilters((v) => !v)}
+                    aria-expanded={showFilters}
                     className={cn(
                         "flex items-center gap-1.5 border px-2.5 py-1.5 font-mono text-[10px] uppercase tracking-[0.1em] transition-colors",
                         showFilters || extraFilterCount > 0
@@ -470,14 +477,17 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
                     <div className="flex items-center justify-center py-16">
                         <Loader2 className="size-8 animate-spin text-primary" />
                     </div>
+                ) : indexError && !indexData ? (
+                    <AcidError onRetry={() => refetchIndex()} />
                 ) : searchedItems.length === 0 ? (
                     <div className="border border-dashed border-border-2 bg-bg-2 p-10 text-center">
                         <p className="font-display text-lg uppercase text-fg-3">{t("wl.search_empty")}</p>
                         <p className="mt-2 font-mono text-[11px] text-fg-3">{t("wl.empty_filtered")}</p>
                     </div>
                 ) : (
+                    <div className="space-y-6">
                     <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5">
-                        {searchedItems.map((item) => (
+                        {searchedItems.slice(0, shown).map((item) => (
                             <MovieCard
                                 key={item.id}
                                 id={item.id}
@@ -493,6 +503,17 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
                                 onInspect={() => onInspect?.(item, "watchlist")}
                             />
                         ))}
+                    </div>
+                    {searchedItems.length > shown && (
+                        <div className="flex justify-center border-t border-border-2 pt-4">
+                            <button
+                                onClick={() => setShown((n) => n + SEARCH_STEP)}
+                                className="border border-border-2 px-4 py-2 font-mono text-[11px] uppercase tracking-[0.05em] text-fg-2 transition-colors hover:border-primary hover:text-primary"
+                            >
+                                {t("wl.load_more")}
+                            </button>
+                        </div>
+                    )}
                     </div>
                 )
             ) : !data || data.items.length === 0 ? (

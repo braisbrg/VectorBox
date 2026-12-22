@@ -171,12 +171,14 @@ export function drawSpaceFrame(s: SpaceDrawContext): void {
     ctx.strokeStyle = BORDER;
     ctx.lineWidth = 0.5 / k;
     ctx.globalAlpha = 0.5 * Math.min(1, t * 2);
+    ctx.beginPath();
     for (let x = -w; x < w * 2; x += 44) {
-        ctx.beginPath(); ctx.moveTo(x, -h); ctx.lineTo(x, h * 2); ctx.stroke();
+        ctx.moveTo(x, -h); ctx.lineTo(x, h * 2);
     }
     for (let y = -h; y < h * 2; y += 44) {
-        ctx.beginPath(); ctx.moveTo(-w, y); ctx.lineTo(w * 2, y); ctx.stroke();
+        ctx.moveTo(-w, y); ctx.lineTo(w * 2, y);
     }
+    ctx.stroke();
     ctx.globalAlpha = 1;
 
     for (const c of M.clusters) {

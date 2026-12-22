@@ -5,6 +5,8 @@
 // navigate to each film's own dossier).
 
 import { use, useRef, useState } from "react";
+import { isAxiosError } from "axios";
+import { AcidError } from "@/components/ui/acid-error";
 import Image from "next/image";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, X, Loader2, ChevronLeft, ChevronRight } from "lucide-react";
@@ -26,7 +28,7 @@ import { SubScreenHeader } from "@/components/shell/sub-screen-header";
 import { scheduleFeedInvalidation } from "@/lib/feed-invalidation";
 import Link from "next/link";
 import { TridentBar, ContributionCards, AnchorList, NeighborStrip, ClusterCard, BreakdownCta } from "@/components/why-breakdown";
-import { cn, fmtRuntime, localizedOverview, localizedTitle } from "@/lib/utils";
+import { fmtRuntime, localizedOverview, localizedTitle } from "@/lib/utils";
 
 const fmtVotos = (n: number) =>
     n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1_000 ? `${Math.round(n / 1_000)}k` : `${n}`;
@@ -39,7 +41,7 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
     const { countryCode } = useShell();
     const queryClient = useQueryClient();
 
-    const { data: movie, isLoading } = useQuery({
+    const { data: movie, isLoading, error, refetch } = useQuery({
         queryKey: ["movie", tmdbId, countryCode],
         queryFn: () => getMovieDetail(tmdbId, countryCode),
         staleTime: 10 * 60 * 1000,
@@ -79,6 +81,9 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                 LOADING_DOSSIER…
             </div>
         );
+    }
+    if (!movie && error && !(isAxiosError(error) && error.response?.status === 404)) {
+        return <AcidError onRetry={() => refetch()} />;
     }
     if (!movie) {
         return (

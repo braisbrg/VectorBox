@@ -43,16 +43,26 @@ function matchesFilters(item: WatchlistIndexItem, filters: WatchlistClientFilter
     return true;
 }
 
-function scoreItem(item: WatchlistIndexItem, fullQuery: string, tokens: string[]): number {
+// Folding the whole list on every keystroke is the slow part, so keep it per item.
+const foldedCache = new WeakMap<WatchlistIndexItem, ReturnType<typeof foldItem>>();
+
+function foldItem(item: WatchlistIndexItem) {
     const title = fold(item.title);
     const titleEs = fold(item.title_es);
     const directors = fold(item.directors.join(" "));
     const genres = fold(item.genres.join(" "));
     const yearStr = item.year ? String(item.year) : "";
-    const overview = fold(item.overview);
-    const overviewEs = fold(item.overview_es);
+    const haystack = `${title} ${titleEs} ${directors} ${genres} ${yearStr} ${fold(item.overview)} ${fold(item.overview_es)}`;
+    return { title, titleEs, directors, genres, yearStr, haystack };
+}
 
-    const haystack = `${title} ${titleEs} ${directors} ${genres} ${yearStr} ${overview} ${overviewEs}`;
+function scoreItem(item: WatchlistIndexItem, fullQuery: string, tokens: string[]): number {
+    let folded = foldedCache.get(item);
+    if (!folded) {
+        folded = foldItem(item);
+        foldedCache.set(item, folded);
+    }
+    const { title, titleEs, directors, genres, yearStr, haystack } = folded;
     for (const tok of tokens) {
         if (!haystack.includes(tok)) {
             return 0;

@@ -43,7 +43,7 @@ async def scan_and_delete(r, pattern: str) -> int:
     deleted = 0
     cursor = 0
     while True:
-        cursor, keys = await r.scan(cursor, match=pattern, count=100)
+        cursor, keys = await r.scan(cursor, match=pattern, count=1000)
         if keys:
             await r.delete(*keys)
             deleted += len(keys)

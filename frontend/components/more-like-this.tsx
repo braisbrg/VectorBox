@@ -4,7 +4,7 @@
 // Top: 5-anchor slot strip + blended-centroid bar. Left: search + poster grid.
 // Right: live recommendations (rank · poster · why · Q + d) → quick-look (mlt).
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Search, Loader2 } from "lucide-react";
 import { useMutation } from "@tanstack/react-query";
@@ -13,6 +13,7 @@ import { getTMDBImageUrl, api } from "@/lib/api";
 import { QuickLook, QuickLookFilm } from "@/components/quick-look";
 import { useLanguage } from "@/components/language-provider";
 import { cn } from "@/lib/utils";
+import { AcidError } from "@/components/ui/acid-error";
 
 interface MoreLikeThisProps {
 }
@@ -56,6 +57,10 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
     const [blendMode, setBlendMode] = useState<"centroid" | "rrf">("centroid");
     const [quickLook, setQuickLook] = useState<QuickLookFilm | null>(null);
 
+    // Every mutate fires onSuccess, so a slow old response must be told apart.
+    const wantedQuery = useRef("");
+    const wantedSeeds = useRef("");
+
     const searchMutation = useMutation({
         mutationFn: async (query: string) => {
             const res = await api.get(`/api/search/autocomplete?q=${encodeURIComponent(query)}`);
@@ -65,7 +70,8 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
             // `.length` sobre un objeto, sin un solo error en consola.
             return (Array.isArray(res.data) ? res.data : res.data?.films ?? []) as SearchedMovie[];
         },
-        onSuccess: (data) => {
+        onSuccess: (data, query) => {
+            if (query !== wantedQuery.current) return;
             const seen = new Set(seeds.map((s) => s.tmdb_id));
             setSearchResults(data.filter((m) => !seen.has(m.tmdb_id)));
         },
@@ -76,7 +82,8 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
             const res = await api.post("/api/recommendations/similar/multi", { tmdb_ids: tmdbIds, limit: 12 });
             return res.data;
         },
-        onSuccess: (data) => {
+        onSuccess: (data, tmdbIds) => {
+            if (tmdbIds.join() !== wantedSeeds.current) return;
             setBlendMode(data.blend_mode === "rrf" ? "rrf" : "centroid");
             const map = new Map<number, SimilarRec>();
             (data.recommendations || []).forEach((r: SimilarRec) => {
@@ -88,6 +95,7 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
 
     // Live: re-run the blend whenever the anchor set changes (debounced).
     useEffect(() => {
+        wantedSeeds.current = seeds.map((s) => s.tmdb_id).join();
         if (seeds.length === 0) {
             setRecs([]);
             return;
@@ -102,7 +110,9 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
     // pressing enter on words you already typed is the handoff failing quietly.
     useEffect(() => {
         const q = searchQuery.trim();
+        wantedQuery.current = q;
         if (q.length < 2) {
+            searchMutation.reset();
             setSearchResults([]);
             return;
         }
@@ -113,7 +123,9 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
 
     const handleSearch = (e: React.FormEvent) => {
         e.preventDefault();
-        if (searchQuery.trim()) searchMutation.mutate(searchQuery);
+        const q = searchQuery.trim();
+        wantedQuery.current = q;
+        if (q) searchMutation.mutate(q);
     };
     const addSeed = (movie: SearchedMovie) => {
         if (seeds.length >= MAX_SEEDS || seeds.some((s) => s.tmdb_id === movie.tmdb_id)) return;
@@ -161,7 +173,7 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                         );
                     }
                     return (
-                        <button key={slot} onClick={() => removeSeed(film.tmdb_id)} className="relative text-left" title={`Remove ${film.title}`}>
+                        <button key={slot} onClick={() => removeSeed(film.tmdb_id)} className="relative text-left" title={t("ui.remove_item").replace("{x}", film.title)}>
                             <div className="poster-art relative h-[120px] w-20 border border-border-2">
                                 {film.poster_path && (
                                     <Image src={getTMDBImageUrl(film.poster_path, "w154")} alt={film.title} fill sizes="80px" className="object-cover" />
@@ -229,7 +241,9 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                         </button>
                     </form>
 
-                    {searchResults.length > 0 ? (
+                    {searchMutation.isError ? (
+                        <AcidError onRetry={() => searchMutation.mutate(searchQuery.trim())} />
+                    ) : searchResults.length > 0 ? (
                         <>
                             {/* Mobile (handoff mlt): compact "+ add" rows — short list, recs stay close */}
                             <div className="flex flex-col border border-border-2 bg-bg-2 lg:hidden">

@@ -103,6 +103,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
     const [file, setFile] = useState<File | null>(null);
     const [rssAutoSync, setRssAutoSync] = useState(true);
     const [rssPolling, setRssPolling] = useState(false);
+    const [saveError, setSaveError] = useState<"rss" | "tags" | null>(null);
     const [zipConflict, setZipConflict] = useState<{ reason: string; message: string } | null>(null);
     const [taskId, setTaskId] = useState<string | null>(null);
     const [importKind, setImportKind] = useState<"zip" | "rss" | null>(null);
@@ -118,7 +119,11 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
 
     const handleRssAutoSyncChange = (next: boolean) => {
         setRssAutoSync(next);
-        updatePreferences({ rss_auto_sync: next }).catch(() => {});
+        setSaveError(null);
+        updatePreferences({ rss_auto_sync: next }).catch(() => {
+            setRssAutoSync(!next);
+            setSaveError("rss");
+        });
     };
 
     const uploadMutation = useMutation({
@@ -201,7 +206,8 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
     }, []);
     const handleTagChange = (next: Record<string, TagState>) => {
         setTagStates(next);
-        api.post("/api/onboarding/tags", tagStateToPreferences(next)).catch(() => {});
+        setSaveError(null);
+        api.post("/api/onboarding/tags", tagStateToPreferences(next)).catch(() => setSaveError("tags"));
     };
     const activeTagCount = useMemo(() => Object.values(tagStates).filter((v) => v !== "neutral").length, [tagStates]);
 
@@ -267,6 +273,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                                     onKeyDown={(e) => {
                                         if (e.key === "Enter" && handle.trim()) setConfirming(true);
                                     }}
+                                    aria-label={t("wiz.handle_ph")}
                                     placeholder={t("wiz.handle_ph")}
                                     className="flex-1 border border-border-2 bg-bg-3 px-3 py-2.5 font-mono text-sm text-fg placeholder:text-fg-3 focus:border-primary focus:outline-none"
                                 />
@@ -341,6 +348,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                             <input
                                 type="file"
                                 accept=".zip"
+                                aria-label={t("wiz.drop")}
                                 onChange={(e) => e.target.files?.[0] && setFile(e.target.files[0])}
                                 className="absolute inset-0 size-full cursor-pointer opacity-0"
                             />
@@ -381,6 +389,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                             </div>
                             <BracketToggle checked={rssAutoSync} onChange={handleRssAutoSyncChange} label={t("wiz.rss_auto")} />
                         </div>
+                        {saveError === "rss" && <p role="alert" className="mt-2 font-mono text-[11px] text-danger">{t("ui.action_failed")}</p>}
                     </div>
 
                     <div className="flex items-center justify-between">
@@ -431,6 +440,7 @@ export function ImportWizard({ session, initialStep, onComplete, onSkip }: Impor
                         <div className="mt-4">
                             <TagSelector value={tagStates} onChange={handleTagChange} />
                         </div>
+                        {saveError === "tags" && <p role="alert" className="mt-2 font-mono text-[11px] text-danger">{t("ui.action_failed")}</p>}
                     </div>
                     <div className="flex items-center justify-between">
                         <span className="font-mono text-[10px] text-fg-3">

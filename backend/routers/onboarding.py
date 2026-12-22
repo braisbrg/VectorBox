@@ -6,15 +6,14 @@ from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, status
-from pydantic import BaseModel, Field, conlist, constr
-from sqlalchemy import select, func, desc, delete, literal_column, or_
+from pydantic import BaseModel, conlist, constr
+from sqlalchemy import select, desc, delete, literal_column, or_
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.dialects.postgresql import ARRAY, array, insert as pg_insert
+from sqlalchemy.dialects.postgresql import ARRAY, insert as pg_insert
 from sqlalchemy import String, cast
 
 from config import get_db, AsyncSessionLocal, IS_PRODUCTION, ANON_SESSION_MAX_AGE
 from dependencies import (
-    get_current_user,
     get_current_or_anonymous_user,
     get_optional_current_user,
     get_qdrant_service,

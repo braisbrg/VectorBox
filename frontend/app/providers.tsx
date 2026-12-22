@@ -11,6 +11,8 @@ export function Providers({ children }: { children: React.ReactNode }) {
                     queries: {
                         staleTime: 60 * 1000, // 1 minute
                         retry: 1,
+                        // A feed refetch costs a second of server work; mutations already invalidate what they change.
+                        refetchOnWindowFocus: false,
                     },
                 },
             })

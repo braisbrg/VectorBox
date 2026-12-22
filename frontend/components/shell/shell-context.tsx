@@ -25,6 +25,8 @@ export interface ShellContextValue {
     /** F8: rail EXECUTE_QUERY result — a sectioned filtered feed (null = none active). */
     filteredResults: FeedResponse | null;
     isFiltering: boolean;
+    /** Set when the last filtered search failed: runs it again. */
+    retryFilter: (() => void) | null;
     clearFilterResults: () => void;
 }
 
