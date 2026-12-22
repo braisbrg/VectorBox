@@ -75,6 +75,12 @@ async def read_and_validate_zip(file: UploadFile) -> bytes:
     if len(content) > MAX_FILE_SIZE:
         raise HTTPException(status_code=413, detail="File too large (Max 10MB)")
 
+    await asyncio.to_thread(_check_zip, content)
+    return content
+
+
+def _check_zip(content: bytes) -> None:
+    """Inflate every entry against the caps; runs in a thread, up to 100 MB would freeze the event loop."""
     try:
         with zipfile.ZipFile(io.BytesIO(content)) as zf:
             total_size = 0
@@ -103,8 +109,6 @@ async def read_and_validate_zip(file: UploadFile) -> bytes:
                             raise HTTPException(status_code=400, detail="Decompression bomb detected")
     except zipfile.BadZipFile:
         raise HTTPException(status_code=400, detail="Invalid ZIP file")
-
-    return content
 
 
 async def _letterboxd_tmdb_id(uri: str):

@@ -1,7 +1,7 @@
 """
 SQLAlchemy database models with security considerations
 """
-from sqlalchemy import Column, Integer, BigInteger, String, Float, DateTime, Date, ForeignKey, Text, Boolean, Index
+from sqlalchemy import Column, Integer, BigInteger, String, Float, DateTime, Date, ForeignKey, Text, Boolean, Index, UniqueConstraint
 from sqlalchemy.orm import relationship
 from sqlalchemy.dialects.postgresql import ARRAY, UUID, JSONB
 from datetime import datetime, timezone
@@ -13,7 +13,7 @@ from config import Base
 class User(Base):
     """User profiles."""
     __tablename__ = "users"
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     uuid = Column(UUID(as_uuid=True), default=uuid.uuid4, unique=True, nullable=False)
     username = Column(String(50), unique=True, index=True, nullable=False)
     email = Column(String(255), unique=True, index=True)
@@ -49,7 +49,7 @@ class Movie(Base):
     """Movie metadata cache from TMDB"""
     __tablename__ = "movies"
     
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     tmdb_id = Column(Integer, unique=True, nullable=False, index=True)
     title = Column(String(500), nullable=False)
     original_title = Column(String(500))
@@ -123,19 +123,13 @@ class Movie(Base):
     
     # Relationships
     ratings = relationship("UserRating", back_populates="movie")
-    
-    # Indexes for common queries
-    __table_args__ = (
-        Index('idx_movie_year_genre', 'year', 'genres'),
-        Index('idx_movie_tmdb', 'tmdb_id'),
-    )
 
 
 class UserRating(Base):
     """User ratings from Letterboxd"""
     __tablename__ = "user_ratings"
     
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     movie_id = Column(Integer, ForeignKey("movies.id", ondelete="CASCADE"), nullable=False)
     rating = Column(Float)  # 0.5 to 5.0 stars
@@ -159,7 +153,7 @@ class UserRating(Base):
     
     # Unique constraint: one rating per user per movie
     __table_args__ = (
-        Index('idx_user_movie', 'user_id', 'movie_id', unique=True),
+        UniqueConstraint('user_id', 'movie_id', name='uq_user_ratings_user_movie'),
     )
 
 
@@ -167,7 +161,7 @@ class UserCluster(Base):
     """K-Means clusters representing user taste profiles"""
     __tablename__ = "user_clusters"
     
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     cluster_id = Column(Integer, nullable=False)  # 0 to n_clusters-1
     cluster_label = Column(String(100))  # e.g., "80s Horror", "French Drama"
@@ -190,7 +184,7 @@ class StreamingProvider(Base):
     """User's selected streaming services"""
     __tablename__ = "streaming_providers"
     
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     provider_id = Column(Integer, nullable=False)  # TMDB provider ID
     provider_name = Column(String(100))  # e.g., "Netflix", "HBO Max"
@@ -210,7 +204,7 @@ class MovieAvailability(Base):
     """Cache for movie streaming availability by country"""
     __tablename__ = "movie_availability"
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     movie_id = Column(Integer, ForeignKey("movies.id", ondelete="CASCADE"), nullable=False)
     country_code = Column(String(2), nullable=False)  # ISO 3166-1 alpha-2
     providers = Column(JSONB)  # List of provider names/IDs
@@ -227,7 +221,7 @@ class MovieAvailability(Base):
 class StreamingChange(Base):
     """Daily-ingested streaming additions/expiries per country (MovieOfTheNight 1k/mo quota)."""
     __tablename__ = "streaming_changes"
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     tmdb_id = Column(Integer, nullable=False, index=True)
     country_code = Column(String(2), nullable=False)
     service = Column(String(40), nullable=False)
@@ -245,7 +239,7 @@ class StreamingChange(Base):
 class ZipUpload(Base):
     """Letterboxd ZIP-export idempotency log keyed by (user_id, sha256)."""
     __tablename__ = "zip_uploads"
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     sha256 = Column(String(64), nullable=False)
     films_count = Column(Integer, nullable=True)

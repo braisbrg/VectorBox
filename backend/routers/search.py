@@ -5,7 +5,7 @@ import unicodedata
 from typing import Dict, List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, constr
-from sqlalchemy import any_, case, func, nulls_last, or_, select
+from sqlalchemy import case, func, nulls_last, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import get_db
@@ -37,7 +37,6 @@ from services.nlp_search import (
     _query_names_a_language,
     detectar_watchlist,
     extract_local_fallback_intent,
-    finalize_intent,
     parse_failed,
     parse_user_intent_cached,
     try_parse_simple_intent,
@@ -207,7 +206,7 @@ async def _query_person_rows(
         select(Movie)
         .where(*movie_quality_gate(), func.array_to_string(col, "|").icontains(needle, autoescape=True))
         .order_by(nulls_last(Movie.vectorbox_score.desc()))
-        .limit(24)
+        .limit(100)  # Watched films are dropped afterwards: 24 left a fan of the director with nothing.
     )
     if watchlist_ids:
         stmt = stmt.where(Movie.tmdb_id.in_(watchlist_ids))
@@ -584,19 +583,19 @@ async def _run_natural_search(
         # Studio names live in payload metadata rather than embeddings; lower score floor so studio-only queries don't come back empty.
         vec_threshold = 0.0 if (intent.production_companies or crew_tmdb_ids is not None) else 0.3
         lexical_terms = terms_in(intent.semantic_query, await load_vocabulary(db)) if lexical_channel.ENABLED else []
-        raw_results = await qdrant.search_similar(
-            query_vector=query_vector,
-            limit=search_fetch_limit(intent),
-            score_threshold=vec_threshold,
-            filters=qdrant_filters,
-        )
+        filter_sets = [qdrant_filters]
         if lexical_terms:
-            lexical_hits = await qdrant.search_similar(
+            filter_sets.append({**qdrant_filters, "include_keywords": lexical_terms})
+        raw_results, *lexical = await asyncio.gather(*[
+            qdrant.search_similar(
                 query_vector=query_vector,
                 limit=search_fetch_limit(intent),
                 score_threshold=vec_threshold,
-                filters={**qdrant_filters, "include_keywords": lexical_terms},
+                filters=f,
             )
+            for f in filter_sets
+        ])
+        for lexical_hits in lexical:
             seen = {r["movie_id"] for r in raw_results}
             for r in lexical_hits or []:
                 if r["movie_id"] not in seen:

@@ -102,16 +102,7 @@ export function intentToChips(intent: SearchIntent): Chip[] {
     return chips;
 }
 
-export const TRY_SUGGESTIONS = [
-    "a film for a rainy sunday",
-    "short and weird, like Lanthimos",
-    "90s neon noir",
-    "oscar-winning thrillers from the 90s",
-    "hidden gem korean crime",
-    "cine quinqui español",
-    "family-friendly animation under 100 min",
-    "something like In the Mood for Love but shorter",
-];
+export const SUGGESTION_KEYS = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => `mb.sug_${n}`);
 
 export function Kbd({ k }: { k: string }) {
     return (

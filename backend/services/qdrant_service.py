@@ -173,8 +173,13 @@ class QdrantService:
         offset: int = 0,
         score_threshold: float = 0.5,
         filters: Optional[Dict] = None,
+        with_payload: bool = True,
     ) -> List[Dict]:
-        """Vector search with payload filters (enriched gate enabled by default)."""
+        """Vector search with payload filters (enriched gate enabled by default).
+
+        Pass `with_payload=False` when only ids and scores are read: decoding 500 payloads
+        costs ten times the search itself.
+        """
         if len(query_vector) != self.VECTOR_SIZE:
             raise ValueError("Query vector size mismatch")
         limit = min(limit, 1000)
@@ -288,9 +293,9 @@ class QdrantService:
                     score_threshold=score_threshold,
                     query_filter=qdrant_filter,
                     search_params=SearchParams(hnsw_ef=128, exact=False),
-                    with_payload=self.SEARCH_PAYLOAD_FIELDS,
+                    with_payload=self.SEARCH_PAYLOAD_FIELDS if with_payload else False,
                 )
-            return [{"movie_id": h.id, "score": h.score, "metadata": h.payload} for h in results.points]
+            return [{"movie_id": h.id, "score": h.score, "metadata": h.payload or {}} for h in results.points]
         except Exception as e:
             logger.error(f"Vector search failed: {e}\n{traceback.format_exc()}")
             return []

@@ -4,27 +4,23 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useMutation } from "@tanstack/react-query";
 import { useUser } from "@clerk/nextjs";
+import { isAxiosError } from "axios";
 import { Loader2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { QuickLook, QuickLookFilm } from "@/components/quick-look";
 import { useLanguage } from "@/components/language-provider";
-import { useDialogA11y } from "@/hooks/useDialogA11y";
 import { cn, localizedOverview, localizedTitle } from "@/lib/utils";
 import {
     intentToChips,
     Kbd,
     MagicBoxTitleResults,
     MagicBoxVibeResults,
-    TRY_SUGGESTIONS,
+    SUGGESTION_KEYS,
     type Chip,
     type SearchIntent,
     type SearchResult,
     type TitleResult,
 } from "@/components/magic-box-results";
-
-const OPEN_EVENT = "vb:magic-box";
-export const openMagicBox = (mode?: "vibe" | "title") =>
-    window.dispatchEvent(new CustomEvent(OPEN_EVENT, { detail: mode ? { mode } : undefined }));
 
 const RECENTS_KEY = "vb_mb_recents";
 const MODE_KEY = "vb_mb_mode";
@@ -58,6 +54,7 @@ export function MagicBox({ embedded = false, onClose, initialMode }: {
     const [titleResults, setTitleResults] = useState<TitleResult[]>([]);
     const [directorCard, setDirectorCard] = useState<{ name: string; film_count: number; profile_path?: string | null } | null>(null);
     const [titleSearching, setTitleSearching] = useState(false);
+    const [titleFailed, setTitleFailed] = useState(false);
     const inputRef = useRef<HTMLInputElement>(null);
 
     useEffect(() => {
@@ -72,25 +69,35 @@ export function MagicBox({ embedded = false, onClose, initialMode }: {
     useEffect(() => {
         if (mode !== "title") return;
         const q = query.trim();
+        setTitleFailed(false);
         if (q.length < 2) {
             setTitleResults([]);
+            setDirectorCard(null);
+            setTitleSearching(false);
             return;
         }
+        let stale = false; // an older, slower answer must not replace the current one
         setTitleSearching(true);
         const h = setTimeout(async () => {
             try {
                 const { data: payload } = await api.get(`/api/search/autocomplete?q=${encodeURIComponent(q)}`);
+                if (stale) return;
                 setTitleResults(Array.isArray(payload) ? payload : payload?.films || []);
                 setActive(0);
                 setDirectorCard(Array.isArray(payload) ? null : payload?.director || null);
             } catch {
+                if (stale) return;
                 setTitleResults([]);
                 setDirectorCard(null);
+                setTitleFailed(true);
             } finally {
-                setTitleSearching(false);
+                if (!stale) setTitleSearching(false);
             }
         }, 300);
-        return () => clearTimeout(h);
+        return () => {
+            stale = true;
+            clearTimeout(h);
+        };
     }, [mode, query]);
 
     const go = useCallback((href: string) => {
@@ -178,6 +185,7 @@ export function MagicBox({ embedded = false, onClose, initialMode }: {
     }, [quickLook, mode, titleResults, results, active, openTitleResult, openResult]);
 
     const hasResults = intent !== null;
+    const searchLimited = mode === "vibe" && isAxiosError(searchMutation.error) && searchMutation.error.response?.status === 429;
     const hasMatched = mode === "title" ? titleResults.length > 0 : hasResults;
 
     return (
@@ -221,6 +229,7 @@ export function MagicBox({ embedded = false, onClose, initialMode }: {
                     <button
                         type="button"
                         onClick={() => setOnlyWatchlist((v) => !v)}
+                        aria-pressed={onlyWatchlist}
                         title={t("mb.only_watchlist")}
                         className={cn(
                             "shrink-0 border px-2 py-1 font-display text-[9px] uppercase tracking-[0.1em] transition-colors",
@@ -239,7 +248,13 @@ export function MagicBox({ embedded = false, onClose, initialMode }: {
                 ) : null}
             </form>
 
-            {mode === "title" && (
+            {(mode === "title" ? titleFailed : searchMutation.isError) && (
+                <p role="alert" className="border-b border-danger px-4 py-2.5 font-mono text-[11px] text-danger">
+                    {t(searchLimited ? "mb.rate_limited" : "mb.search_failed")}
+                </p>
+            )}
+
+            {mode === "title" && !titleFailed && (
                 <MagicBoxTitleResults
                     query={query}
                     searching={titleSearching}
@@ -268,7 +283,7 @@ export function MagicBox({ embedded = false, onClose, initialMode }: {
                     )}
                     <div className="eyebrow mb-2">{t("mb.try_")}</div>
                     <div className="flex flex-col gap-1.5">
-                        {TRY_SUGGESTIONS.map((s) => (
+                        {SUGGESTION_KEYS.map((key) => t(key)).map((s) => (
                             <button key={s} onClick={() => runSearch(s)} className="border border-border-2 bg-bg-2 px-3 py-2 text-left font-mono text-xs text-fg transition-colors hover:border-primary">
                                 “{s}”
                             </button>
@@ -305,48 +320,6 @@ export function MagicBox({ embedded = false, onClose, initialMode }: {
             </div>
 
             <QuickLook film={quickLook} context="magic" onClose={() => setQuickLook(null)} />
-        </div>
-    );
-}
-
-export function MagicBoxModal() {
-    const [open, setOpen] = useState(false);
-    const [requestedMode, setRequestedMode] = useState<"vibe" | "title" | undefined>();
-    const modalRef = useRef<HTMLDivElement>(null);
-    const { t } = useLanguage();
-    const close = useCallback(() => setOpen(false), []);
-
-    useDialogA11y({ open, onClose: close, containerRef: modalRef });
-
-    useEffect(() => {
-        const onKey = (e: KeyboardEvent) => {
-            if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setOpen((o) => !o); }
-        };
-        const onOpen = (e: Event) => {
-            setRequestedMode((e as CustomEvent).detail?.mode);
-            setOpen(true);
-        };
-        window.addEventListener("keydown", onKey);
-        window.addEventListener(OPEN_EVENT, onOpen);
-        return () => {
-            window.removeEventListener("keydown", onKey);
-            window.removeEventListener(OPEN_EVENT, onOpen);
-        };
-    }, []);
-
-    if (!open) return null;
-    return (
-        <div className="fixed inset-0 z-[70] flex items-start justify-center bg-bg p-0 lg:bg-black/60 lg:p-4 lg:pt-[12vh]" onClick={close}>
-            <div
-                ref={modalRef}
-                role="dialog"
-                aria-modal="true"
-                aria-label={t("ui.magic_box")}
-                className="h-full w-full overflow-y-auto pt-[max(env(safe-area-inset-top),12px)] lg:h-auto lg:max-w-[680px] lg:pt-0"
-                onClick={(e) => e.stopPropagation()}
-            >
-                <MagicBox onClose={close} initialMode={requestedMode} />
-            </div>
         </div>
     );
 }

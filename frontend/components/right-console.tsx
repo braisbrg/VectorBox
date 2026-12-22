@@ -4,16 +4,18 @@ import { X } from "lucide-react";
 import { m, AnimatePresence } from "framer-motion";
 import Image from "next/image";
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { FeedItem, getTMDBImageUrl, FilterSearchParams } from "@/lib/api";
 import { WhyThisFilm } from "@/components/why-this-film";
 import { FilterForm } from "@/components/filter-form";
+import type { SliderFiltersState } from "@/hooks/useSliderFilters";
 import { InspectorActions, InspectorProviders } from "@/components/inspector-parts";
 import { useLanguage } from "@/components/language-provider";
 import { cn } from "@/lib/utils";
 import { APP_VERSION } from "@/lib/version";
 
 interface RightConsoleProps {
+    sliders: SliderFiltersState;
     selectedMovie: FeedItem | null;
     selectedSectionId?: string;
     onCloseInspector: () => void;
@@ -34,6 +36,7 @@ interface RightConsoleProps {
 }
 
 export function RightConsole({
+    sliders,
     selectedMovie,
     selectedSectionId,
     onCloseInspector,
@@ -65,6 +68,10 @@ export function RightConsole({
     // había que bajar muchísimo para llegar a lo accionable. Se pliega por encima
     // de este umbral, no siempre — plegar tres líneas es ruido.
     const [overviewExpanded, setOverviewExpanded] = useState(false);
+    useEffect(() => {
+        setScoreExpanded(false);
+        setOverviewExpanded(false);
+    }, [inspectedMovie?.id]);
     const overviewIsLong = (displayOverview?.length ?? 0) > 240;
 
     return (
@@ -85,6 +92,7 @@ export function RightConsole({
 
                         <div className="flex-1 overflow-y-auto p-4 scrollbar-hide">
                             <FilterForm
+                                sliders={sliders}
                                 countryCode={countryCode}
                                 onCountryChange={onCountryChange}
                                 streamingProviders={streamingProviders}
@@ -220,7 +228,7 @@ export function RightConsole({
                                                 overviewIsLong && !overviewExpanded && "line-clamp-4"
                                             )}
                                         >
-                                            {displayOverview || "NO OVERVIEW DATA AVAILABLE IN LOCAL_CACHE."}
+                                            {displayOverview || t("insp.no_overview")}
                                         </p>
                                         {overviewIsLong && (
                                             <button
@@ -244,7 +252,7 @@ export function RightConsole({
                                             <span className="block border-b border-border pb-2 text-[10px] uppercase tracking-widest text-fg-3">
                                                 {">"} {t("insp.available_on")} · {countryCode}
                                             </span>
-                                            <p className="text-[10px] uppercase tracking-wide text-fg-3">not streaming in {countryCode}</p>
+                                            <p className="text-[10px] uppercase tracking-wide text-fg-3">{t("insp.not_streaming")} {countryCode}</p>
                                             <p className="text-[9px] normal-case text-fg-3">{t("insp.justwatch")}</p>
                                         </div>
                                     )}

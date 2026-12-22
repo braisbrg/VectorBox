@@ -1,19 +1,17 @@
 """Auth router — Clerk-only (`/me`, `/claim-anonymous`)."""
 import logging
-from datetime import datetime
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response
 from sqlalchemy import case, exists, select, update, delete, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from config import AsyncSessionLocal, REDIS_URL, get_db, IS_PRODUCTION
+from config import AsyncSessionLocal, get_db, IS_PRODUCTION
 from models.database import User, UserRating
 from models.schemas import TokenResponse
 from limiter import limiter
 from dependencies import (
     get_current_user,
-    get_anonymous_user,
     get_qdrant_service,
     verify_anon_session,
     ANON_COOKIE_NAME,

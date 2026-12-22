@@ -11,14 +11,14 @@ from typing import List, Dict, Tuple, Optional, Set
 import logging
 from datetime import datetime, timedelta, timezone
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, or_, desc, func
-from sqlalchemy.orm import Load
+from sqlalchemy import select, or_
 import asyncio
 import time
 import functools
 
 from models.database import UserRating, Movie, UserCluster
 from services.qdrant_service import QdrantService
+from services.user_library import get_watched_tmdb_ids, library_rows
 
 logger = logging.getLogger(__name__)
 
@@ -450,9 +450,7 @@ class ClusteringService:
     ) -> List[Tuple[str, float]]:
         """Return [(genre, weight)] sorted descending by rating+recency weight."""
         rows = (await db.execute(
-            select(UserRating, Movie)
-            .join(Movie, UserRating.movie_id == Movie.id)
-            .options(Load(Movie).load_only(Movie.genres))
+            library_rows(Movie.genres)
             .where(UserRating.user_id == user_id)
             .where(or_(UserRating.rating >= min_rating, UserRating.is_liked.is_(True)))
         )).all()
@@ -789,22 +787,19 @@ class ClusteringService:
         # gives more anchors so consensus signal is achievable for users
         # with few 5★ ratings.
         result = await db.execute(
-            select(UserRating, Movie)
-            .join(Movie, UserRating.movie_id == Movie.id)
-            .options(Load(Movie).load_only(Movie.id, Movie.tmdb_id, Movie.collection_id, Movie.keywords))
+            library_rows(Movie.tmdb_id, Movie.collection_id, Movie.keywords.is_(None).label("sin_keywords"))
             .where(UserRating.user_id == user_id)
             .where(or_(UserRating.rating >= 4.0, UserRating.is_liked.is_(True)))
         )
         all_ratings = result.all()
 
         if background_tasks:
-            for tid in list(dict.fromkeys(m.tmdb_id for _, m in all_ratings if m.keywords is None))[:5]:
+            for tid in list(dict.fromkeys(m.tmdb_id for _, m in all_ratings if m.sin_keywords))[:5]:
                 background_tasks.add_task(_enrich_movie_background, tid)
 
         if not all_ratings:
             return []
 
-        from services.user_library import get_watched_tmdb_ids
         watched_tmdb_ids = await get_watched_tmdb_ids(db, user_id)
 
         scored_rows, now = _score_rated_rows(all_ratings, half_life_days=ANCHOR_HALF_LIFE_DAYS)
@@ -899,6 +894,7 @@ class ClusteringService:
                         query_vector=list(vec),
                         limit=PER_ANCHOR_LIMIT + 5,
                         filters=search_filters,
+                        with_payload=False,
                     )
                     for _, vec in valid_anchors
                 ]
@@ -994,6 +990,7 @@ class ClusteringService:
             limit=limit * 5,
             offset=offset,
             filters=search_filters,
+            with_payload=False,
         )
         return [r for r in results if r["movie_id"] not in watched_tmdb_ids][:limit * 5]
 

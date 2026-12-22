@@ -76,7 +76,7 @@ export default function OnboardingTagsPage() {
                     </p>
                 </div>
 
-                <div className="border border-border-2 bg-bg-2 p-6 shadow-acid md:p-8">
+                <div className="border border-border-2 bg-bg-2 p-6 md:p-8">
                     <TagSelector value={states} onChange={handleChange} />
                 </div>
 

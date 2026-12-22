@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { SlidersHorizontal, X, RotateCw } from "lucide-react";
@@ -26,6 +26,7 @@ interface FeedContainerProps {
     onCloseInspect?: () => void;
     filteredResults?: FeedResponse | null;
     isFiltering?: boolean;
+    onRetryFilter?: (() => void) | null;
     onClearFilterResults?: () => void;
 }
 
@@ -184,20 +185,24 @@ export function FeedContainer({
     onCloseInspect,
     filteredResults,
     isFiltering,
+    onRetryFilter,
     onClearFilterResults,
 }: FeedContainerProps) {
-    const handleInspect = (movie: FeedItem, sectionId?: string) => {
+    // Stable on purpose: every memoised card gets it, and opening the inspector re-renders this component.
+    const inspectedRef = useRef(inspected);
+    inspectedRef.current = inspected;
+    const handleInspect = useCallback((movie: FeedItem, sectionId?: string) => {
+        const current = inspectedRef.current;
         if (
-            typeof window !== "undefined" &&
             window.matchMedia("(max-width: 1023px)").matches &&
-            inspected?.movie.id === movie.id &&
-            inspected?.sectionId === sectionId
+            current?.movie.id === movie.id &&
+            current?.sectionId === sectionId
         ) {
             onCloseInspect?.();
         } else {
             onInspect?.(movie, sectionId);
         }
-    };
+    }, [onInspect, onCloseInspect]);
 
     const { data: feedData, isLoading, error, dataUpdatedAt } = useQuery<FeedResponse>({
         queryKey: ["feed", userId, scope, countryCode, streamingProviders],
@@ -272,6 +277,17 @@ export function FeedContainer({
         return (
             <div className="flex items-center justify-center py-20 font-mono text-xs uppercase tracking-widest text-fg-3">
                 {t("feed_meta.executing")}
+            </div>
+        );
+    }
+
+    if (onRetryFilter) {
+        return (
+            <div className="flex w-full flex-col items-center gap-4 pt-6">
+                <AcidError message={t("ui.error_title")} onRetry={onRetryFilter} className="max-w-2xl" />
+                <button onClick={onClearFilterResults} className="font-mono text-xs text-primary hover:underline">
+                    {t("feed_meta.back_to_feed")}
+                </button>
             </div>
         );
     }
@@ -353,7 +369,7 @@ export function FeedContainer({
                         {isIncomplete ? t("feed_meta.data_incomplete_body") : t("feed_meta.data_missing_body")}
                     </p>
                 </div>
-                <div className="flex w-full max-w-md flex-col gap-3 border border-border-2 bg-bg-2 p-6 shadow-acid sm:flex-row">
+                <div className="flex w-full max-w-md flex-col gap-3 border border-border-2 bg-bg-2 p-6 sm:flex-row">
                     <Link
                         href="/import?step=import"
                         className="flex flex-1 items-center justify-center border border-primary bg-primary px-4 py-3 font-display text-xs font-bold uppercase tracking-[0.08em] text-primary-ink transition-colors hover:bg-transparent hover:text-primary"
@@ -396,6 +412,7 @@ export function FeedContainer({
                     </button>
                     <button
                         onClick={() => setManageOpen((o) => !o)}
+                        aria-expanded={manageOpen}
                         className="inline-flex items-center gap-2 border border-border-2 px-2.5 py-1.5 text-[10px] uppercase tracking-wider text-fg-3 transition-colors hover:border-primary hover:text-primary"
                     >
                         <SlidersHorizontal className="size-3.5" /> {t("feed_meta.manage")}

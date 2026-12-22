@@ -30,7 +30,7 @@ from sqlalchemy import select
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_each_source_overwrites_by_its_own_rule():
-    from config import AsyncSessionLocal
+    from config import AsyncSessionLocal, engine
     from models.database import Movie, User, UserRating
     from routers.movies import RateMovieRequest, web_rating_upsert
     from routers.upload import zip_rating_upsert
@@ -108,3 +108,5 @@ async def test_each_source_overwrites_by_its_own_rule():
             assert candidates == {movie_id}
         finally:
             await s.rollback()
+    # The next test runs in another event loop and cannot reuse these connections.
+    await engine.dispose()

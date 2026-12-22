@@ -212,7 +212,11 @@ class TMDBClient:
             return json.loads(cached)
         value = await fetch_fn()
         if value is not None:
-            await r.setex(cache_key, ttl, json.dumps(value))
+            if force_refresh:
+                # The bulk refresh persists to Postgres: storing 16k films here evicted the feed cache.
+                await r.delete(cache_key)
+            else:
+                await r.setex(cache_key, ttl, json.dumps(value))
             return value
         return default
 
@@ -244,14 +248,11 @@ class TMDBClient:
                     await asyncio.sleep(1.0 * (2 ** attempt) + random.uniform(0, 0.5))
                     continue
                 response.raise_for_status()
-                if self.cb_state != "CLOSED":
-                    self.cb_state, self.cb_failure_count = "CLOSED", 0
+                self.cb_state, self.cb_failure_count = "CLOSED", 0
                 return json.loads(response.content)
             except httpx.HTTPStatusError as e:
                 logger.error(f"TMDB API error {e.response.status_code}: {endpoint}")
-                if e.response.status_code == 429:
-                    await asyncio.sleep(2)
-                elif e.response.status_code >= 500 and e.response.status_code not in (502, 503, 504):
+                if e.response.status_code >= 500 and e.response.status_code not in (502, 503, 504):
                     self._record_failure()
                 return None
             except (json.JSONDecodeError, httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as e:
@@ -326,6 +327,7 @@ class TMDBClient:
         return await self._cached_fetch(f"tmdb:person:{lang}:{name.lower()}", timedelta(days=30), _fetch)
 
     async def get_movie_details(self, tmdb_id: int, force_refresh: bool = False) -> Optional[Dict]:
+        """Film details with the flat fields callers read; the raw TMDB blocks are dropped (33 KB -> 5 KB cached)."""
         async def _fetch():
             data = await self._make_request(
                 f"/movie/{tmdb_id}",
@@ -361,10 +363,18 @@ class TMDBClient:
                 if text:
                     data["overview"] = text
             if "results" in (data.get("watch/providers") or {}):
-                data["providers_data"] = data["watch/providers"]["results"]
+                data["providers_data"] = {
+                    country: {
+                        kind: [{k: p.get(k) for k in ("provider_id", "provider_name")} for p in block[kind]]
+                        for kind in ("flatrate", "free") if block.get(kind)
+                    }
+                    for country, block in data["watch/providers"]["results"].items()
+                }
+            for raw_block in ("credits", "keywords", "translations", "videos", "watch/providers"):
+                data.pop(raw_block, None)
             return data
 
-        return await self._cached_fetch(f"tmdb:movie:v2:{tmdb_id}", timedelta(days=7), _fetch, force_refresh=force_refresh)
+        return await self._cached_fetch(f"tmdb:movie:v3:{tmdb_id}", timedelta(days=7), _fetch, force_refresh=force_refresh)
 
     async def get_movie_recommendations(self, tmdb_id: int, page: int = 1) -> List[Dict]:
         async def _fetch():

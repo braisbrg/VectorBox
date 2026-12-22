@@ -16,7 +16,7 @@ from dependencies import (
     get_tmdb_client,
 )
 from limiter import limiter
-from models.database import User, UserRating, ZipUpload
+from models.database import UserRating, ZipUpload
 from models.schemas import CSVUploadResponse, TokenResponse
 from services.cache_service import acquire_lock, get_shared_redis, invalidate_user_cache, release_lock
 from services.clustering_service import ClusteringService

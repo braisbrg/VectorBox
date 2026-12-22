@@ -8,8 +8,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import AsyncSessionLocal, FEED_CACHE_VERSION
-from models.database import Movie, MovieAvailability, User, UserRating
-from services.recommendation_engine import available_on
+from models.database import Movie, MovieAvailability, User
 from models.schemas import FeedResponse, FeedSection
 from services.cache_service import get_shared_redis
 from services.clustering_service import ClusteringService
@@ -154,7 +153,7 @@ async def _scan_feed_sections(user_id: int, section_glob: str) -> list[FeedSecti
     r = get_shared_redis()
     pattern = f"section:{FEED_CACHE_VERSION}:{user_id}:{section_glob}"
     keys = [
-        k async for k in r.scan_iter(match=pattern, count=50)
+        k async for k in r.scan_iter(match=pattern, count=1000)
         if "|flt:" not in (k.decode() if isinstance(k, (bytes, bytearray)) else str(k))
     ]
     if not keys:

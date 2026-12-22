@@ -3,6 +3,7 @@ Get similar movie recommendations based on a specific movie
 """
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, BackgroundTasks
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import DataError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from typing import List, Optional
@@ -181,13 +182,14 @@ async def get_similar_movies(
             query_vector=query_vector,
             limit=limit * QUALITY_GATE_OVERFETCH,
             score_threshold=0.0,
-            filters={"exclude_tmdb_ids": qdrant_exclude} if qdrant_exclude else None,
+            filters={"exclude_tmdb_ids": qdrant_exclude},
+            with_payload=False,
         )
 
         ordered_hits: List[tuple[int, float]] = []
         seen_ids = {tmdb_id} | excluded_tmdb_ids
         for r in similar_results:
-            r_tmdb_id = int((r.get("metadata") or {}).get("tmdb_id") or r["movie_id"])
+            r_tmdb_id = int(r["movie_id"])
             if r_tmdb_id not in seen_ids:
                 seen_ids.add(r_tmdb_id)
                 ordered_hits.append((r_tmdb_id, r["score"]))
@@ -271,7 +273,7 @@ async def get_similar_movies(
             )
         return {"source_movie": {"tmdb_id": tmdb_id, "title": movie_title}, "recommendations": recommendations}
         
-    except HTTPException:
+    except (HTTPException, DataError):
         raise
     except Exception as e:
         logger.error(f"Failed to get similar movies for {tmdb_id}: {e}")
@@ -380,14 +382,16 @@ async def get_similar_multi(
     cosines: dict = {}
     search_batches = await asyncio.gather(
         *[
-            qdrant.search_similar(query_vector=vec, limit=per_anchor, score_threshold=0.0)
+            qdrant.search_similar(
+                query_vector=vec, limit=per_anchor, score_threshold=0.0,
+                filters={"exclude_tmdb_ids": sorted(seed_set)}, with_payload=False,
+            )
             for vec in queries
         ]
     )
     for hits in search_batches:
         for rank, r in enumerate(hits):
-            meta = r.get("metadata", {}) or {}
-            rid = int(meta.get("tmdb_id") or r["movie_id"])
+            rid = int(r["movie_id"])
             if rid in seed_set:
                 continue
             fused[rid] = fused.get(rid, 0.0) + 1.0 / (RRF_K + rank + 1)
@@ -403,10 +407,7 @@ async def get_similar_multi(
     )
     score_by_id = compute_multi_seed_scores(gated_ids, queries, cosines, cand_vecs)
 
-    seed_titles = {
-        m.tmdb_id: m.title
-        for m in (await db.execute(select(Movie).where(Movie.tmdb_id.in_(seed_ids)))).scalars().all()
-    }
+    seed_titles = dict((await db.execute(select(Movie.tmdb_id, Movie.title).where(Movie.tmdb_id.in_(seed_ids)))).tuples().all())
     selected_ids = gated_ids[: body.limit]
     country = (body.country_code or "ES").upper()
     internal_ids = [by_id[rid].id for rid in selected_ids]

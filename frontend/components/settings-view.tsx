@@ -27,6 +27,7 @@ import {
     USER_SESSION_KEY,
     deleteAccount,
 } from "@/lib/api";
+import { AcidError } from "@/components/ui/acid-error";
 import { ImportWizard } from "@/components/onboarding/import-wizard";
 import { WebWatchesPanel } from "@/components/web-watches-panel";
 import { useVectorboxLogout } from "@/hooks/useVectorboxLogout";
@@ -198,7 +199,7 @@ export function SettingsView() {
         onError: (error: Error) => setSyncMessage({ type: "error", text: error.message || t("setb.rss_failed") }),
     });
 
-    const { data: rejectedMovies, isLoading: rejectedLoading } = useQuery({
+    const { data: rejectedMovies, isLoading: rejectedLoading, isError: rejectedError, refetch: refetchRejected } = useQuery({
         queryKey: ["rejected-movies"],
         queryFn: getRejectedMovies,
         staleTime: 60_000,
@@ -450,6 +451,8 @@ export function SettingsView() {
                                     <div className="flex items-center gap-2 font-mono text-xs text-fg-3">
                                         <Loader2 className="size-3 animate-spin" /> {t("ui.loading")}
                                     </div>
+                                ) : rejectedError && !rejectedMovies ? (
+                                    <AcidError onRetry={() => refetchRejected()} />
                                 ) : !rejectedMovies || rejectedMovies.length === 0 ? (
                                     <p className="font-mono text-xs text-fg-3">{t("ui.no_rejected")}</p>
                                 ) : (
@@ -529,6 +532,7 @@ export function SettingsView() {
                                             value={draft}
                                             onChange={(e) => setAccent(e.target.value)}
                                             spellCheck={false}
+                                            aria-label={t("setb.custom_accent")}
                                             maxLength={7}
                                             placeholder={t("setb.custom_accent_short")}
                                             className="w-[56px] bg-transparent text-inherit outline-none placeholder:text-fg-3"

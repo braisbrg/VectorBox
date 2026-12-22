@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { Wordmark } from "@/components/ui/wordmark";
 import { useUser } from "@clerk/nextjs";
-import { openMagicBox } from "@/components/magic-box";
+import { openMagicBox } from "@/components/magic-box-modal";
 import { useLanguage } from "@/components/language-provider";
 
 /**

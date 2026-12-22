@@ -319,6 +319,7 @@ export function TasteCardModal({ profile, onClose }: { profile: ProfileAggregate
                         <button
                             key={b.k}
                             onClick={() => setSources((s) => ({ ...s, [b.k]: !s[b.k] }))}
+                            aria-pressed={sources[b.k]}
                             className={cn(
                                 "border px-2 py-1 font-mono text-[10px] transition-colors",
                                 sources[b.k] ? "border-primary bg-primary/10 text-primary" : "border-border-2 text-fg-3 hover:border-fg-3",

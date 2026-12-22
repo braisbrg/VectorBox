@@ -8,11 +8,12 @@ from sqlalchemy import desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
-from models.database import Movie, User, UserCluster, UserRating
+from models.database import Movie, UserCluster, UserRating
 from services.cache_service import get_shared_redis
 from services.feed_service import get_cached_rank
 from services.qdrant_service import QdrantService
 from services.recommendation_service import compute_adaptive_min_vbs
+from services.user_library import library_rows
 from utils.scoring import GEM_IMDB_VOTES, GEM_TMDB_VOTES
 
 ANTI_VECTOR_WARNING_THRESHOLD = 0.72
@@ -21,23 +22,26 @@ ANTI_VECTOR_WARNING_THRESHOLD = 0.72
 def why_library_query(user_id: int, tmdb_id: int):
     """Rated and liked films used to explain why a film was recommended, capped at 400."""
     return (
-        select(UserRating, Movie).join(Movie, Movie.id == UserRating.movie_id)
+        library_rows(Movie.tmdb_id, Movie.title, Movie.year, Movie.poster_path, Movie.vectorbox_score, Movie.directors)
         .where(UserRating.user_id == user_id, or_(UserRating.rating.isnot(None), UserRating.is_liked.is_(True)), Movie.tmdb_id != tmdb_id)
         .order_by(desc(func.coalesce(UserRating.rating, 4.5)), desc(UserRating.watched_date).nullslast(), UserRating.id)
         .limit(400)
     )
 
 
+_SPACE_COLS = (Movie.tmdb_id, Movie.title, Movie.year, Movie.poster_path, Movie.vectorbox_score)
+
+
 def space_queries(user_id: int):
     """Capped queries for the taste map: rated/liked library (450) and watchlist (150)."""
     rated_q = (
-        select(UserRating, Movie).join(Movie, Movie.id == UserRating.movie_id)
+        library_rows(*_SPACE_COLS)
         .where(UserRating.user_id == user_id, or_(UserRating.rating.isnot(None), UserRating.is_liked.is_(True)), UserRating.is_rejected.is_(False))
         .order_by(desc(UserRating.watched_date).nullslast(), desc(func.coalesce(UserRating.rating, 4.5)), UserRating.id)
         .limit(450)
     )
     watch_q = (
-        select(UserRating, Movie).join(Movie, Movie.id == UserRating.movie_id)
+        library_rows(*_SPACE_COLS)
         .where(UserRating.user_id == user_id, UserRating.rating.is_(None), UserRating.is_liked.is_(False), UserRating.is_watchlist.is_(True), UserRating.is_rejected.is_(False))
         .order_by(UserRating.watchlist_rank.asc().nulls_last(), UserRating.id)
         .limit(150)
@@ -63,7 +67,7 @@ async def _read_cached_trident_signals(user_id: int, movie_id: int) -> dict[str,
         target_key = str(movie_id)
         for signal_name in ("vibe", "auteur", "crowd"):
             pattern = f"signal_cache:{user_id}:{signal_name}:*"
-            keys = [k async for k in r.scan_iter(match=pattern, count=20)]
+            keys = [k async for k in r.scan_iter(match=pattern, count=1000)]
             if not keys:
                 continue
             values = await r.mget(keys) if hasattr(r, "mget") else [await r.get(k) for k in keys]
@@ -181,8 +185,7 @@ async def build_why_explanation(
         if not disliked and len(rated_rows) >= 400:
             extra_disliked_rows = (
                 await db.execute(
-                    select(UserRating, Movie)
-                    .join(Movie, Movie.id == UserRating.movie_id)
+                    library_rows(Movie.tmdb_id, Movie.title)
                     .where(
                         UserRating.user_id == user_id,
                         UserRating.rating.isnot(None),
@@ -325,7 +328,7 @@ async def build_why_explanation(
 
 
 async def build_vector_space(user_id: int, db: AsyncSession, qdrant: QdrantService) -> dict:
-    """2-D SVD projection of the user's rated/liked + watchlist taste map."""
+    """2-D PCA projection of the user's rated/liked + watchlist taste map."""
     rated_q, watch_q = space_queries(user_id)
     rows = list((await db.execute(rated_q)).all()) + list((await db.execute(watch_q)).all())
     if len(rows) < 3:
@@ -365,8 +368,9 @@ async def build_vector_space(user_id: int, db: AsyncSession, qdrant: QdrantServi
 
         mean = X.mean(axis=0)
         Xc = X - mean
-        _, _, Vt = np.linalg.svd(Xc, full_matrices=False)
-        basis = Vt[:2]
+        # Same two directions an SVD of Xc gives, from its 768x768 Gram matrix.
+        gram = Xc.astype(np.float64)
+        basis = np.linalg.eigh(gram.T @ gram)[1][:, :-3:-1].T
         for i in range(2):
             if basis[i][np.argmax(np.abs(basis[i]))] < 0:
                 basis[i] = -basis[i]

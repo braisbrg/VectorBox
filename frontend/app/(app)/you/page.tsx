@@ -11,9 +11,9 @@ import Image from "next/image";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getMyProfile, getSpace, getTMDBImageUrl, getLetterboxdUrl, unrateFilm, SpaceResponse } from "@/lib/api";
+import { AcidError } from "@/components/ui/acid-error";
 import { TasteCardModal } from "@/components/taste-card";
 import { YouHubTabs } from "@/components/you-hub-tabs";
-import { useShell } from "@/components/shell/shell-context";
 import { useLanguage } from "@/components/language-provider";
 import { useVectorboxLogout } from "@/hooks/useVectorboxLogout";
 import { resolveAccent, resolveDisplayFont } from "@/lib/accent";
@@ -126,20 +126,31 @@ function Spark({ values }: { values: number[] }) {
 
 export default function ProfilePage() {
     const { t } = useLanguage();
-    const { session } = useShell();
     const queryClient = useQueryClient();
-    const { data: profile, isLoading } = useQuery({ queryKey: ["profile"], queryFn: getMyProfile, staleTime: 5 * 60 * 1000 });
+    const { data: profile, isLoading, isError, refetch } = useQuery({ queryKey: ["profile"], queryFn: getMyProfile, staleTime: 5 * 60 * 1000 });
     const handleLogout = useVectorboxLogout();
+    const [unrateError, setUnrateError] = useState(false);
     const handleUnrate = async (tmdbId: number) => {
+        setUnrateError(false);
         try {
             await unrateFilm(tmdbId);
             queryClient.invalidateQueries({ queryKey: ["profile"] });
         } catch (e) {
             console.error("unrate failed:", e);
+            setUnrateError(true);
         }
     };
     const { data: space } = useQuery({ queryKey: ["space"], queryFn: getSpace, staleTime: 10 * 60 * 1000 });
     const [shareOpen, setShareOpen] = useState(false);
+
+    if (isError && !profile) {
+        return (
+            <div className="space-y-5 pt-6">
+                <YouHubTabs />
+                <AcidError onRetry={() => refetch()} />
+            </div>
+        );
+    }
 
     if (isLoading || !profile) {
         return (
@@ -223,6 +234,10 @@ export default function ProfilePage() {
                         </div>
                     ))}
                 </div>
+
+                {unrateError && (
+                    <p role="alert" className="-mt-2 mb-4 font-mono text-[10px] text-danger">{t("ui.action_failed")}</p>
+                )}
 
                 {/* Library rows (handoff /you hub — watchlist entry is the only mobile path to /watch) */}
                 <div className="flex flex-col gap-2">

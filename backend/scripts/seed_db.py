@@ -253,10 +253,7 @@ class DatabaseSeeder:
             return None
         if wanted := wanted_director_keys(row["director"]):
             details = await self.tmdb.get_movie_details(hit["id"])
-            directors = [
-                re.sub(r"[^a-z]", "", ascii_fold(c.get("name", "")))
-                for c in ((details or {}).get("credits") or {}).get("crew") or [] if c.get("job") == "Director"
-            ]
+            directors = [re.sub(r"[^a-z]", "", ascii_fold(name)) for name in (details or {}).get("directors") or []]
             if directors and not any(w in d for w in wanted for d in directors):
                 return None
         return hit["id"]

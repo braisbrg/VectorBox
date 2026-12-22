@@ -27,6 +27,7 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
     const isUpcomingRow = sectionId === "upcoming";
     const scrollContainerRef = useRef<HTMLDivElement>(null);
     const isMounted = useRef(true);
+    const [rerollFailed, setRerollFailed] = useState(false);
     const [localItems, setLocalItems] = useState<FeedItem[]>(items);
     const [localTitle, setLocalTitle] = useState<string>(title);
     const [isRerolling, setIsRerolling] = useState(false);
@@ -54,8 +55,13 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
             apiCall: (id: number) => Promise<unknown>,
             setPending: React.Dispatch<React.SetStateAction<Set<number>>>,
         ) => {
-            const previous = localItems;
-            setLocalItems((prev) => prev.filter((item) => item.id !== tmdbId));
+            let removed: { item: FeedItem; index: number } | undefined;
+            setLocalItems((prev) => {
+                const index = prev.findIndex((item) => item.id === tmdbId);
+                if (index < 0) return prev;
+                removed = { item: prev[index], index };
+                return prev.filter((item) => item.id !== tmdbId);
+            });
             setPending((prev) => new Set(prev).add(tmdbId));
             try {
                 await apiCall(tmdbId);
@@ -64,7 +70,11 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
                 onReject?.(tmdbId);
             } catch (error) {
                 console.error("Card action failed:", error);
-                if (isMounted.current) setLocalItems(previous);
+                // Put back only this film: others may have been dismissed meanwhile.
+                const back = removed;
+                if (isMounted.current && back) {
+                    setLocalItems((prev) => (prev.some((i) => i.id === tmdbId) ? prev : prev.toSpliced(back.index, 0, back.item)));
+                }
             } finally {
                 if (isMounted.current) {
                     setPending((prev) => {
@@ -75,11 +85,19 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
                 }
             }
         },
-        [localItems, onReject, queryClient],
+        [onReject, queryClient],
     );
 
     const handleReject = useCallback((id: number) => runCardAction(id, rejectMovie, setRejectingIds), [runCardAction]);
     const handleMarkWatched = useCallback((id: number) => runCardAction(id, markWatched, setWatchedIds), [runCardAction]);
+
+    const inspectById = useCallback(
+        (id: number) => {
+            const movie = localItems.find((item) => item.id === id);
+            if (movie) onInspect?.(movie, sectionId);
+        },
+        [localItems, onInspect, sectionId],
+    );
 
     const isWildcard = type === "wildcard" || sectionId === "wildcard" || sectionId?.startsWith("wildcard_");
     const isHiddenGems = type === "hidden_gems" || sectionId === "hidden_gems";
@@ -88,6 +106,7 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
     const handleReroll = async () => {
         if (isRerolling) return;
         setIsRerolling(true);
+        setRerollFailed(false);
         try {
             const fetcher = isWildcard
                 ? getWildcardRecommendation
@@ -99,6 +118,7 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
             }
         } catch (error) {
             console.error("Failed to reroll:", error);
+            if (isMounted.current) setRerollFailed(true);
         } finally {
             if (isMounted.current) setIsRerolling(false);
         }
@@ -126,7 +146,7 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
                         <button
                             onClick={() => setCollapsed((c) => !c)}
                             className="flex size-6 items-center justify-center text-fg-3 transition-colors hover:text-primary"
-                            aria-label={collapsed ? "Expand section" : "Collapse section"}
+                            aria-label={collapsed ? t("aria.expand_section") : t("aria.collapse_section")}
                             aria-expanded={!collapsed}
                         >
                             <ChevronDown className={cn("size-4 transition-transform", collapsed && "-rotate-90")} />
@@ -141,7 +161,7 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
                                     "flex size-7 items-center justify-center border border-border-2 text-fg-3 transition-colors hover:border-primary hover:text-primary",
                                     isRerolling && "cursor-not-allowed opacity-50",
                                 )}
-                                title={isWildcard ? "Reroll wildcard" : t("aria.reroll_gems")}
+                                title={isWildcard ? t("aria.reroll_wildcard") : t("aria.reroll_gems")}
                                 aria-label={isWildcard ? t("aria.reroll_wildcard") : t("aria.reroll_gems")}
                             >
                                 <RefreshCw className={cn("size-3.5", isRerolling && "animate-spin")} />
@@ -152,11 +172,13 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
                                 onClick={async () => {
                                     if (isRerolling) return;
                                     setIsRerolling(true);
+                                    setRerollFailed(false);
                                     try {
                                         await rerollCluster();
                                         await queryClient.invalidateQueries({ queryKey: ["feed"] });
                                     } catch (error) {
                                         console.error("Failed to reroll cluster:", error);
+                                        if (isMounted.current) setRerollFailed(true);
                                     } finally {
                                         if (isMounted.current) setIsRerolling(false);
                                     }
@@ -171,6 +193,7 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
                                 [ REROLL ]
                             </button>
                         )}
+                        {rerollFailed && <span role="alert" className="font-mono text-[10px] text-danger">{t("ui.action_failed")}</span>}
                     </div>
                     {!collapsed && (
                         <div className="hidden gap-2 md:flex">
@@ -211,7 +234,7 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
                                     priority={priority && idx < 4}
                                     vectorbox_score={movie.vectorbox_score}
                                     hudRight={sectionId === "popular_letterboxd" && movie.letterboxd_rating != null ? `★ ${movie.letterboxd_rating.toFixed(1)}` : undefined}
-                                    onInspect={() => onInspect?.(movie, sectionId)}
+                                    onInspect={inspectById}
                                     onReject={isUpcomingRow ? undefined : handleReject}
                                     onMarkWatched={isUpcomingRow ? undefined : handleMarkWatched}
                                     isRejecting={rejectingIds.has(movie.id)}
@@ -223,7 +246,7 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
                         {localItems.length > 0 && localItems.length < 3 && (
                             <div className="flex flex-none items-center px-4">
                                 <span className="whitespace-nowrap font-mono text-xs text-fg-3">
-                                    [ SECTION REFRESHES ON NEXT LOAD ]
+                                    [ {t("feed_meta.section_refreshes")} ]
                                 </span>
                             </div>
                         )}

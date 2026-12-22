@@ -36,7 +36,7 @@
 
    4. THE 1px NUDGE IS A BUTTON-ONLY AFFORDANCE.
       `hover:-translate-x-px hover:-translate-y-px` paired with `shadow-acid-fg`
-      is still live on primary buttons (import-wizard.tsx, upload-zone.tsx).
+      is still live on primary buttons (import-wizard.tsx).
       Nowhere else.
    ---------------------------------------------------------------------------- */
 
@@ -75,14 +75,8 @@
   --letterboxd:    oklch(0.7 0.25 145);  /* #00c30b */
   --radius:        0;
 
-  /* Deeper gradient sink + per-zone landing/hero tones — tokenised so no
-     component improvises an inline hex. Consumed by components/landing.tsx. */
+  /* Hero gradient, tokenised so no component improvises an inline hex. */
   --bg-deep:       #050505;
-  --zone-onboard:  #22241a;
-  --zone-magic:    #1c1f22;
-  --zone-mlt:      #1a1c1a;
-  --zone-group:    #241c20;
-  --zone-auth:     #2a2520;
   --hero-from:     #1c1a1a;
 
   /* Named easings — brutalist means crisp, never overshoot. No bounce, ever. */

@@ -133,7 +133,7 @@ async def test_signal_c_filters_genre_score_and_exclusions():
     async def fake_execute(stmt, *args, **kwargs):
         call_idx["n"] += 1
         if call_idx["n"] == 1:
-            return _TupleOrScalarResult([(seed, seed_ur)])
+            return _TupleOrScalarResult([(seed_ur, seed)])
         return _TupleOrScalarResult([cand_keep, cand_low_vbs, cand_wrong_genre, cand_excluded_internal])
 
     db = MagicMock()

@@ -18,6 +18,23 @@ not just what changed. Where a number appears, it was taken from the running sys
   - Verified `opentelemetry-instrumentation-sqlalchemy==0.67b1` now supports `sqlalchemy >= 1.4.3, < 2.2.0` (restoring SQLAlchemy 2.1 instrumentation compatibility). Rebuilt `letterboxrecommender-backend` and verified `pytest -q` (**`768 passed, 46 deselected`**) and `scripts/security_audit.py` (**0 vulnerabilities**).
 
 ### Changed & Fixed
+- **Security and user-flow pass:**
+  - **Oversized requests are cut while they arrive** (`413` past 1 MB, 11 MB for the ZIP). The API used to read the whole body before checking the session: 60 MB sent with no account took `7.0 s` on `/api/search/try` and ended up in the log. The log no longer records what a rejected request contained.
+  - Ids too large for the database and null characters answer `422` instead of `500`.
+  - **Guest carousel:** when loading more films failed, the page asked again without pause (41 requests in seconds). It now asks once and offers a retry. A rating that could not be saved says so and no longer counts towards the 15.
+  - Rating a film from the carousel clears an earlier "not interested", and undoing that rating keeps the film on the watchlist if it was there.
+  - Signing out also forgets the recent Magic Box searches kept in the browser.
+  - **Verification:** `pytest -q` `781 passed` (4 new), `pnpm audit` and `security_audit.py` `0` vulnerabilities, 36 private endpoints refused without a session, and the guest and ZIP import flows run end to end.
+- **Full review sweep, performance first (`fix/full-review-sweep`):**
+  - **Speed**, on a 398-film library, before and after (cold caches): feed `1308 → 840 ms`, filtered feed `1588 → 864 ms`, taste map `915 → 310 ms`, "why this film" `239 → 151 ms`. The rows that were compared came out the same, apart from the random ones and the fix below. What it was: full film rows read where a few columns were enough, Qdrant payloads nobody used (`161 ms` against `15.6 ms` for 500 points), and searches run one after another.
+  - **Redis was full** (`255.8` of `256 MB`), 7,027 cached TMDB films of about 33 KB each. They now keep only the fields that are read, and bulk refreshes no longer fill the cache.
+  - **Nine duplicate indexes dropped** (`55 MB`, migration `f0a1b2c3d4e5`).
+  - **"Available on your services" only looked at the 200 best films of the watchlist.** It reads all of it: with one platform selected, a test account went from 5 films to 12.
+  - **Filters:** opening a film and closing it put the sliders back to "any" while the feed stayed filtered. They keep their value, in the rail and in the mobile sheet; a failed search shows an error with a retry, and a slow answer no longer overwrites a newer one.
+  - **Privacy:** 77 films carried a link to a member's own Letterboxd page, copied from their RSS feed. The migration rewrites them, and 887 `boxd.it` short links, to the public film page; the sync no longer stores them.
+  - **Magic Box, reroll, watchlist and save buttons** say when something fails instead of staying silent, the Magic Box opens with the cursor in its field, and its suggestions are translated. The page declares its real language when it changes.
+  - The TMDB circuit breaker opened after scattered errors over days; it now counts consecutive ones only.
+  - **Verification:** `pytest -q` `777 passed` (5 new), `tsc` `0`, `pnpm build` `25/25`, and a browser pass at `1280` and `375 px`.
 - **Skip Clerk `dev-browser-missing` handshake on cookieless & stale-cookie dev requests (`fix/skip-clerk-dev-handshake-cookieless`, `fix/catch-clerk-dev-handshake-redirect`):**
   - Updated `frontend/middleware.ts` to bypass `clerkMiddleware` when a request has no Clerk session/dev cookies (`__session`, `__clerk_db_jwt`, non-zero `__client_uat`) or `__clerk*` callback params, and to intercept dev-only `*.clerk.accounts.dev/v1/client/handshake` redirects triggered by stale `__client_uat` cookies (still enforcing `NEXT_LOCALE` negotiation and redirecting protected routes without session cookies directly to `/login`). Eliminates the 307 redirect that blocked embedded browsers from loading `http://localhost:3000/`.
   - Verified `tsc --noEmit` (`0`) and `pnpm -C frontend build` (`25/25` in `520ms`).

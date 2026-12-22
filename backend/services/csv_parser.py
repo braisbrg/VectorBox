@@ -8,9 +8,9 @@ from typing import Optional
 class CSVParser:
     """Parse and normalize Letterboxd film URIs."""
 
-    # Regex: matches /username/film/slug/ or /film/slug/
+    # Matches /film/slug/, /username/film/slug/ and a rewatch's /username/film/slug/1/
     _FILM_SLUG_RE = re.compile(
-        r"letterboxd\.com/(?:[^/]+/)?film/([a-zA-Z0-9-]+)/?$"
+        r"letterboxd\.com/(?:[^/]+/)?film/([a-zA-Z0-9_-]+)(?:/\d+)?/?$"
     )
     _TMDB_URI_RE = re.compile(r"letterboxd\.com/tmdb/(\d+)/?$")
 

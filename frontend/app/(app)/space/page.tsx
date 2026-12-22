@@ -9,6 +9,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
+import { AcidError } from "@/components/ui/acid-error";
 import { getSpace, SpacePoint } from "@/lib/api";
 import { QuickLook, QuickLookFilm } from "@/components/quick-look";
 import { YouHubTabs } from "@/components/you-hub-tabs";
@@ -27,7 +28,7 @@ function zoomViewAt(V: SpaceView, ax: number, ay: number, targetK: number) {
 
 export default function SpacePage() {
     const { t } = useLanguage();
-    const { data, isLoading } = useQuery({ queryKey: ["space"], queryFn: getSpace, staleTime: 10 * 60 * 1000 });
+    const { data, isLoading, isError, refetch } = useQuery({ queryKey: ["space"], queryFn: getSpace, staleTime: 10 * 60 * 1000 });
 
     const wrapRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -69,7 +70,7 @@ export default function SpacePage() {
             year: p.year,
             poster_url: p.poster_url,
             q: p.q,
-            contextLine: `d ${projD(p).toFixed(2)} from your centroid${p.seen ? " · seen" : ""}`,
+            contextLine: `d ${projD(p).toFixed(2)} ${t("space2.from_centroid")}${p.seen ? ` · ${t("space2.seen")}` : ""}`,
         });
     };
 
@@ -280,12 +281,20 @@ export default function SpacePage() {
             </div>
         );
     }
+    if (isError && !data) {
+        return (
+            <div className="space-y-5 pt-6">
+                <YouHubTabs />
+                <AcidError onRetry={() => refetch()} />
+            </div>
+        );
+    }
     if (!data || data.points.length === 0) {
         return (
             <div className="space-y-5 pt-6">
                 <YouHubTabs />
                 <div className="py-16">
-                    <div className="mx-auto max-w-md border border-border-2 bg-bg-2 p-8 text-center shadow-acid">
+                    <div className="mx-auto max-w-md border border-border-2 bg-bg-2 p-8 text-center">
                         <p className="font-display text-4xl text-primary">◐</p>
                         <h1 className="mt-4 font-display text-2xl uppercase tracking-tight text-fg">{t("ui.vector_space")}</h1>
                         <p className="mt-3 text-xs uppercase tracking-widest text-fg-3">
@@ -353,6 +362,7 @@ export default function SpacePage() {
                 <div className="flex flex-wrap gap-1.5">
                     <button
                         onClick={() => flyToCluster(null)}
+                        aria-pressed={focusCluster == null}
                         className={cn(
                             "border px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.05em] transition-colors",
                             focusCluster == null
@@ -366,7 +376,8 @@ export default function SpacePage() {
                         <button
                             key={c.id}
                             onClick={() => flyToCluster(c.id)}
-                            title={`${data.points.filter((p) => p.cluster_id === c.id && p.seen).length}/${data.points.filter((p) => p.cluster_id === c.id).length} seen`}
+                            aria-pressed={focusCluster === c.id}
+                            title={`${data.points.filter((p) => p.cluster_id === c.id && p.seen).length}/${data.points.filter((p) => p.cluster_id === c.id).length} ${t("space2.seen")}`}
                             className={cn(
                                 "border px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.05em] transition-colors",
                                 focusCluster === c.id

@@ -3,6 +3,8 @@
 // Why-this · DENSITY 3 — real Trident v4 + VBS v3-B recommendation breakdown.
 
 import { use } from "react";
+import { isAxiosError } from "axios";
+import { AcidError } from "@/components/ui/acid-error";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { getWhy } from "@/lib/api";
@@ -20,7 +22,7 @@ export default function WhyPage({ params }: { params: Promise<{ id: string }> })
     const goBack = useContextualBack();
     const { t } = useLanguage();
 
-    const { data: why, isLoading } = useQuery({
+    const { data: why, isLoading, error, refetch } = useQuery({
         queryKey: ["why", tmdbId],
         queryFn: () => getWhy(tmdbId),
         staleTime: 10 * 60 * 1000,
@@ -32,6 +34,9 @@ export default function WhyPage({ params }: { params: Promise<{ id: string }> })
                 {t("why2.computing")}
             </div>
         );
+    }
+    if (!why && error && !(isAxiosError(error) && error.response?.status === 404)) {
+        return <AcidError onRetry={() => refetch()} />;
     }
     if (!why) {
         return (

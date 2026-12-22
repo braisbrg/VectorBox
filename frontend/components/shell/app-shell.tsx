@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Wordmark } from "@/components/ui/wordmark";
+import dynamic from "next/dynamic";
 import { useRouter, usePathname } from "next/navigation";
 import { Loader2, LogOut } from "lucide-react";
 import { useUser } from "@clerk/nextjs";
@@ -31,11 +32,14 @@ import { Sidebar } from "@/components/sidebar";
 import { ShellTopbar } from "@/components/shell/topbar";
 import { MobileTabBar } from "@/components/shell/mobile-tab-bar";
 import { RightConsole } from "@/components/right-console";
-import { MagicBoxModal } from "@/components/magic-box";
+import { MagicBoxModal } from "@/components/magic-box-modal";
 import { MobileInspector } from "@/components/shell/mobile-inspector";
 import { FeedFilterSheet } from "@/components/shell/feed-filter-sheet";
-import { ImportWizard } from "@/components/onboarding/import-wizard";
 import { ShellProvider } from "@/components/shell/shell-context";
+import { useSliderFilters } from "@/hooks/useSliderFilters";
+
+// Only accounts without data ever see it.
+const ImportWizard = dynamic(() => import("@/components/onboarding/import-wizard").then((mod) => mod.ImportWizard));
 
 export function AppShell({ children }: { children: React.ReactNode }) {
     const router = useRouter();
@@ -48,7 +52,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     const [currentUserSession, setCurrentUserSession] = useState<UserSession | null>(null);
     const [users, setUsers] = useState<VectorboxUser[]>([]);
     const [isLoadingAuth, setIsLoadingAuth] = useState(true);
-    const [ratingsCount, setRatingsCount] = useState(0);
 
     // Shared shell state (formerly dashboard.tsx)
     const [scope, setScope] = useState<"watchlist" | "global">("global");
@@ -80,6 +83,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     // F8: the rail now returns a SECTIONED filtered feed, not a flat item list.
     const [filteredResults, setFilteredResults] = useState<FeedResponse | null>(null);
     const [isFiltering, setIsFiltering] = useState(false);
+    const [filterRetry, setFilterRetry] = useState<FilterSearchParams | null>(null);
+    const sliders = useSliderFilters();
     const usersFetchedRef = useRef(false);
     const onboardingClearedRef = useRef(false);
     const filteredCount = filteredResults
@@ -180,7 +185,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         api.get("/api/onboarding/status")
             .then(({ data }) => {
                 const { ratings_count, completed } = data;
-                setRatingsCount(ratings_count);
                 const skipped = typeof window !== "undefined" && localStorage.getItem("vb_skip_onboarding") === "true";
 
                 if (!completed && ratings_count < 15) {
@@ -226,30 +230,39 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         streamingProvidersRef.current = next;
         updatePreferences({ streaming_providers: next }).catch(() => {});
     }, []);
+    // Only the latest search may write: a slow older one used to overwrite it.
+    const filterRunRef = useRef(0);
+    const handleFilterSearch = useCallback(async (params: FilterSearchParams) => {
+        const run = ++filterRunRef.current;
+        setIsFiltering(true);
+        setFilterRetry(null);
+        try {
+            const feed = await getFilteredFeed({ ...params, countryCode, providers: streamingProviders });
+            if (run === filterRunRef.current) setFilteredResults(feed);
+        } catch (err) {
+            console.error("Filtered feed failed:", err);
+            if (run === filterRunRef.current) setFilterRetry(params);
+        } finally {
+            if (run === filterRunRef.current) setIsFiltering(false);
+        }
+    }, [countryCode, streamingProviders]);
+    const clearFilterResults = useCallback(() => {
+        filterRunRef.current++;
+        setIsFiltering(false);
+        setFilterRetry(null);
+        setFilteredResults(null);
+    }, []);
     const clearFilters = useCallback(() => {
         setStreamingProviders([]);
         streamingProvidersRef.current = [];
         setCountryCode("ES");
-        setFilteredResults(null);
+        clearFilterResults();
         updatePreferences({ country_code: "ES", streaming_providers: [] }).catch(() => {});
-    }, []);
-    const handleFilterSearch = useCallback(async (params: FilterSearchParams) => {
-        setIsFiltering(true);
-        try {
-            setFilteredResults(await getFilteredFeed({
-                ...params,
-                countryCode,
-                providers: streamingProviders,
-            }));
-        } catch (err) {
-            console.error("Filtered feed failed:", err);
-        } finally {
-            setIsFiltering(false);
-        }
-    }, [countryCode, streamingProviders]);
-    const clearFilterResults = useCallback(() => {
-        setFilteredResults(null);
-    }, []);
+    }, [clearFilterResults]);
+    const retryFilter = useMemo(
+        () => (filterRetry ? () => { void handleFilterSearch(filterRetry); } : null),
+        [filterRetry, handleFilterSearch]
+    );
 
     const inspect = useCallback((movie: FeedItem, sectionId?: string) => setInspectedMovie({ movie, sectionId }), []);
     const closeInspector = useCallback(() => setInspectedMovie(null), []);
@@ -269,6 +282,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             closeInspector,
             filteredResults,
             isFiltering,
+            retryFilter,
             clearFilterResults,
         };
     }, [
@@ -284,6 +298,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         closeInspector,
         filteredResults,
         isFiltering,
+        retryFilter,
         clearFilterResults,
     ]);
 
@@ -295,13 +310,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         );
     }
     if (!currentUserSession) return null;
-
-    const sessionAsVectorboxUser: VectorboxUser = {
-        id: currentUserSession.id,
-        username: currentUserSession.username,
-        has_data: currentUserSession.has_data,
-        letterboxd_username: currentUserSession.letterboxd_username,
-    };
 
     // ONBOARDING JAIL — lock sub-threshold users in the 5-step import wizard
     // unless they skipped (handoff onb flow replaces the old UploadZone card).
@@ -376,6 +384,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
                 {showRail && (
                     <RightConsole
+                        sliders={sliders}
                         selectedMovie={inspectedMovie?.movie ?? null}
                         selectedSectionId={inspectedMovie?.sectionId}
                         onCloseInspector={() => setInspectedMovie(null)}
@@ -400,6 +409,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 {/* Mobile filters FAB + sheet — feed only (watchlist owns its own sheet). */}
                 {pathname === "/feed" && (
                     <FeedFilterSheet
+                        sliders={sliders}
                         scope={scope}
                         onScopeChange={setScope}
                         countryCode={countryCode}

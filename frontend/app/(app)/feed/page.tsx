@@ -17,6 +17,7 @@ export default function FeedPage() {
         closeInspector,
         filteredResults,
         isFiltering,
+        retryFilter,
         clearFilterResults,
     } = useShell();
 
@@ -35,6 +36,7 @@ export default function FeedPage() {
                 onCloseInspect={closeInspector}
                 filteredResults={filteredResults}
                 isFiltering={isFiltering}
+                onRetryFilter={retryFilter}
                 onClearFilterResults={clearFilterResults}
             />
         </>

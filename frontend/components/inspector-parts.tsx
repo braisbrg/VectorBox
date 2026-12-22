@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { Bookmark, Check, Loader2, X } from "lucide-react";
@@ -124,9 +125,10 @@ export function InspectorProviders({
 
 interface InspectorActionsProps {
     tmdbId: number;
-    onWatchlist?: (id: number) => void;
-    onMarkWatched?: (id: number) => void;
-    onReject?: (id: number) => void;
+    /** Each may resolve to whether it worked (useInspectorActions does). */
+    onWatchlist?: (id: number) => unknown;
+    onMarkWatched?: (id: number) => unknown;
+    onReject?: (id: number) => unknown;
     actionLoading?: InspectorAction;
 }
 
@@ -139,6 +141,15 @@ export function InspectorActions({
 }: InspectorActionsProps) {
     const { t } = useLanguage();
     const busy = Boolean(actionLoading);
+    const [failedId, setFailedId] = useState<number | null>(null);
+    const [savedId, setSavedId] = useState<number | null>(null);
+    const saved = savedId === tmdbId;
+    const act = async (action: (id: number) => unknown) => {
+        setFailedId(null);
+        const ok = await action(tmdbId);
+        if (ok === false) setFailedId(tmdbId);
+        return ok;
+    };
     const btnCls =
         "flex w-full items-center justify-center gap-2 border border-border-2 bg-bg-2 px-3 py-2 text-fg transition-colors disabled:opacity-50";
 
@@ -146,19 +157,19 @@ export function InspectorActions({
         <div className="space-y-2">
             {onWatchlist && (
                 <button
-                    onClick={() => onWatchlist(tmdbId)}
-                    disabled={busy}
+                    onClick={async () => { if (await act(onWatchlist)) setSavedId(tmdbId); }}
+                    disabled={busy || saved}
                     className={cn(btnCls, "hover:border-primary hover:text-primary")}
                 >
-                    {actionLoading === "watchlist" ? <Loader2 className="size-3.5 animate-spin" /> : <Bookmark className="size-3.5" />}
+                    {actionLoading === "watchlist" ? <Loader2 className="size-3.5 animate-spin" /> : saved ? <Check className="size-3.5" /> : <Bookmark className="size-3.5" />}
                     <span className="text-[10px] font-bold uppercase tracking-widest">
-                        {">"} {t("insp.watchlist")}
+                        {">"} {t(saved ? "ql.on_watchlist" : "insp.watchlist")}
                     </span>
                 </button>
             )}
             {onMarkWatched && (
                 <button
-                    onClick={() => onMarkWatched(tmdbId)}
+                    onClick={() => act(onMarkWatched)}
                     disabled={busy}
                     className={cn(btnCls, "hover:border-primary hover:text-primary")}
                 >
@@ -170,7 +181,7 @@ export function InspectorActions({
             )}
             {onReject && (
                 <button
-                    onClick={() => onReject(tmdbId)}
+                    onClick={() => act(onReject)}
                     disabled={busy}
                     className={cn(btnCls, "hover:border-danger hover:text-danger")}
                 >
@@ -180,6 +191,7 @@ export function InspectorActions({
                     </span>
                 </button>
             )}
+            {failedId === tmdbId && <p role="alert" className="text-[10px] text-danger">{t("ui.action_failed")}</p>}
         </div>
     );
 }

@@ -37,9 +37,11 @@ export function FeedHero({ item, onSkip }: { item: FeedItem; onSkip: () => void 
     const { isSignedIn } = useAuth();
     const [onWatchlist, setOnWatchlist] = useState(false);
     const [saving, setSaving] = useState(false);
+    const [saveFailed, setSaveFailed] = useState(false);
 
     useEffect(() => {
         setOnWatchlist(false);
+        setSaveFailed(false);
     }, [item.id]);
 
     const q = roundedQ(item.vectorbox_score);
@@ -59,11 +61,13 @@ export function FeedHero({ item, onSkip }: { item: FeedItem; onSkip: () => void 
     const toggleWatchlist = async () => {
         if (saving) return;
         setSaving(true);
+        setSaveFailed(false);
         try {
             await setWatchlist(item.id, !onWatchlist);
             setOnWatchlist((v) => !v);
         } catch (e) {
             console.error("watchlist toggle failed", e);
+            setSaveFailed(true);
         } finally {
             setSaving(false);
         }
@@ -90,7 +94,7 @@ export function FeedHero({ item, onSkip }: { item: FeedItem; onSkip: () => void 
                     aria-hidden
                     className={cn("pointer-events-none absolute inset-0", item.backdrop_url ? "opacity-[0.22]" : "opacity-[0.08]")}
                     style={{
-                        backgroundImage: `url(${getTMDBImageUrl(item.backdrop_url || item.poster_url!, "w1280")})`,
+                        backgroundImage: `url(${getTMDBImageUrl(item.backdrop_url || item.poster_url!, "w780")})`,
                         backgroundSize: "cover",
                         backgroundPosition: "center 25%",
                         maskImage: "linear-gradient(90deg, transparent 5%, black 45%)",
@@ -171,6 +175,7 @@ export function FeedHero({ item, onSkip }: { item: FeedItem; onSkip: () => void 
                             {saving ? <Loader2 className="size-3.5 animate-spin" /> : onWatchlist ? <Check className="size-3.5" /> : null}
                             {onWatchlist ? t("hero.on_watchlist") : t("hero.add_watchlist")}
                         </button>
+                        {saveFailed && <p role="alert" className="max-w-[200px] font-mono text-[10px] text-danger">{t("ui.action_failed")}</p>}
                         <Link href={`/why/${item.id}`} className={actionCls}>
                             {t("hero.why_link")}
                         </Link>

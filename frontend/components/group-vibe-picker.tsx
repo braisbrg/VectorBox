@@ -42,6 +42,7 @@ function SegmentedOptionRow<T extends number | null>({
                     <button
                         key={o.label}
                         onClick={() => onChange(o.v)}
+                        aria-pressed={value === o.v}
                         className={cn(
                             "border-r border-border-2 px-2.5 py-1 font-mono text-[10px] transition-colors last:border-r-0",
                             value === o.v ? "bg-primary font-bold text-primary-ink" : "text-fg-3 hover:text-fg",
@@ -104,6 +105,7 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
     const removeHandle = (h: string) => {
         if (h === currentUsername) return; // you're always in the group
         setHandles((prev) => prev.filter((x) => x !== h));
+        if (focus === h) setFocus(null);
         setForcedLb((prev) => {
             if (!prev.has(h)) return prev;
             const next = new Set(prev);
@@ -176,10 +178,9 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                                     {/* B-34 source toggle: auto (vectorbox preferred) ↔ forced letterboxd RSS */}
                                     <button
                                         onClick={() => toggleSource(h)}
+                                        aria-pressed={forcedLb.has(h)}
                                         title={
-                                            forcedLb.has(h)
-                                                ? "Reading the public Letterboxd RSS — click for auto (VectorBox account preferred)"
-                                                : "Auto: uses the VectorBox account if one matches — click to force Letterboxd RSS"
+                                            forcedLb.has(h) ? t("grp.source_lbxd_title") : t("grp.source_auto_title")
                                         }
                                         className={cn(
                                             "border-l border-border-2 px-[7px] py-[4px] font-display text-[9px] uppercase tracking-[0.05em] transition-colors",
@@ -237,6 +238,7 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                             <div className="flex border border-border-2">
                                 <button
                                     onClick={() => setFocus(null)}
+                                    aria-pressed={focus === null}
                                     className={cn(
                                         "border-r border-border-2 px-2.5 py-1 font-mono text-[10px] transition-colors",
                                         focus === null ? "bg-primary font-bold text-primary-ink" : "text-fg-3 hover:text-fg"
@@ -248,7 +250,8 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                                     <button
                                         key={h}
                                         onClick={() => setFocus(h)}
-                                        title={`Lean the ranking toward @${h}'s taste`}
+                                        aria-pressed={focus === h}
+                                        title={t("grp.lean_title").replace("{x}", h)}
                                         className={cn(
                                             "flex items-center gap-1.5 border-r border-border-2 px-2.5 py-1 font-mono text-[10px] transition-colors last:border-r-0",
                                             focus === h ? "bg-primary font-bold text-primary-ink" : "text-fg-2 hover:text-fg"
@@ -307,6 +310,7 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                                     return (
                                         <button
                                             key={p.id}
+                                            aria-pressed={on}
                                             onClick={() =>
                                                 setProviderFilter((prev) => {
                                                     const next = new Set(prev);
@@ -378,15 +382,15 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                                                     : mbr.status === "low_data"
                                                       ? `${mbr.source} · ${t("grp.member_low_data")}`
                                                       : mbr.source === "vectorbox"
-                                                        ? `${mbr.films ?? 0} rated · vectorbox`
-                                                        : "letterboxd guest · public diary"}
+                                                        ? `${mbr.films ?? 0} ${t("grp.rated")} · vectorbox`
+                                                        : t("grp.guest_diary")}
                                             </div>
                                             {mbr.username !== currentUsername && (
                                                 <button
                                                     onClick={() => setSharePeer(mbr.username)}
                                                     className="mt-1.5 font-mono text-[10px] uppercase tracking-[0.05em] text-fg-3 transition-colors hover:text-primary"
                                                 >
-                                                    you × {tokenLetter(i)} ↗
+                                                    {t("grp.you_x")} {tokenLetter(i)} ↗
                                                 </button>
                                             )}
                                         </div>
@@ -416,18 +420,18 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                             <div>
                                 <div className="eyebrow mb-1">{t("ui.grp_members")}</div>
                                 <div className="text-[13px] font-semibold text-fg">
-                                    {data.members.length} handles · {data.members.filter((mbr) => mbr.source === "vectorbox").length} on vectorbox
+                                    {data.members.length} handles · {data.members.filter((mbr) => mbr.source === "vectorbox").length} {t("grp.on_vectorbox")}
                                 </div>
                             </div>
                             <div>
                                 <div className="eyebrow mb-1">{t("ui.grp_pool")}</div>
-                                <div className="text-[13px] font-semibold text-fg">top {data.recommendations.length} · unseen by all</div>
+                                <div className="text-[13px] font-semibold text-fg">top {data.recommendations.length} · {t("grp.unseen_by_all")}</div>
                             </div>
                             <div>
                                 <div className="eyebrow mb-1">{t("ui.grp_agreement")}</div>
                                 <div className="text-[13px] font-semibold text-fg">
                                     {agreement != null
-                                        ? `${agreement.toFixed(2)} · ${agreement >= 0.8 ? "strong · safe to recommend" : agreement >= 0.6 ? "moderate" : "divergent tastes"}`
+                                        ? `${agreement.toFixed(2)} · ${agreement >= 0.8 ? t("grp.agree_strong") : agreement >= 0.6 ? t("grp.agree_moderate") : t("grp.agree_divergent")}`
                                         : "—"}
                                 </div>
                             </div>
@@ -444,6 +448,7 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                                     <button
                                         key={s}
                                         onClick={() => setSort(s)}
+                                        aria-pressed={sort === s}
                                         className={cn(
                                             "px-1.5 py-0.5 transition-colors",
                                             sort === s ? "text-primary underline underline-offset-4" : "text-fg-2 hover:text-fg"
@@ -469,8 +474,8 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                                     : r.similarity_score;
                                 const why =
                                     r.watchlisted_by.length > 0
-                                        ? `on ${r.watchlisted_by.map((w) => `@${w}`).join(" + ")}'s watchlist`
-                                        : "fits everyone · unseen by all";
+                                        ? `${t("grp.in_watchlist_of")} ${r.watchlisted_by.map((w) => `@${w}`).join(" + ")}`
+                                        : `${t("grp.fits_everyone")} · ${t("grp.unseen_by_all")}`;
                                 return (
                                     <button
                                         key={r.movie.tmdb_id}
@@ -523,8 +528,8 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                                                         key={mbr2.username}
                                                         title={
                                                             guest
-                                                                ? `@${mbr2.username} — letterboxd guest · watchlist not visible`
-                                                                : `@${mbr2.username} ${on ? "watchlisted" : "not on watchlist"}`
+                                                                ? `@${mbr2.username} — ${t("grp.guest_hidden")}`
+                                                                : `@${mbr2.username} ${on ? t("grp.has_it") : t("grp.lacks_it")}`
                                                         }
                                                         className="flex size-[18px] items-center justify-center font-display text-[9px] font-bold text-black"
                                                         style={{

@@ -102,6 +102,20 @@ async def test_available_now_puts_films_without_q_last(monkeypatch):
         return m
 
     movies = [movie(1, 80.0, 7.5, 5000), movie(2, None, 10.0, 1), movie(3, 70.0, 7.0, 900)]
+    engine = create_engine("sqlite://")
+    with engine.connect() as conn:
+        conn.exec_driver_sql("CREATE TABLE movies (id INTEGER, tmdb_id INTEGER, vectorbox_score REAL, vote_average REAL)")
+        conn.exec_driver_sql("CREATE TABLE user_ratings (movie_id INTEGER, user_id INTEGER, is_watchlist BOOLEAN, is_watched BOOLEAN)")
+        for m in movies:
+            conn.exec_driver_sql("INSERT INTO movies VALUES (?, ?, ?, ?)", (m.id, m.tmdb_id, m.vectorbox_score, m.vote_average))
+            conn.exec_driver_sql("INSERT INTO user_ratings VALUES (?, 1, 1, 0)", (m.id,))
+        conn.commit()
+
+    async def execute(stmt):
+        if len(stmt.selected_columns) == 2:  # the ordered ids: really sorted by a database
+            with engine.connect() as conn:
+                return Mock(all=Mock(return_value=conn.execute(stmt).all()))
+        return Mock(scalars=lambda: SimpleNamespace(all=lambda: movies))
 
     class _Providers:
         def __init__(self, *_a):
@@ -112,7 +126,7 @@ async def test_available_now_puts_films_without_q_last(monkeypatch):
 
     monkeypatch.setattr(recommendation_engine, "ProviderService", _Providers)
     db = Mock()
-    db.execute = AsyncMock(return_value=Mock(scalars=lambda: SimpleNamespace(all=lambda: movies)))
+    db.execute = execute
 
     section = await RecommendationEngine().get_available_now_section(
         user_id=1, db=db, tmdb=None, seen_ids=set(), country="ES", streaming_providers=[8])

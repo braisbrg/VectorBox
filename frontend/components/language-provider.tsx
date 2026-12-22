@@ -29,6 +29,10 @@ export function LanguageProvider({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
+    useEffect(() => {
+        document.documentElement.lang = language;
+    }, [language]);
+
     const handleSetLanguage = useCallback((lang: Language) => {
         setLanguage(lang);
         localStorage.setItem("vectorbox_language", lang);

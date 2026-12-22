@@ -84,7 +84,7 @@ export function Landing() {
         const max = el.scrollWidth - el.clientWidth;
         setEdges({ left: el.scrollLeft > 2, right: el.scrollLeft < max - 2 });
     };
-    useEffect(syncEdges, [data, own]);
+    useEffect(syncEdges, [data, own, mode]);
 
     const scrollRail = (dir: -1 | 1) => {
         const el = railRef.current;

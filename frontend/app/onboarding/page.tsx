@@ -11,6 +11,7 @@ import { Star } from "lucide-react";
 import { getTMDBImageUrl, api } from "@/lib/api";
 import { cn, fmtRuntime, roundedQ } from "@/lib/utils";
 import { useLanguage } from "@/components/language-provider";
+import { AcidError } from "@/components/ui/acid-error";
 import {
     GuestForkBanner,
     OnboardingAside,
@@ -32,6 +33,7 @@ export default function OnboardingCarouselPage() {
     const [ratedCount, setRatedCount] = useState(0);
     const [completed, setCompleted] = useState(false);
     const [loading, setLoading] = useState(true);
+    const [loadFailed, setLoadFailed] = useState(false);
     const [showSelection, setShowSelection] = useState<boolean | null>(null);
     useEffect(() => {
         if (isSignedIn !== undefined) setShowSelection(!isSignedIn && localStorage.getItem("vb_onb_rate") !== "1");
@@ -44,6 +46,9 @@ export default function OnboardingCarouselPage() {
     const [searchResults, setSearchResults] = useState<OnboardingMovie[]>([]);
     const [searchLoading, setSearchLoading] = useState(false);
     const [isLoadingMore, setIsLoadingMore] = useState(false);
+    // Set by an error or an empty page: without it the effect below asks again at once, forever.
+    const [moreStopped, setMoreStopped] = useState(false);
+    const [saveFailed, setSaveFailed] = useState(false);
     const [page, setPage] = useState(1);
     const isMounted = useRef(true);
 
@@ -68,6 +73,7 @@ export default function OnboardingCarouselPage() {
                 if (isMounted.current) setMovies(data as OnboardingMovie[]);
             } catch (e) {
                 console.error("Failed to load onboarding movies:", e);
+                if (isMounted.current) setLoadFailed(true);
             } finally {
                 if (isMounted.current) setLoading(false);
             }
@@ -77,7 +83,17 @@ export default function OnboardingCarouselPage() {
 
     const pendingSaves = useRef(new Map<number, Promise<unknown>>());
     const saveRating = useCallback(async (tmdbId: number, signal: Signal) => {
-        const req = api.post("/api/onboarding/rate", { tmdb_id: tmdbId, signal }).catch((e) => console.error("Failed to save rating:", e));
+        const req = api.post("/api/onboarding/rate", { tmdb_id: tmdbId, signal }).then(
+            () => setSaveFailed(false),
+            async (e) => {
+                console.error("Failed to save rating:", e);
+                setSaveFailed(true);
+                setRatings(({ [tmdbId]: _lost, ...rest }) => rest);
+                // The server knows how many it kept; a lost rating must not count towards the 15.
+                const { data } = await api.get("/api/onboarding/status").catch(() => ({ data: null }));
+                if (data) setRatedCount(data.ratings_count);
+            }
+        );
         pendingSaves.current.set(tmdbId, req);
         await req;
     }, []);
@@ -134,9 +150,11 @@ export default function OnboardingCarouselPage() {
     const loadMoreMovies = useCallback(async () => {
         setIsLoadingMore(true);
         const nextPage = page + 1;
-        const savedTags = localStorage.getItem("vb_guest_tags:v1");
-        const avoided = savedTags ? JSON.parse(savedTags).avoided || [] : [];
         try {
+            let avoided: string[] = [];
+            try {
+                avoided = JSON.parse(localStorage.getItem("vb_guest_tags:v1") || "{}").avoided || [];
+            } catch { /* corrupt tags - load without them */ }
             const { data: newMovies } = await api.get<OnboardingMovie[]>("/api/onboarding/movies", {
                 params: {
                     page: nextPage,
@@ -146,16 +164,18 @@ export default function OnboardingCarouselPage() {
             });
             setMovies((prev) => [...prev, ...newMovies]);
             setPage(nextPage);
+            if (newMovies.length === 0) setMoreStopped(true);
         } catch (e) {
             console.error("Failed to load more movies:", e);
+            setMoreStopped(true);
         } finally {
             setIsLoadingMore(false);
         }
     }, [movies, page]);
 
     useEffect(() => {
-        if (movies.length > 0 && currentIndex >= movies.length - 3 && !isLoadingMore) loadMoreMovies();
-    }, [currentIndex, movies.length, isLoadingMore, loadMoreMovies]);
+        if (movies.length > 0 && currentIndex >= movies.length - 3 && !isLoadingMore && !moreStopped) loadMoreMovies();
+    }, [currentIndex, movies.length, isLoadingMore, moreStopped, loadMoreMovies]);
 
     const openSearch = useCallback(() => setSearchOpen(true), []);
     const closeSearch = useCallback(() => {
@@ -287,6 +307,14 @@ export default function OnboardingCarouselPage() {
         );
     }
 
+    if (loadFailed && movies.length === 0) {
+        return (
+            <div className="flex min-h-screen items-center justify-center bg-bg p-4">
+                <AcidError onRetry={() => window.location.reload()} className="max-w-2xl" />
+            </div>
+        );
+    }
+
     const qBadge = currentMovie ? roundedQ(currentMovie.vectorbox_score) : null;
     const runtimeStr = currentMovie ? fmtRuntime(currentMovie.runtime) : null;
 
@@ -364,6 +392,10 @@ export default function OnboardingCarouselPage() {
                         <span className="flex-1 truncate text-left">{t("gonb.primer")}</span>
                         <kbd className="border border-border-2 bg-bg-3 px-1.5 py-0.5 font-display text-[9px] text-fg-2">/</kbd>
                     </button>
+
+                    {saveFailed && (
+                        <p role="alert" className="mb-3.5 border border-danger/60 px-4 py-2.5 font-mono text-xs text-danger">{t("ui.action_failed")}</p>
+                    )}
 
                     {currentMovie ? (
                         <>
@@ -474,7 +506,9 @@ export default function OnboardingCarouselPage() {
                         </>
                     ) : (
                         <div className="space-y-6 py-20 text-center">
-                            {ratedCount < 15 ? (
+                            {ratedCount < 15 ? moreStopped ? (
+                                <AcidError onRetry={() => setMoreStopped(false)} />
+                            ) : (
                                 <div className="animate-pulse font-mono text-sm text-fg-3">{t("gonb.loading_more")}</div>
                             ) : (
                                 <>

@@ -42,6 +42,7 @@ export function QuickLook({ film, context, onClose }: QuickLookProps) {
     const [onWatchlist, setOnWatchlist] = useState(false);
     const [saving, setSaving] = useState(false);
     const [needsAuth, setNeedsAuth] = useState(false);
+    const [saveFailed, setSaveFailed] = useState(false);
     const dialogRef = useRef<HTMLDivElement>(null);
 
     const { data: detail } = useQuery({
@@ -53,6 +54,7 @@ export function QuickLook({ film, context, onClose }: QuickLookProps) {
 
     useEffect(() => {
         setNeedsAuth(false);
+        setSaveFailed(false);
         setOnWatchlist(Boolean(detail?.user_state?.is_watchlist));
     }, [film?.tmdb_id, detail?.user_state?.is_watchlist]);
 
@@ -61,12 +63,16 @@ export function QuickLook({ film, context, onClose }: QuickLookProps) {
     const addWatchlist = async () => {
         if (!film || saving) return;
         setSaving(true);
+        setSaveFailed(false);
         try {
             await setWatchlist(film.tmdb_id, !onWatchlist);
             setOnWatchlist((v) => !v);
         } catch (e) {
             if ((e as AxiosError).response?.status === 401) setNeedsAuth(true);
-            else console.error("watchlist toggle failed", e);
+            else {
+                console.error("watchlist toggle failed", e);
+                setSaveFailed(true);
+            }
         } finally {
             setSaving(false);
         }
@@ -169,6 +175,7 @@ export function QuickLook({ film, context, onClose }: QuickLookProps) {
                         </div>
 
                         <div className="grid grid-cols-2 gap-2 border-t border-border-2 p-4">
+                            {saveFailed && <p role="alert" className="col-span-2 font-mono text-[10px] text-danger">{t("ui.action_failed")}</p>}
                             {needsAuth ? (
                                 <Link href="/register" onClick={onClose} className="flex min-h-[40px] items-center justify-center border border-primary bg-primary px-3 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.05em] text-primary-ink">
                                     {t("ql.sign_up")}

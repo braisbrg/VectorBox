@@ -8,7 +8,7 @@ export default function TryGroupPage() {
     const { t } = useLanguage();
     return (
         <div className="mx-auto max-w-md pt-16">
-            <div className="border border-border-2 bg-bg-2 p-8 text-center shadow-acid">
+            <div className="border border-border-2 bg-bg-2 p-8 text-center">
                 <p className="font-display text-4xl text-primary">◇</p>
                 <h1 className="mt-4 font-display text-2xl uppercase tracking-tight text-fg">{t("try.grp_title")}</h1>
                 <p className="mt-3 font-mono text-[11px] leading-relaxed text-fg-3">{t("try.grp_body")}</p>

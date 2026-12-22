@@ -5,12 +5,11 @@ import asyncio
 import feedparser
 import httpx
 import logging
-import re
 from datetime import datetime
-from typing import List, Dict, Optional, Tuple
+from typing import List, Dict, Optional
 from sqlalchemy.orm import Session
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy import case, delete, cast, select, Date, func, or_
+from sqlalchemy import case, select, func, or_
 import numpy as np
 
 from models.database import User, Movie, UserRating
@@ -149,7 +148,7 @@ class RSSService:
             except (ValueError, TypeError):
                 parsed_year = None
             from services.csv_parser import CSVParser
-            canonical_uri = CSVParser.normalize_letterboxd_uri(getattr(entry, "link", None)) or getattr(entry, "link", None)
+            canonical_uri = CSVParser.normalize_letterboxd_uri(getattr(entry, "link", None))
             item = {
                 'title': entry.letterboxd_filmtitle,
                 'year': parsed_year,

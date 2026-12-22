@@ -4,7 +4,7 @@ import logging
 import random
 from typing import Callable, List, Optional
 
-from sqlalchemy import and_, any_, nulls_last, or_, select, text
+from sqlalchemy import and_, any_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.database import Movie
@@ -245,9 +245,9 @@ def names_one_director(director_lists, lower: str) -> bool:
     return len(matched) == 1 and any(part.lower().startswith(lower) for part in next(iter(matched)).split())
 
 
-def _passes_basic_quality(hit: dict, *, safe_mode: bool = True) -> bool:
+def _passes_basic_quality(hit: dict) -> bool:
     meta = hit.get("metadata") or {}
-    return not (safe_mode and meta.get("is_adult")) and (meta.get("vote_count") or 0) >= 10 and (meta.get("vote_average") or 0) >= 4.0
+    return (meta.get("vote_count") or 0) >= 10 and (meta.get("vote_average") or 0) >= 4.0
 
 
 async def relax_and_trim_results(
@@ -256,7 +256,7 @@ async def relax_and_trim_results(
     *, lexical_terms: Optional[List[str]] = None,
 ) -> tuple[list[dict], Optional[str]]:
     """Quality-gate, apply relevance cliff, and relax era/country when sparse or weak."""
-    gated = [r for r in raw_results if _passes_basic_quality(r, safe_mode=intent.safe_mode)]
+    gated = [r for r in raw_results if _passes_basic_quality(r)]
     apply_cliff = not (intent.production_companies or intent.crew_name)
     dense_hits = [r for r in gated if not r.get("lexical_match")]
     lex_hits = [r for r in gated if r.get("lexical_match")]
@@ -275,10 +275,10 @@ async def relax_and_trim_results(
         else:
             raw_dense, raw_lex = await qdrant.search_similar(query_vector=query_vector, limit=lim, score_threshold=0.3, filters=relaxed_q), []
 
-        extra = trim_to_relevant([r for r in raw_dense if _passes_basic_quality(r, safe_mode=intent.safe_mode)])
+        extra = trim_to_relevant([r for r in raw_dense if _passes_basic_quality(r)])
         if lexical_terms:
             seen_extra = {int(r.get("metadata", {}).get("tmdb_id") or r["movie_id"]) for r in extra}
-            for r in trim_to_relevant([r for r in raw_lex if _passes_basic_quality(r, safe_mode=intent.safe_mode)]):
+            for r in trim_to_relevant([r for r in raw_lex if _passes_basic_quality(r)]):
                 tid = int(r.get("metadata", {}).get("tmdb_id") or r["movie_id"])
                 if tid not in seen_extra:
                     r["lexical_match"] = True

@@ -21,10 +21,11 @@ export function useTaskProgress(taskId: string | null, { onComplete, onError }: 
         cbRef.current = { onComplete, onError };
     });
 
-    const poll = useCallback(async () => {
+    const poll = useCallback(async (isCancelled: () => boolean) => {
         if (!taskId) return "stop" as const;
         try {
             const result = await getTaskStatus(taskId);
+            if (isCancelled()) return "stop" as const;
             setStatus(result);
             if (result.status === "completed") {
                 // Slight delay for visual feedback before the completion callback.
@@ -39,6 +40,7 @@ export function useTaskProgress(taskId: string | null, { onComplete, onError }: 
                 return "stop" as const;
             }
         } catch (err) {
+            if (isCancelled()) return "stop" as const;
             console.error("Error polling task status:", err);
             const msg = "Failed to get task status";
             setError(msg);
@@ -60,7 +62,7 @@ export function useTaskProgress(taskId: string | null, { onComplete, onError }: 
             if (stopped || inFlight) return;
             inFlight = true;
             try {
-                const verdict = await poll();
+                const verdict = await poll(() => stopped);
                 if (verdict === "stop") stopped = true;
             } finally {
                 inFlight = false;

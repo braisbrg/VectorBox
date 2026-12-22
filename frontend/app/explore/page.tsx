@@ -12,6 +12,7 @@ import { scheduleFeedInvalidation } from "@/lib/feed-invalidation";
 import { useLanguage } from "@/components/language-provider";
 import { LanguageToggle } from "@/components/language-toggle";
 import { RightConsole } from "@/components/right-console";
+import { useSliderFilters } from "@/hooks/useSliderFilters";
 import { cn } from "@/lib/utils";
 
 function ExplorePageInner() {
@@ -21,6 +22,7 @@ function ExplorePageInner() {
     const queryClient = useQueryClient();
     const [userId, setUserId] = useState<number | null>(null);
     const [isReady, setIsReady] = useState(false);
+    const sliders = useSliderFilters();
 
     // Inspector-only rail (like the watchlist): the DATA_INSPECTOR appears when a
     // card's info is pressed and hides on close — no persistent filter console.
@@ -141,6 +143,7 @@ function ExplorePageInner() {
                 inspected; the FeedContainer renders the inline inspector on mobile. */}
             {inspected && (
                 <RightConsole
+                    sliders={sliders}
                     selectedMovie={inspected.movie}
                     selectedSectionId={inspected.sectionId}
                     onCloseInspector={() => setInspected(null)}

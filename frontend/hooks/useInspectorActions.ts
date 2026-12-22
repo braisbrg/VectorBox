@@ -20,8 +20,10 @@ export function useInspectorActions(onDone?: () => void) {
                     scheduleFeedInvalidation(queryClient);
                     onDone?.();
                 }
+                return true;
             } catch (e) {
                 console.error(`inspector ${kind} failed:`, e);
+                return false;
             } finally {
                 setLoading(null);
             }
