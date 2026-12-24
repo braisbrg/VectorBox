@@ -11,7 +11,7 @@ from typing import List, Dict, Tuple, Optional, Set
 import logging
 from datetime import datetime, timedelta, timezone
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, or_
+from sqlalchemy import func, select, or_
 import asyncio
 import time
 import functools
@@ -23,6 +23,43 @@ from services.user_library import get_watched_tmdb_ids, library_rows
 logger = logging.getLogger(__name__)
 
 from config import AsyncSessionLocal
+
+# What counts as a taste: the films the groups are made of.
+_ENJOYED = or_(UserRating.rating >= 3.5, UserRating.is_liked.is_(True), UserRating.watch_count >= 2)
+_regrouping: Set[int] = set()
+
+
+async def regroup_if_grown(user_id: int, qdrant: QdrantService) -> None:
+    """Rebuild a reader's taste groups once a tenth of what they enjoyed is newer than them. Never raises.
+
+    Only a ZIP and the first ratings built them: whoever joined with just a Letterboxd name had
+    none, and a library that kept growing by sync kept the groups of its last ZIP.
+    """
+    from services.cache_service import invalidate_user_cache
+    from services.llm_models import create_async_llm_client
+
+    if user_id in _regrouping:
+        return
+    _regrouping.add(user_id)
+    try:
+        async with AsyncSessionLocal() as db:
+            built = (await db.execute(select(func.max(UserCluster.created_at)).where(UserCluster.user_id == user_id))).scalar()
+            dates = (await db.execute(select(UserRating.created_at).where(UserRating.user_id == user_id, _ENJOYED))).scalars().all()
+            newer = sum(built is None or bool(d and d > built) for d in dates)
+            if newer < max(5, len(dates) / 10):
+                return
+            groq_client = create_async_llm_client()
+            try:
+                await ClusteringService(qdrant=qdrant).create_user_clusters(user_id, db, groq_client=groq_client)
+            finally:
+                if groq_client:
+                    await groq_client.close()
+        await invalidate_user_cache(user_id)
+    except Exception as e:
+        logger.error(f"Regrouping failed for user {user_id}: {e}")
+    finally:
+        _regrouping.discard(user_id)
+
 
 def _unit_vec(vec, dtype=np.float32) -> Optional[np.ndarray]:
     """Return L2-normalized vector, or None for zero/missing inputs."""
@@ -561,7 +598,7 @@ class ClusteringService:
         ratings_movies = (await db.execute(
             select(UserRating, Movie).join(Movie, UserRating.movie_id == Movie.id)
             .where(UserRating.user_id == user_id)
-            .where(or_(UserRating.rating >= 3.5, UserRating.is_liked.is_(True), UserRating.watch_count >= 2))
+            .where(_ENJOYED)
         )).all()
         ratings_movies.sort(key=lambda x: x[1].id)
         if len(ratings_movies) < 5:

@@ -133,6 +133,7 @@ def sync(monkeypatch, caplog):
         monkeypatch.setattr(rss, "MovieService", lambda *_a, **_k: SimpleNamespace(
             get_or_create_movie=AsyncMock(side_effect=lambda tmdb_id, **_: SimpleNamespace(id=tmdb_id)), close=AsyncMock()))
         monkeypatch.setattr(rss, "_invalidate_feed_cache", AsyncMock())
+        monkeypatch.setattr(rss, "regroup_if_grown", AsyncMock())
         monkeypatch.setattr("services.onboarding_service.maybe_complete_onboarding", AsyncMock())
         await rss._run_sync_background(7, "someone", MagicMock())
         assert "failed" not in caplog.text and "skipped" not in caplog.text, caplog.text

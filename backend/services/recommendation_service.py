@@ -22,7 +22,7 @@ from services.clustering_service import ClusteringService, guarded_rewatch_bonus
 from services.movie_factory import upcoming_release
 from services.movie_service import MovieService
 from services.provider_service import ProviderService, provider_names
-from services.qdrant_service import QdrantService
+from services.qdrant_service import QdrantService, cache_ttl
 from services.tmdb_client import TMDBClient
 from services.user_library import get_excluded_movie_ids, id_not_in, library_rows
 from telemetry import get_tracer
@@ -243,17 +243,21 @@ class RecommendationService:
         def _apply_exclusions(items: List[Movie]) -> List[Movie]:
             return [m for m in items if m.tmdb_id not in exclude_set] if exclude_set else items
 
-        cached = await self.redis.get(cache_key)
-        if cached:
-            return _apply_exclusions(await self._load_cached_signal_movies(cached))
-
         lock_key = f"lock:{cache_key}"
         lock_token = uuid.uuid4().hex
-        if await acquire_lock(self.redis, lock_key, lock_token, ex=30):
+        try:
+            cached = await self.redis.get(cache_key)
+            locked = not cached and await acquire_lock(self.redis, lock_key, lock_token, ex=30)
+        except redis.RedisError as e:
+            logger.warning(f"Signal cache unavailable: {e}")
+            return _apply_exclusions(await compute_method(user.id, **params))
+        if cached:
+            return _apply_exclusions(await self._load_cached_signal_movies(cached))
+        if locked:
             try:
                 result = await compute_method(user.id, **params)
                 payload = [{"movie_id": s.id, "score": 1.0} for s in result]
-                await self.redis.setex(cache_key, 86400, json.dumps(payload))
+                await self.redis.setex(cache_key, cache_ttl(86400), json.dumps(payload))
                 return _apply_exclusions(result)
             finally:
                 await release_lock(self.redis, lock_key, lock_token)

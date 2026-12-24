@@ -38,6 +38,44 @@ async def close_shared_redis() -> None:
             logger.debug(f"Closing shared Redis client failed: {e}")
 
 
+async def cache_get(r, key: str):
+    """Read a cached value; a Redis that does not answer is a miss, not an error."""
+    try:
+        return await r.get(key)
+    except aioredis.RedisError as e:
+        logger.warning(f"Cache read failed: {e}")
+        return None
+
+
+async def cache_set(r, key: str, ttl, value) -> None:
+    """Store a value if Redis answers; the caller already has what it computed."""
+    try:
+        await r.setex(key, ttl, value)
+    except aioredis.RedisError as e:
+        logger.warning(f"Cache write failed: {e}")
+
+
+async def release_interrupted_jobs() -> None:
+    """Undo the marks of the imports and syncs a restart cut short.
+
+    Their locks refused a second upload for half an hour, and the bar of the first never moved again.
+    shortcut: one process serves the app; with more workers a start would free the others' locks.
+    """
+    from services.task_store import get_task_store
+
+    try:
+        r = get_shared_redis()
+        for pattern in ("upload:processing:*", "rss:syncing:*"):
+            await scan_and_delete(r, pattern)
+        store = get_task_store()
+        async for key in r.scan_iter(match=f"{store.TASK_PREFIX}*", count=1000):
+            task = await store.get_status(key.removeprefix(store.TASK_PREFIX))
+            if task and task["status"] in ("pending", "processing"):
+                await store.fail_task(task["task_id"], "The server restarted. Upload the file again: what was already saved is kept.")
+    except Exception as e:
+        logger.warning(f"Could not release interrupted jobs: {e}")
+
+
 async def scan_and_delete(r, pattern: str) -> int:
     """SCAN-and-DELETE every key matching `pattern` (never KEYS)."""
     deleted = 0

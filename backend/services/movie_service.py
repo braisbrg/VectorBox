@@ -3,6 +3,7 @@ import asyncio
 import logging
 from datetime import datetime, timezone
 from typing import Optional
+from weakref import WeakValueDictionary
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,6 +19,7 @@ from services.tmdb_client import TMDBClient
 
 logger = logging.getLogger(__name__)
 _enriching_now: set[int] = set()
+_ingesting: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
 
 
 class MovieService:
@@ -77,7 +79,19 @@ class MovieService:
         return movie
 
     async def ingest_movie(self, tmdb_id: int, letterboxd_uri: Optional[str] = None, skip_qdrant: bool = False) -> Optional[Movie]:
-        """Build, validate non-adult, upsert Qdrant FIRST, then commit PG."""
+        """Build, validate non-adult, upsert Qdrant FIRST, then commit PG.
+
+        One at a time per film: two feeds missing the same one paid TMDB, OMDb and the LLM twice,
+        and the second insert broke on the first.
+        """
+        lock = _ingesting.setdefault(tmdb_id, asyncio.Lock())
+        waited = lock.locked()
+        async with lock:
+            if waited and (held := (await self.db.execute(select(Movie).where(Movie.tmdb_id == tmdb_id))).scalar_one_or_none()):
+                return held
+            return await self._ingest(tmdb_id, letterboxd_uri, skip_qdrant)
+
+    async def _ingest(self, tmdb_id: int, letterboxd_uri: Optional[str], skip_qdrant: bool) -> Optional[Movie]:
         try:
             movie, point, providers_raw = await self.factory.build_movie(tmdb_id, letterboxd_uri)
             if not movie:

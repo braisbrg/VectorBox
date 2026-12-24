@@ -11,6 +11,7 @@ import httpx
 import redis.asyncio as redis
 
 from models.external_schemas import OMDbResponse, VectorBoxBreakdown, VectorBoxScore
+from services.cache_service import cache_get, cache_set
 
 logger = logging.getLogger(__name__)
 _OSCAR_WINS_RE = re.compile(r"won\s+(\d+)\s+oscar", re.IGNORECASE)
@@ -78,7 +79,7 @@ class OMDbClient:
             return None
         r = await self._get_redis()
         miss_key = f"omdb:miss:{imdb_id}"
-        if await r.get(miss_key):
+        if await cache_get(r, miss_key):
             return None
         now = asyncio.get_running_loop().time()
         if self.cb_state == "OPEN":
@@ -94,7 +95,7 @@ class OMDbClient:
                 data = json.loads(response.content)
                 if data.get("Response") == "True":
                     return OMDbResponse(**data)
-                await r.setex(miss_key, self.MISS_CACHE_TTL, "1")
+                await cache_set(r, miss_key, self.MISS_CACHE_TTL, "1")
             else:
                 logger.error(f"OMDb HTTP Error {response.status_code} for {imdb_id}")
                 if response.status_code >= 500:

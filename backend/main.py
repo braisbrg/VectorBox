@@ -27,6 +27,7 @@ from opentelemetry.instrumentation.redis import RedisInstrumentor
 
 from routers import upload, recommendations, users, search, rss, auth, tasks, movies, onboarding, directors
 from routers.similar import router as similar_router
+from services.cache_service import release_interrupted_jobs
 from services.qdrant_service import QdrantService
 from services.upload_pipeline import MAX_FILE_SIZE
 from models.schemas import HealthResponse, RootResponse
@@ -114,6 +115,8 @@ async def lifespan(app: FastAPI):
     qdrant = await get_qdrant_service()
     await qdrant.init_collection()
     
+    await release_interrupted_jobs()
+
     # Start Scheduler
     start_scheduler()
     

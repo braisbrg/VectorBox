@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.database import User, Movie, UserRating
 from models.schemas import TokenResponse
+from services.clustering_service import regroup_if_grown
 from services.import_reconcile import stale_movie_ids, untouched_rows
 from services.movie_service import MovieService
 from services.provider_service import ProviderService, provider_names
@@ -469,6 +470,7 @@ async def _run_sync_background(
                 logger.warning(f"[onboarding] post-RSS flag refresh failed for user_id={user_id}: {e}")
 
             await _invalidate_feed_cache(user_id)
+            await regroup_if_grown(user_id, await get_qdrant_service())
             logger.info(
                 f"Background sync complete for user_id={user_id}. Diary: {diary_stats}, RSS: {rss_stats}, "
                 f"never logged: {unlogged_stats}. "

@@ -14,7 +14,7 @@ from services.cache_service import get_shared_redis
 from services.clustering_service import ClusteringService
 from services.embedding_service import EmbeddingService
 from services.provider_service import ProviderService
-from services.qdrant_service import QdrantService
+from services.qdrant_service import QdrantService, cache_ttl
 from services.recommendation_engine import RecommendationEngine
 from services.recommendation_service import RecommendationService, resolve_user_min_vbs
 from services.tmdb_client import TMDBClient
@@ -141,7 +141,7 @@ async def _prefetch_cached_sections(
 async def _cache_section(
     r, user_id: int, section: FeedSection, country_code: str, prov_str: str
 ) -> None:
-    ttl = SECTION_CACHE_TTLS.get(section.id, DEFAULT_SECTION_TTL)
+    ttl = cache_ttl(SECTION_CACHE_TTLS.get(section.id, DEFAULT_SECTION_TTL))
     if not r or ttl == 0:
         return
     key = _section_key(user_id, section.id, country_code, prov_str)
@@ -559,7 +559,7 @@ class FeedService:
                 try:
                     pipe = r.pipeline(transaction=False)
                     for sid in to_cache:
-                        ttl = SECTION_CACHE_TTLS.get(sid, DEFAULT_SECTION_TTL)
+                        ttl = cache_ttl(SECTION_CACHE_TTLS.get(sid, DEFAULT_SECTION_TTL))
                         if ttl != 0:
                             pipe.setex(
                                 _section_key(user_id, sid, country_code, prov_str),

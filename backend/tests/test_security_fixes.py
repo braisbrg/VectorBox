@@ -25,15 +25,21 @@ def test_quality_gate_excludes_adult():
     assert "is_excluded" in rendered
 
 
-def test_ingest_rejects_adult_titles():
+@pytest.mark.asyncio
+async def test_ingest_rejects_adult_titles():
     """MovieService.ingest_movie must bail before any PG/Qdrant write."""
-    import inspect
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
     from services.movie_service import MovieService
 
-    src = inspect.getsource(MovieService.ingest_movie)
-    gate = src.index("is_adult")
-    assert gate < src.index("upsert_batch"), "adult gate must precede the Qdrant write"
-    assert gate < src.index("self.db.add"), "adult gate must precede the PG write"
+    db = MagicMock(commit=AsyncMock(), rollback=AsyncMock(), refresh=AsyncMock())
+    service = MovieService(db, tmdb=MagicMock())
+    service._qdrant = SimpleNamespace(upsert_batch=AsyncMock())
+    service._factory = SimpleNamespace(build_movie=AsyncMock(return_value=(MagicMock(is_adult=True), object(), None)))
+
+    assert await service.ingest_movie(1) is None
+    service._qdrant.upsert_batch.assert_not_awaited()
+    db.add.assert_not_called()
 
 
 # --- #2 forgeable guest cookies ---------------------------------------------

@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 logger = logging.getLogger(__name__)
@@ -17,9 +18,18 @@ MAX_AUTO_SYNC_USERS = 15
 AUTO_SYNC_ACTIVE_DAYS = 14
 
 
+async def _not_done_lately(name: str) -> bool:
+    """Claim a daily job. It is also tried after each boot, for the nights the machine is off, and a restart must not repeat it."""
+    from services.cache_service import get_shared_redis
+
+    return bool(await get_shared_redis().set(f"job:{name}", "1", nx=True, ex=12 * 3600))
+
+
 async def run_trending_update():
-    logger.info("Running scheduled job: Update Letterboxd Popular")
     try:
+        if not await _not_done_lately("update_popular"):
+            return
+        logger.info("Running scheduled job: Update Letterboxd Popular")
         from scripts.maintenance_orchestrator import phase_popular_refresh
         # Do not close the shared Redis client belonging to FastAPI's live event loop.
         stats = await phase_popular_refresh(dry_run=False, close_redis=False)
@@ -102,6 +112,8 @@ async def run_rss_auto_sync():
 
     cutoff = datetime.now(timezone.utc) - timedelta(days=AUTO_SYNC_ACTIVE_DAYS)
     try:
+        if not await _not_done_lately("rss_auto_sync"):
+            return
         async with AsyncSessionLocal() as db:
             rows = (
                 await db.execute(
@@ -157,6 +169,8 @@ def start_scheduler():
         id="rss_auto_sync",
         replace_existing=True,
     )
+    for minutes, job in ((7, run_trending_update), (10, run_rss_auto_sync)):
+        scheduler.add_job(job, DateTrigger(datetime.now(timezone.utc) + timedelta(minutes=minutes)), id=f"{job.__name__}_after_boot", replace_existing=True)
     # Run 3m after boot (once uvicorn and embeddings are warm), then every 6h.
     scheduler.add_job(
         warm_showcase_if_cold,

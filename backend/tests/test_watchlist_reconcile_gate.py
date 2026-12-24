@@ -176,7 +176,8 @@ async def _run(pages, baseline, caplog):
          patch.object(rss, "_sync_unlogged_films", AsyncMock(return_value=None)), \
          patch.object(rss, "untouched_rows", AsyncMock(
              return_value=[(900, "Off The List Now", None, 1999, None)])), \
-         patch.object(rss, "_invalidate_feed_cache", AsyncMock()):
+         patch.object(rss, "_invalidate_feed_cache", AsyncMock()), \
+         patch.object(rss, "regroup_if_grown", AsyncMock()):
         await rss._run_sync_background(1, "someone", MagicMock())
 
     # The harness itself must not be what produced the result.

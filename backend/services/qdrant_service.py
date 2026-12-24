@@ -1,6 +1,8 @@
 """Qdrant vector database service for semantic search."""
 import logging
+import math
 import os
+import time
 import traceback
 from typing import Dict, List, Optional, Union
 
@@ -18,6 +20,21 @@ from telemetry import get_tracer
 load_dotenv()
 logger = logging.getLogger(__name__)
 _tracer = get_tracer("qdrant")
+
+_last_failure = -math.inf
+
+
+def _note_failure() -> None:
+    global _last_failure
+    _last_failure = time.monotonic()
+
+
+def cache_ttl(seconds: int) -> int:
+    """`seconds`, or one minute when Qdrant has just failed to answer.
+
+    Its errors are answered with nothing, so a blink left a reader's taste signal empty for 24 h.
+    """
+    return min(seconds, 60) if time.monotonic() - _last_failure < 60 else seconds
 
 
 class QdrantService:
@@ -297,6 +314,7 @@ class QdrantService:
                 )
             return [{"movie_id": h.id, "score": h.score, "metadata": h.payload or {}} for h in results.points]
         except Exception as e:
+            _note_failure()
             logger.error(f"Vector search failed: {e}\n{traceback.format_exc()}")
             return []
 
@@ -322,5 +340,6 @@ class QdrantService:
             )
             return {p.id: vec for p in points if (vec := self._dense_of(p.vector)) is not None}
         except Exception as e:
+            _note_failure()
             logger.error(f"Failed to batch-retrieve vectors for {len(movie_ids)} movies: {e}")
             return {}

@@ -104,6 +104,7 @@ async def _sync(pages, known_total=None):
          patch.object(rss, "MovieService", return_value=MagicMock(close=AsyncMock())), \
          patch.object(rss, "RSSService", return_value=service), \
          patch.object(rss, "_invalidate_feed_cache", AsyncMock()), \
+         patch.object(rss, "regroup_if_grown", AsyncMock()), \
          patch("services.cache_service.get_shared_redis", return_value=redis):
         await rss._run_sync_background(7, "someone", MagicMock())
     return service, asked, redis

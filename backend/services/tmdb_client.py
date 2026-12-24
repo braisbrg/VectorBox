@@ -13,6 +13,7 @@ import httpx
 import redis.asyncio as redis
 from dotenv import load_dotenv
 
+from services.cache_service import cache_get, cache_set
 from services.cinematic_enricher import MIN_OVERVIEW_CHARS
 
 load_dotenv()
@@ -228,7 +229,7 @@ class TMDBClient:
 
     async def _cached_fetch(self, cache_key: str, ttl: timedelta, fetch_fn, *, default=None, force_refresh: bool = False):
         r = await self._get_redis()
-        if not force_refresh and (cached := await r.get(cache_key)):
+        if not force_refresh and (cached := await cache_get(r, cache_key)):
             return json.loads(cached)
         value = await fetch_fn()
         if value is not None:
@@ -236,7 +237,7 @@ class TMDBClient:
                 # The bulk refresh persists to Postgres: storing 16k films here evicted the feed cache.
                 await r.delete(cache_key)
             else:
-                await r.setex(cache_key, ttl, json.dumps(value))
+                await cache_set(r, cache_key, ttl, json.dumps(value))
             return value
         return default
 

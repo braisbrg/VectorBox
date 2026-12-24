@@ -1,6 +1,6 @@
 import logging
 from types import SimpleNamespace
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, confloat, constr
 from typing import Optional
 from limiter import limiter
@@ -12,13 +12,15 @@ from datetime import datetime, timezone
 
 from config import get_db
 from models.database import Movie, UserRating
-from dependencies import get_tmdb_client, get_current_user, get_optional_current_user
+from dependencies import get_tmdb_client, get_current_user, get_optional_current_user, get_qdrant_service
 from services.tmdb_client import TMDBClient, extract_extended_tmdb_metadata, pick_primary_trailer_key
 from utils.countries import normalize_country_code
 from services.cache_service import consume_ingest_budget
+from services.clustering_service import regroup_if_grown
 from services.movie_factory import extract_release_dates_map, upcoming_release
 from services.movie_service import MovieService
 from services.onboarding_service import maybe_complete_onboarding
+from services.qdrant_service import QdrantService
 from models.schemas import TokenResponse
 
 router = APIRouter()
@@ -223,9 +225,11 @@ async def rate_movie(
     request: Request,
     tmdb_id: int,
     payload: RateMovieRequest,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
     current_user: TokenResponse = Depends(get_current_user),
-    tmdb: TMDBClient = Depends(get_tmdb_client)
+    tmdb: TMDBClient = Depends(get_tmdb_client),
+    qdrant: QdrantService = Depends(get_qdrant_service),
 ):
     """Rate a movie, add to watchlist, or like it."""
     movie_service = MovieService(db, tmdb=tmdb)
@@ -248,6 +252,7 @@ async def rate_movie(
         await maybe_complete_onboarding(current_user.user_id, db)
         from services.cache_service import invalidate_user_cache
         await invalidate_user_cache(current_user.user_id)
+        background_tasks.add_task(regroup_if_grown, current_user.user_id, qdrant)
 
         return {"status": "success", "message": "Rating updated."}
 

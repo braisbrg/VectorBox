@@ -53,6 +53,13 @@ not just what changed. Where a number appears, it was taken from the running sys
   - A day with one film logged made 34, because logging takes the film off the watchlist and that read as a removal made by hand; it makes 4.
   - Every request of every reader now waits in one line, about one a second, and five refusals in a row stop it for fifteen minutes. Each sync kept its own pace, so ten people joining together were ten crawlers.
   - Group sync asked for each guest again with every filter change; it asks once an hour.
+- **Taste groups for whoever joins with just a Letterboxd name.** Only a ZIP and the first ratings built them, so a library brought by sync had none: 0 on the map and the profile for 938 films that make 4. A sync and a rating now rebuild them when a tenth of the films enjoyed is newer than the groups.
+- **A service failing for a moment leaves nothing behind.**
+  - A feed asked for while Qdrant did not answer kept an empty taste signal for 24 hours; it keeps it one minute.
+  - Without Redis the title search answered 500 and three signals of the feed were lost. Both work without it.
+  - A restart in the middle of an import refused the next upload for up to 30 minutes and left the first bar still. It is freed at start, and the bar says what to do.
+  - Two readers missing the same new film added it twice at once, and the second one failed.
+- **The daily Letterboxd sync also runs after a night with the machine off**, ten minutes after it comes back.
 - **A film can be taken off the watchlist** from its card, Quick Look and its own page; before, it could only be added again.
 - **On a phone, touching the right edge of a poster dismissed the film or marked it as seen.** The hover buttons were invisible there but still took the tap, on 34 of the poster's 118 px.
 - **The welcome guide no longer opens by itself** over the screen two seconds after arriving; its button is highlighted until it is opened once.
