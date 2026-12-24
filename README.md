@@ -60,7 +60,7 @@ All signals merge through RRF, then pass through a sigmoid quality weighting on 
 - **Letterboxd sync** — automatic incremental updates from your public RSS, diary, list of films and watchlist (each scan stops at what it already holds)
 - **Onboarding carousel** — cold-start onboarding without a Letterboxd account (4-signal scale: not for me / ok / liked / loved)
 - **Guest mode** — explore recommendations before creating an account
-- **Magic Box** — natural language film search (LLM intent parse → editable chips) plus a literal "find a film" title mode
+- **Magic Box** — natural language film search in English and Spanish (rules and the catalogue's own data read the phrase, an LLM only what they cannot → removable chips) plus a literal "find a film" title mode
 - **Filtered feed** — the console filters (year / runtime / quality / genres / providers) return the full sectioned feed, order-preserving, not a flat result list
 - **More Like This** — find similar films using up to 5 seed movies
 - **Group recommendations** — find films for multiple users with merged taste profiles (Letterboxd guests welcome), plus shareable group/pair match cards
@@ -204,8 +204,10 @@ cache-hit sections, so stale content self-perpetuates.
 
 **Groq's free tier caps at 100 requests per DAY and 10 per minute, per model, for
 the whole account** (read from its 429 on 2026-12-24), on top of 8000 tokens per
-minute. Every new Magic Box phrase costs one request; when both parser models run
-out, the parser returns nothing and every answer degrades. Test the search with
+minute. It was 1,000 a day until mid-December 2026. The Magic Box reads a phrase with rules
+first (`services/phrase_rules.py`, `phrase_words.py`, `phrase_lexicon.py`) and asks a
+model only when words are left that they do not know. When both parser models run out, the
+search goes on with what the rules did read. Test it with phrases the rules know or with
 `forced_intent`, which calls no model, or the test spends the site's own quota.
 
 ### Tests

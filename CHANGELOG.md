@@ -36,6 +36,17 @@ not just what changed. Where a number appears, it was taken from the running sys
   - A request made only of filters ("French cinema", "documentaries", "science fiction") picks the best of the catalogue. "Cine francés" was compared with the word "cinema" and brought documentaries about cinema. A film's country is the first it lists: *Terminator 2* also lists France.
   - "Anime" is Japanese animation: "sci-fi anime" brought *Star Trek* and *Dune*. English requests take the same short cuts as Spanish ones.
   - The examples change every day: six of 24, each one searched in Spanish and in English.
+- **Magic Box reads the sentence itself and asks an AI model only for what it cannot.** Groq's free tier went from 1,000 to 100 requests a day in December 2026, for the whole site, and the model also made things up: countries, languages and awards nobody had written.
+  - Rules and the catalogue's own data read, in both languages: genres, countries (the USSR and both Germanies too), people and what they did, studios, streaming services, years, length, awards, tone, "black and white", "directed by women", some 200 themes, "without…" and "like X but sadder". Of 131 phrases written by another model without seeing the rules, 5 needed the AI after the general faults were fixed; 40 on the first run.
+  - Without any AI, 209 of the 220 first films are right in Spanish and 211 in English, over 22 ideas searched in both. The same 24 phrases that the previous version got right 11 times are right 21 times.
+  - What the model returns counts only if the sentence says it.
+  - **It says what it used to keep quiet:** how many films are left out because you have seen them, with a button to show them, and what it has no way to filter by ("no cheap jump scares").
+  - The labels under the box are in the reader's language and words, and can be removed one by one. A removed label also leaves the search: taking off "comedy" went on looking for comedies.
+  - It answers instead of closing the door. It refused 8 of 12 good descriptions in Spanish and 4 of 12 in English; the bar is now what separates them from six sentences that are not about films.
+  - "Like X" lists follow the same order as every other. In 50 of them, 4.06 of the first ten had a Q under 55; now none does.
+  - The second AI call, for requests with three or more conditions, is gone. It cut the list to five films for people with an account; a guest saw twenty.
+  - Results in Spain never said that a film was on Disney+ or Movistar Plus+, over a thousand films each: the names were spelt another way.
+  - Short films only when asked for, as in the rest of the site.
 - **A long biography can be read in full** on director and actor pages, with a link to Wikipedia in the reader's language. It was cut at four lines, with nothing to press.
 - **The reason for a recommendation is a fact that can be checked.** It could name a film the reader had rated badly: 48 % and 52 % of the time in two accounts with few ratings. It now only names films they liked, and only says two films are alike when they are closer than unrelated ones get.
 - **Closeness is always the same percentage.** Group sync showed the raw cosine and "fits everyone" without checking. On the shareable card, every pair measured read 93–96 %; now they range from 55 to 96 %, lower the more films each has rated.

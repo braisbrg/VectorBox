@@ -1,7 +1,6 @@
 import asyncio
 import logging
 import re
-import unicodedata
 from typing import Dict, List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, constr
@@ -24,40 +23,51 @@ from services.embedding_service import EmbeddingService
 from services.lexical_channel import load_vocabulary, terms_in
 from services.magic_search_ranking import (
     CONFIDENCE_SAMPLE,
-    LOW_CONFIDENCE_MEAN,
+    NOT_UNDERSTOOD_MEAN,
     OPEN_REQUEST_MIN_VBS,
+    QUALITY_MIDPOINT_DEFAULT,
     RELAXED_MIN_ROW,
+    SEARCH_RESULT_LIMIT,
     has_descriptive_filters,
     is_low_confidence,
     is_quality_only_request,
+    relaxable_dimension,
     search_confidence,
     search_fetch_limit,
 )
 from services.nlp_search import (
+    BY_THEME,
+    FILTERS_ONLY,
     MovieSearchIntent,
-    _query_names_a_language,
     detectar_watchlist,
     extract_local_fallback_intent,
+    intent_from_phrase,
     parse_failed,
     parse_user_intent_cached,
+    said_in,
     try_parse_simple_intent,
 )
+from services.phrase_lexicon import fact_clauses, load_known, match_expression, normalize_needle, theme_text, understand
+from services.phrase_rules import MOOD_WORDS, Phrase, measured_against
 from services.provider_service import ProviderService
 from services.qdrant_service import QdrantService
-from services.recommendation_engine import movie_quality_gate
+from services.recommendation_engine import SHORT_FILM_MAX_RUNTIME, movie_quality_gate
 from services.search_pipeline import (
     AUDIENCE_SELECTION_REASONING,
     CATALOGUE_SELECTION_REASONING,
+    CATALOGUE_SELECTION_SIZE,
     FUZZY_MIN_SIMILARITY,
+    WATCHED_COUNT_LIMIT,
     build_qdrant_filters,
     catalogue_results as _catalogue_results,
     catalogue_selection as _catalogue_selection,
     filter_es_providers,
     fuzzy_title_rows as _fuzzy_title_rows,
     hydrate_and_rank_results,
-    item_to_item_search as _item_to_item_search_dict,
+    item_to_item_search as _item_to_item_search,
     names_one_director as _names_one_director,
     relax_and_trim_results,
+    watched_near,
 )
 from services.tmdb_client import TMDBClient
 from services.user_library import get_watchlist_tmdb_ids
@@ -67,6 +77,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 TRY_MAX_QUERY_LENGTH = 140
+TITLE_MAX_CHARS = 60
 
 
 CLEARABLE_INTENT_FILTERS = Literal[
@@ -75,16 +86,17 @@ CLEARABLE_INTENT_FILTERS = Literal[
     "popularity_vibe", "original_language", "countries", "spoken_languages",
     "awards_contains", "production_companies", "crew_role", "crew_name",
     "mpaa_ratings", "min_oscar_wins", "min_imdb_rating", "min_metacritic",
+    "tags", "providers", "facts", "mood", "exclude_genres", "exclude_countries", "exclude_terms",
 ]
 
 
 class SearchRequest(BaseModel):
     query: constr(min_length=1, max_length=500)
-    use_deep_analysis: Optional[bool] = False
     country_code: Optional[str] = Field("ES", pattern=r"^[A-Za-z]{2}$")
     forced_intent: Optional[MovieSearchIntent] = None
     cleared_filters: Optional[List[CLEARABLE_INTENT_FILTERS]] = None
     watchlist: Optional[bool] = False
+    include_watched: Optional[bool] = False
 
 
 class PublicSearchRequest(BaseModel):
@@ -92,10 +104,10 @@ class PublicSearchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     query: constr(min_length=1, max_length=500)
-    use_deep_analysis: Optional[bool] = False
     country_code: Optional[str] = Field("ES", pattern=r"^[A-Za-z]{2}$")
     cleared_filters: Optional[List[CLEARABLE_INTENT_FILTERS]] = None
     watchlist: Optional[bool] = False
+    include_watched: Optional[bool] = False
 
 
 class TrySearchRequest(BaseModel):
@@ -112,49 +124,13 @@ class SearchResponse(BaseModel):
     degraded: bool = False
     relaxed_filter: Optional[str] = None
     watchlist_applied: bool = False
+    hidden_watched: int = 0  # films that would be in this list and are not, because the user has seen them
 
 
-async def _item_to_item_search(
-    movie_id: int,
-    movie_title: str,
-    qdrant: QdrantService,
-    watchlist_ids: Optional[List[int]] = None,
-    watched_tmdb_ids: Optional[List[int]] = None,
-    *,
-    db: Optional[AsyncSession] = None,
-    intent: Optional[MovieSearchIntent] = None,
-    reference_runtime: Optional[int] = None,
-    raw_query: Optional[str] = None,
-) -> Optional[SearchResponse]:
-    payload = await _item_to_item_search_dict(
-        movie_id,
-        movie_title,
-        qdrant,
-        watchlist_ids,
-        watched_tmdb_ids,
-        db=db,
-        intent=intent,
-        reference_runtime=reference_runtime,
-        raw_query=raw_query,
-    )
-    return SearchResponse(**payload) if payload else None
-
-
-def _catalogue_kwargs_from_intent(
-    intent: MovieSearchIntent, watchlist_ids: List[int], watched_tmdb_ids: List[int], *,
-    exclude_genres: Optional[List[str]] = None, require_all_genres: bool = False,
-) -> dict:
-    return {
-        "watchlist_ids": watchlist_ids, "watched_tmdb_ids": watched_tmdb_ids,
-        "mpaa_ratings": intent.mpaa_ratings, "exclude_genres": exclude_genres,
-        "require_all_genres": require_all_genres, "production_companies": intent.production_companies,
-        "max_runtime_minutes": intent.max_runtime_minutes, "min_runtime_minutes": intent.min_runtime_minutes,
-        "year_min": intent.year_min, "year_max": intent.year_max,
-        "min_oscar_wins": intent.min_oscar_wins, "min_imdb_rating": intent.min_imdb_rating,
-        "min_metacritic": intent.min_metacritic, "min_rating": intent.min_rating,
-        "countries": intent.countries, "original_language": intent.original_language,
-        "spoken_languages": intent.spoken_languages,
-    }
+_CATALOGUE_FIELDS = (
+    "mpaa_ratings", "production_companies", "max_runtime_minutes", "min_runtime_minutes", "year_min", "year_max",
+    "min_oscar_wins", "min_imdb_rating", "min_metacritic", "min_rating", "countries", "original_language", "spoken_languages",
+)
 
 
 _NON_TITLE_MARKERS = (
@@ -180,12 +156,6 @@ def _could_be_exact_title(query: str) -> bool:
     return True
 
 
-_DIRECTOR_PREFIX_RE = re.compile(
-    r"^(?:pel[ií]culas?|pelis|cine|movies?|films?)\s+(?:de|by|of|directed\s+by)\s+",
-    re.IGNORECASE,
-)
-
-
 def _dominant_director_name(rows: list, low: str) -> Optional[str]:
     """Return canonical director name when `rows` unambiguously point to one filmmaker."""
     if not rows:
@@ -198,116 +168,6 @@ def _dominant_director_name(rows: list, low: str) -> Optional[str]:
         if len(top8) == 1:
             return next(iter(top8))
     return None
-
-
-async def _query_person_rows(
-    db: AsyncSession, col, needle: str, watchlist_ids: List[int]
-) -> list:
-    stmt = (
-        select(Movie)
-        .where(*movie_quality_gate(), func.array_to_string(col, "|").icontains(needle, autoescape=True))
-        .order_by(nulls_last(Movie.vectorbox_score.desc()))
-        .limit(100)  # Watched films are dropped afterwards: 24 left a fan of the director with nothing.
-    )
-    if watchlist_ids:
-        stmt = stmt.where(Movie.tmdb_id.in_(watchlist_ids))
-    return (await db.execute(stmt)).scalars().all()
-
-
-async def _try_director_fast_path(
-    db: AsyncSession, query: str, watchlist_ids: List[int], watched_tmdb_ids: Optional[List[int]] = None,
-) -> Optional[SearchResponse]:
-    """Resolve an unambiguous single-director query in Postgres without calling Groq."""
-    if try_parse_simple_intent(query) is not None:
-        return None
-    stripped = _DIRECTOR_PREFIX_RE.sub("", (query or "").strip()).strip()
-    if not stripped or len(stripped) < 4 or len(stripped.split()) > 4 or any(ch.isdigit() for ch in stripped) or _query_names_a_language(stripped):
-        return None
-    low = stripped.lower()
-    if any(m in low for m in _NON_TITLE_MARKERS):
-        return None
-    rows = await _query_person_rows(db, Movie.directors, stripped, watchlist_ids)
-    director_name = _dominant_director_name(rows, low)
-    if not director_name:
-        return None
-    if not (director_name.lower() == low or (len(stripped.split()) == 1 and any(p.lower().startswith(low) for p in director_name.split()))):
-        return None
-    excluded = set(watched_tmdb_ids or [])
-    picks = [m for m in rows if director_name in (m.directors or []) and m.tmdb_id not in excluded][:12]
-    if len(picks) < 2:
-        return None
-    return SearchResponse(
-        results=_catalogue_results(picks),
-        intent={"crew_role": "director", "crew_name": director_name, "semantic_query": f"Directed by {director_name}", "reasoning": f"Director fast-path: {director_name}"},
-        watchlist_applied=bool(watchlist_ids),
-    )
-
-
-_CREW_FAST_PATTERNS = (
-    ("composer", Movie.composers, "composers", re.compile(r"^(?:(?:pel[ií]culas?|pelis|cine|movies?|films?)\s+(?:con\s+)?)?(?:m[uú]sica|banda\s+sonora|bso|score|music|soundtrack|composed)\s+(?:de|by|of|por)\s+", re.IGNORECASE)),
-    ("writer", Movie.writers, "writers", re.compile(r"^(?:(?:pel[ií]culas?|pelis|cine|movies?|films?)\s+(?:con\s+)?)?(?:gui[oó]n|guionista|escrita|written|screenplay|script)\s+(?:de|by|of|por)\s+", re.IGNORECASE)),
-    ("cinematographer", Movie.cinematographers, "cinematographers", re.compile(r"^(?:(?:pel[ií]culas?|pelis|cine|movies?|films?)\s+(?:con\s+)?)?(?:fotograf[ií]a|director\s+de\s+fotograf[ií]a|cinematography|shot)\s+(?:de|by|of|por)\s+", re.IGNORECASE)),
-)
-
-
-async def _try_crew_fast_path(
-    db: AsyncSession, query: str, watchlist_ids: List[int], watched_tmdb_ids: Optional[List[int]] = None,
-) -> Optional[SearchResponse]:
-    """Resolve explicit composer / writer / cinematographer queries directly in Postgres (0 LLM calls)."""
-    raw = (query or "").strip()
-    if not raw:
-        return None
-    for role, col, attr, pattern in _CREW_FAST_PATTERNS:
-        m = pattern.match(raw)
-        if not m:
-            continue
-        needle = raw[m.end():].strip(" ?!.,\"'")
-        if not needle or len(needle) < 4 or len(needle.split()) > 4 or any(ch.isdigit() for ch in needle):
-            return None
-        rows = await _query_person_rows(db, col, needle, watchlist_ids)
-        low = needle.lower()
-        matched = {n for row in rows for n in (getattr(row, attr) or []) if low in n.lower()}
-        if len(matched) != 1:
-            return None
-        person_name = next(iter(matched))
-        excluded = set(watched_tmdb_ids or [])
-        picks = [row for row in rows if row.tmdb_id not in excluded][:12]
-        if len(picks) < 2:
-            return None
-        return SearchResponse(
-            results=_catalogue_results(picks),
-            intent={"crew_role": role, "crew_name": person_name, "semantic_query": f"{role.title()} credit: {person_name}", "reasoning": f"Crew fast-path ({role}): {person_name}"},
-            watchlist_applied=bool(watchlist_ids),
-        )
-    return None
-
-
-async def _resolve_crew_tmdb_ids(
-    db: AsyncSession,
-    crew_role: Optional[str],
-    crew_name: Optional[str],
-    watchlist_ids: List[int],
-) -> Optional[List[int]]:
-    if not crew_role or not crew_name:
-        return None
-    col = {
-        "director": Movie.directors,
-        "writer": Movie.writers,
-        "composer": Movie.composers,
-        "cinematographer": Movie.cinematographers,
-    }.get(crew_role)
-    if col is None:
-        return None
-    stmt = (
-        select(Movie.tmdb_id)
-        .where(*movie_quality_gate(), func.array_to_string(col, "|").icontains(crew_name.strip(), autoescape=True))
-        .order_by(nulls_last(Movie.vectorbox_score.desc()))
-        .limit(200)
-    )
-    if watchlist_ids:
-        stmt = stmt.where(Movie.tmdb_id.in_(watchlist_ids))
-    rows = (await db.execute(stmt)).scalars().all()
-    return [int(tid) for tid in rows if tid is not None]
 
 
 async def _resolve_single_director_best_film(db: AsyncSession, needle: str) -> Optional[Movie]:
@@ -340,30 +200,20 @@ async def _pick_reference_movie(db: AsyncSession, needle: str, *, substring: boo
     return hit
 
 
-def _normalize_needle(s: str) -> str:
-    """Fold accents and punctuation to match `_match_expression`."""
-    stripped = "".join(c for c in unicodedata.normalize("NFKD", s or "") if not unicodedata.combining(c))
-    return re.sub(r"[^a-z0-9]+", " ", stripped.lower()).strip()
-
-
-def _match_expression(column):
-    return func.trim(func.regexp_replace(func.unaccent(func.lower(column)), r"[^a-z0-9]+", " ", "g"))
-
-
 async def _lookup(db: AsyncSession, needle: str, *, substring: bool, folded: bool):
     columns = [Movie.title, Movie.original_title, Movie.title_es]
     if substring:
         columns.append(Movie.collection_name)
 
     if folded:
-        target = _normalize_needle(needle)
+        target = normalize_needle(needle)
         if not target:
             return None
         conditions = [
-            _match_expression(c).like(f"%{target}%") if substring else _match_expression(c) == target
+            match_expression(c).like(f"%{target}%") if substring else match_expression(c) == target
             for c in columns
         ]
-        exact_clause = _match_expression(Movie.title) == target
+        exact_clause = match_expression(Movie.title) == target
     else:
         pattern = f"%{needle}%" if substring else needle
         conditions = [c.ilike(pattern) for c in columns]
@@ -376,6 +226,79 @@ async def _lookup(db: AsyncSession, needle: str, *, substring: bool, folded: boo
         .limit(1)
     )
     return result.scalars().first()
+
+
+# A phrase that is only these, said in one word or two, is a kind of film before it is a title: "western", "terror de A24".
+_KINDS = {"include_genres", "all_genres", "countries", "production_companies", "year_min", "year_max", "original_language", "providers"}
+
+
+def _is_the_famous_one(film: Movie) -> bool:
+    """"Heat" is a film before it is a tag; "Kurosawa" is a director before it is a documentary with four votes."""
+    return "Documentary" not in (film.genres or []) and (film.vote_count or 0) >= 2500 and (film.vectorbox_score or 0) >= 70
+
+
+def _like_film(film: Movie, intent: MovieSearchIntent, phrase: Optional[Phrase]) -> MovieSearchIntent:
+    fields = measured_against(film, phrase.compare) if phrase else {}
+    return intent.model_copy(update={"reference_movie": film.title, **fields}, deep=True)
+
+
+async def _understand_request(
+    db: AsyncSession, query: str, cleared: set, tmdb: TMDBClient, redis, embedding_service: EmbeddingService,
+) -> tuple[MovieSearchIntent, Optional[int]]:
+    """What is asked, and the film it is compared with. The rules first, then the titles, and the model only for a
+    request with words neither knows."""
+    phrase, film = await understand(db, query, await load_known(db))
+    if "reference_movie" not in cleared:
+        if film is not None:
+            return _like_film(film, intent_from_phrase(phrase, semantic_query=phrase.subject or film.title, reasoning=FILTERS_ONLY), phrase), film.tmdb_id
+        # "Fantasia" is Disney's film although it is also how a genre is said.
+        is_a_kind = phrase.understood and not phrase.tags and set(phrase.fields) <= _KINDS and query.strip().lower() != "fantasia"
+        if not is_a_kind and len(query) <= TITLE_MAX_CHARS:
+            film = await _pick_reference_movie(db, query, substring=False)
+            if film is not None and (not phrase.understood or _is_the_famous_one(film)):
+                return MovieSearchIntent(semantic_query=film.title, reasoning=FILTERS_ONLY, reference_movie=film.title), film.tmdb_id
+            if film is None and not phrase.understood and _could_be_exact_title(query):
+                hits = await tmdb.search_movies_raw(query)
+                # TMDB knows it by a title of its own; one the catalogue lacks has nothing to compare with.
+                if hits and hits[0]["title"].lower() == query.lower() and await db.scalar(select(Movie.id).where(Movie.tmdb_id == hits[0]["id"])):
+                    return MovieSearchIntent(semantic_query=query, reasoning=FILTERS_ONLY, reference_movie=hits[0]["title"]), hits[0]["id"]
+
+    intent = try_parse_simple_intent(query, phrase)
+    if intent is not None:
+        if intent.reasoning == BY_THEME:
+            intent.semantic_query = await theme_text(db, phrase.tags, phrase.subject)
+        return intent, None
+    try:
+        intent = await parse_user_intent_cached(redis, query, embedding_service=embedding_service, phrase=phrase)
+    except Exception as e:
+        logger.warning(f"Groq intent parsing failed, falling back: {e}")
+        intent = extract_local_fallback_intent(query, "LLM unavailable", phrase)
+    if parse_failed(intent) and phrase.tags:
+        intent.semantic_query = await theme_text(db, phrase.tags, phrase.subject)
+    if intent.reference_movie and "reference_movie" not in cleared:
+        film = await _pick_reference_movie(db, intent.reference_movie, substring=True)
+        # A film the model thought of and nobody named is a guess, and the whole list would hang from it.
+        names = [intent.reference_movie, *((film.title, film.title_es, film.original_title) if film else ())]
+        if any(said_in(name, query) for name in names if name):
+            if film is not None:
+                return _like_film(film, intent, phrase), film.tmdb_id
+            if found := await tmdb.search_movie(intent.reference_movie):
+                return intent, found["id"]
+        intent = intent.model_copy(update={"reference_movie": None})
+    return intent, None
+
+
+def _without(intent: MovieSearchIntent, cleared: set) -> MovieSearchIntent:
+    """The intent minus the labels the user took off."""
+    if not cleared:
+        return intent
+    gone = {name: "any" if name == "popularity_vibe" else None for name in cleared}
+    if "mood" in cleared:
+        gone["mood_bounds"] = None
+    kept = intent.model_copy(update=gone, deep=True)
+    if not intent.reference_movie and (intent.reasoning == FILTERS_ONLY or (intent.reasoning == BY_THEME and "tags" in cleared)):
+        kept.reasoning, kept.semantic_query = FILTERS_ONLY, ", ".join(kept.include_genres or ["films"])  # nor the words of what went
+    return kept
 
 
 async def _run_natural_search(
@@ -403,7 +326,7 @@ async def _run_natural_search(
                         watchlist_applied=True,
                     )
 
-        watched_tmdb_ids: list[int] = []
+        watched: list[int] = []
         if current_user is not None:
             watched_rows = await db.execute(
                 select(Movie.tmdb_id)
@@ -411,188 +334,102 @@ async def _run_natural_search(
                 .where(UserRating.user_id == current_user.user_id)
                 .where(or_(UserRating.rating.isnot(None), UserRating.is_liked.is_(True), UserRating.is_watched.is_(True)))
             )
-            watched_tmdb_ids = [r[0] for r in watched_rows.all() if r[0] is not None]
+            watched = [r[0] for r in watched_rows.all() if r[0] is not None]
+        left_out = [] if search_req.include_watched else watched
 
         cleared = set(search_req.cleared_filters or [])
-
-        # 0-1. Parse intent (forced_intent -> crew/simple fast-paths -> exact-title vs director -> cached/LLM)
+        reference_id: Optional[int] = None
         if search_req.forced_intent:
             intent = search_req.forced_intent
+            if intent.reference_movie and "reference_movie" not in cleared:
+                film = await _pick_reference_movie(db, intent.reference_movie, substring=True)
+                reference_id = film.tmdb_id if film else None
         else:
-            if "crew_name" not in cleared and "crew_role" not in cleared:
-                crew_res = await _try_crew_fast_path(db, search_req.query, watchlist_ids, watched_tmdb_ids)
-                if crew_res is not None:
-                    return crew_res
-                if _DIRECTOR_PREFIX_RE.match(search_req.query.strip()):
-                    dir_pref = await _try_director_fast_path(db, search_req.query, watchlist_ids, watched_tmdb_ids)
-                    if dir_pref is not None:
-                        return dir_pref
-
-            simple_intent = try_parse_simple_intent(search_req.query)
-            # Keep bare "Fantasia" eligible for Disney's 1940 film lookup; unambiguous genre/studio/era phrases take fast-path first.
-            prefer_exact_fantasia = (search_req.query or "").strip().lower() == "fantasia"
-            if simple_intent is not None and not prefer_exact_fantasia:
-                intent = simple_intent
-            else:
-                if "reference_movie" not in cleared and _could_be_exact_title(search_req.query):
-                    local_movie = await _pick_reference_movie(db, search_req.query, substring=False)
-                    director_res = None if "crew_name" in cleared else await _try_director_fast_path(
-                        db, search_req.query, watchlist_ids, watched_tmdb_ids
-                    )
-                    if director_res is not None and (
-                        _DIRECTOR_PREFIX_RE.match(search_req.query.strip())
-                        or local_movie is None
-                        or "Documentary" in (local_movie.genres or [])
-                        or (local_movie.vote_count or 0) < 2500
-                        or (local_movie.vectorbox_score or 0) < 70
-                    ):
-                        return director_res
-                    if local_movie:
-                        res = await _item_to_item_search(
-                            local_movie.tmdb_id, local_movie.title, qdrant, watchlist_ids, watched_tmdb_ids, db=db
-                        )
-                        if res:
-                            return res
-                    elif not _DIRECTOR_PREFIX_RE.match(search_req.query.strip()):
-                        tmdb_hits = await (
-                            tmdb.search_movies_raw(search_req.query)
-                            if hasattr(tmdb, "search_movies_raw")
-                            else tmdb._make_request("/search/movie", {"query": search_req.query})
-                        )
-                        if isinstance(tmdb_hits, dict):
-                            tmdb_hits = tmdb_hits.get("results") or []
-                        if tmdb_hits and tmdb_hits[0]["title"].lower() == search_req.query.lower():
-                            res = await _item_to_item_search(
-                                tmdb_hits[0]["id"], tmdb_hits[0]["title"], qdrant, watchlist_ids, watched_tmdb_ids, db=db
-                            )
-                            if res:
-                                return res
-
-                if simple_intent is not None:
-                    intent = simple_intent
-                else:
-                    try:
-                        intent = await parse_user_intent_cached(redis, search_req.query, embedding_service=embedding_service)
-                    except Exception as e:
-                        logger.warning(f"Groq intent parsing failed, falling back: {e}")
-                        intent = extract_local_fallback_intent(search_req.query, "LLM unavailable")
-
-        if cleared:
-            intent = intent.model_copy(deep=True)
-            for field_name in cleared:
-                if field_name == "popularity_vibe":
-                    intent.popularity_vibe = "any"
-                elif hasattr(intent, field_name):
-                    setattr(intent, field_name, None)
-
+            intent, reference_id = await _understand_request(db, search_req.query, cleared, tmdb, redis, embedding_service)
+        intent = _without(intent, cleared)
         if current_user is None:
             intent.safe_mode = True
-
-        if intent.reference_movie:
-            ref_movie = await _pick_reference_movie(db, intent.reference_movie, substring=True)
-            ref_id = ref_movie.tmdb_id if ref_movie else None
-            ref_title = ref_movie.title if ref_movie else None
-            ref_runtime = ref_movie.runtime if ref_movie else None
-            if not ref_id:
-                tmdb_ref = await tmdb.search_movie(intent.reference_movie)
-                if tmdb_ref:
-                    ref_id, ref_title = tmdb_ref["id"], tmdb_ref["title"]
-            if ref_id:
-                res = await _item_to_item_search(
-                    ref_id,
-                    ref_title,
-                    qdrant,
-                    watchlist_ids,
-                    watched_tmdb_ids,
-                    db=db,
-                    intent=intent,
-                    reference_runtime=ref_runtime,
-                    raw_query=search_req.query,
-                )
-                if res and res.results:
-                    return res
 
         degraded = parse_failed(intent)
         if degraded:
             await metrics.bump(redis, "search.degraded")
 
-        if intent.audience_request and intent.include_genres:
+        def respond(results: List[dict], **extra) -> SearchResponse:
+            if search_req.include_watched:
+                already = set(watched)
+                for r in results:
+                    r["is_watched"] = r["movie_id"] in already
+            return SearchResponse(**{"results": results, "intent": intent.model_dump(), "degraded": degraded, "watchlist_applied": bool(watchlist_ids), **extra})
+
+        clauses = fact_clauses(intent, (search_req.country_code or "ES").upper())
+
+        async def from_catalogue(floor: float, *, top_ranked: bool, exclude_genres: Optional[List[str]] = None, reasoning: str = CATALOGUE_SELECTION_REASONING) -> SearchResponse:
+            """The best of the catalogue that meets the request, for when there is nothing to compare films with."""
+            asked = {name: getattr(intent, name) for name in _CATALOGUE_FIELDS}
+            common = dict(genres=intent.include_genres, require_all_genres=len(intent.include_genres or []) > 1,
+                          exclude_genres=[g for g in exclude_genres or [] if g not in (intent.include_genres or [])], clauses=clauses, **asked)
             picks = await _catalogue_selection(
-                db,
-                OPEN_REQUEST_MIN_VBS,
-                intent.include_genres,
-                **_catalogue_kwargs_from_intent(
-                    intent,
-                    watchlist_ids,
-                    watched_tmdb_ids,
-                    exclude_genres=["Horror"],
-                    require_all_genres=len(intent.include_genres) > 1,
-                ),
-            )
-            return SearchResponse(
-                results=_catalogue_results(picks),
-                intent={**intent.model_dump(), "reasoning": AUDIENCE_SELECTION_REASONING},
-                degraded=degraded,
-                watchlist_applied=bool(watchlist_ids),
-            )
+                db, floor, top_ranked=top_ranked, watchlist_ids=watchlist_ids, watched_tmdb_ids=left_out,
+                size=SEARCH_RESULT_LIMIT if top_ranked else CATALOGUE_SELECTION_SIZE, **common)
+            hidden: list = []
+            if left_out and top_ranked:
+                within = set(left_out).intersection(watchlist_ids or left_out)
+                last = picks[-1].vectorbox_score if len(picks) >= SEARCH_RESULT_LIMIT else floor
+                hidden = await _catalogue_selection(db, last, top_ranked=True, watchlist_ids=list(within), size=WATCHED_COUNT_LIMIT, **common) if within else []
+            return respond(_catalogue_results(picks), intent={**intent.model_dump(), "reasoning": reasoning}, hidden_watched=len(hidden))
 
-        # Filters and no subject: there is nothing to compare films with. Until 2026-12-24 "cine francés" was compared
-        # with the word "cinema" and brought documentaries about cinema.
-        filters_only = (intent.reasoning or "").startswith("Deterministic") and intent.popularity_vibe == "any"
-        no_subject = (
-            (intent.production_companies or intent.max_runtime_minutes)
-            and (intent.semantic_query or "").strip().lower() in ("", "films", "movies", "films, cinema", "cinema")
-            and not (intent.include_genres or intent.crew_name or intent.awards_contains)
-        )
-        if filters_only or no_subject:
-            picks = await _catalogue_selection(
-                db,
-                intent.min_vectorbox_score or 70,
-                genres=intent.include_genres,
-                top_ranked=True,
-                **_catalogue_kwargs_from_intent(
-                    intent,
-                    watchlist_ids,
-                    watched_tmdb_ids,
-                    exclude_genres=[g for g in (["Horror", "Documentary"] if intent.audience_request else ["Documentary"]) if g not in (intent.include_genres or [])],
-                    require_all_genres=True,
-                ),
-            )
-            if len(picks) >= RELAXED_MIN_ROW or (picks and no_subject):
-                return SearchResponse(
-                    results=_catalogue_results(picks),
-                    intent={**intent.model_dump(), "reasoning": CATALOGUE_SELECTION_REASONING},
-                    degraded=degraded,
-                    watchlist_applied=bool(watchlist_ids),
-                )
+        if intent.mood_bounds and intent.mood in MOOD_WORDS and reference_id is None and len((await from_catalogue(0, top_ranked=True)).results) < RELAXED_MIN_ROW:
+            by_rules = intent.reasoning == FILTERS_ONLY
+            intent = intent.model_copy(update={
+                "mood_bounds": None, "semantic_query": MOOD_WORDS[intent.mood] if by_rules else f"{MOOD_WORDS[intent.mood]}, {intent.semantic_query}",
+                "reasoning": BY_THEME if by_rules else intent.reasoning})
+            clauses = fact_clauses(intent, (search_req.country_code or "ES").upper())
 
-        crew_tmdb_ids = await _resolve_crew_tmdb_ids(db, intent.crew_role, intent.crew_name, watchlist_ids)
-        if crew_tmdb_ids == []:
-            return SearchResponse(
-                results=[],
-                intent=intent.model_dump(),
-                low_confidence=True,
-                degraded=degraded,
-                watchlist_applied=bool(watchlist_ids),
-            )
+        filters_only = intent.reasoning == FILTERS_ONLY and reference_id is None
+        # The model's way of saying the same.
+        no_subject = (intent.semantic_query or "").strip().lower() in ("", "films", "movies", "films, cinema", "cinema") and has_descriptive_filters(intent)
+        if reference_id is None and intent.audience_request and intent.include_genres and not intent.tags:
+            return await from_catalogue(QUALITY_MIDPOINT_DEFAULT, top_ranked=True, exclude_genres=["Horror"], reasoning=AUDIENCE_SELECTION_REASONING)
+        if filters_only or (no_subject and reference_id is None):
+            surprise = intent.open_request and not intent.min_vectorbox_score
+            floor = intent.min_vectorbox_score or (0 if intent.crew_name else OPEN_REQUEST_MIN_VBS if surprise else QUALITY_MIDPOINT_DEFAULT)
+            no_documentaries = [] if intent.crew_name else ["Documentary"]
+            chosen = await from_catalogue(floor, top_ranked=not surprise, exclude_genres=no_documentaries)
+            if len(chosen.results) < RELAXED_MIN_ROW and floor and not surprise and not intent.min_vectorbox_score:
+                # The floor was ours: "un thriller de A24 de menos de 90 minutos" has one answer, and it is under it.
+                chosen = await from_catalogue(0, top_ranked=True, exclude_genres=no_documentaries)
+            if len(chosen.results) >= RELAXED_MIN_ROW or not relaxable_dimension(intent):
+                return chosen
 
-        # 2. Embed query directly (descriptions have no "Genres: ..." suffix) + build Qdrant filters
+        include_ids: Optional[List[int]] = watchlist_ids or None
+        if clauses:
+            shorts = bool(intent.max_runtime_minutes) and intent.max_runtime_minutes <= SHORT_FILM_MAX_RUNTIME
+            within = [*([Movie.tmdb_id.in_(watchlist_ids)] if watchlist_ids else []), *([Movie.genres.overlap(intent.include_genres)] if intent.include_genres else [])]
+            include_ids = list((await db.execute(select(Movie.tmdb_id).where(*movie_quality_gate(shorts), *within, *clauses))).scalars().all())
+            if not include_ids:
+                return respond([])
+
         loop = asyncio.get_running_loop()
-        query_vector = await loop.run_in_executor(
-            None,
-            lambda: embedding_service.generate_embedding(
-                {"title": intent.semantic_query, "overview": intent.semantic_query, "genres": [], "keywords": []},
-                text_override=intent.semantic_query,
-            ).tolist(),
-        )
 
-        effective_include_ids = crew_tmdb_ids if crew_tmdb_ids is not None else watchlist_ids
-        qdrant_filters = build_qdrant_filters(intent, effective_include_ids, watched_tmdb_ids)
+        async def embed(words: str) -> List[float]:
+            # Descriptions have no "Genres: ..." suffix.
+            return await loop.run_in_executor(None, lambda: embedding_service.generate_embedding(
+                {"title": words, "overview": words, "genres": [], "keywords": []}, text_override=words).tolist())
 
-        # 3. Vector + lexical retrieval
-        # Studio names live in payload metadata rather than embeddings; lower score floor so studio-only queries don't come back empty.
-        vec_threshold = 0.0 if (intent.production_companies or crew_tmdb_ids is not None) else 0.3
-        lexical_terms = terms_in(intent.semantic_query, await load_vocabulary(db)) if lexical_channel.ENABLED else []
+        if reference_id is not None:
+            nudge = await embed(intent.semantic_query) if intent.tags else None
+            found = await _item_to_item_search(reference_id, intent.reference_movie, qdrant, include_ids, left_out, db=db, intent=intent, nudge=nudge)
+            if found and (found["results"] or clauses):
+                return respond(**found)
+
+        query_vector = await embed(intent.semantic_query)
+        qdrant_filters = build_qdrant_filters(intent, include_ids or [], left_out)
+
+        # What meets the filters is an answer, however far: "la de un pianista en la guerra" left The Pianist out and came back empty.
+        vec_threshold = 0.0 if has_descriptive_filters(intent) or clauses else 0.3
+        lexical_terms = list(intent.tags or [])
+        if lexical_channel.ENABLED and intent.reasoning != BY_THEME and not (degraded and intent.tags):  # there the other words are neighbours, not requests
+            lexical_terms = list(dict.fromkeys([*lexical_terms, *terms_in(intent.semantic_query, await load_vocabulary(db))]))
         filter_sets = [qdrant_filters]
         if lexical_terms:
             filter_sets.append({**qdrant_filters, "include_keywords": lexical_terms})
@@ -612,56 +449,26 @@ async def _run_natural_search(
                     r["lexical_match"] = True
                     raw_results.append(r)
 
-        # 4. Confidence gate / catalogue fallback
         cosines = [r.get("score") or 0.0 for r in raw_results]
         confidence = search_confidence(cosines)
-        if (
-            is_low_confidence(cosines)
-            and not has_descriptive_filters(intent)
-            and not intent.open_request
-            and not intent.audience_request
-        ):
-            logger.info("Low-confidence query (mean top-%d cosine %.3f < %.2f): %r", CONFIDENCE_SAMPLE, confidence, LOW_CONFIDENCE_MEAN, search_req.query)
-            return SearchResponse(
-                results=[],
-                intent={**intent.model_dump(), "confidence": round(confidence, 3)},
-                low_confidence=True,
-                degraded=degraded,
-                watchlist_applied=bool(watchlist_ids),
-            )
+        if confidence < NOT_UNDERSTOOD_MEAN and not has_descriptive_filters(intent) and not intent.open_request and not intent.audience_request:
+            logger.info("Not understood (mean top-%d cosine %.3f < %.2f): %r", CONFIDENCE_SAMPLE, confidence, NOT_UNDERSTOOD_MEAN, search_req.query)
+            return respond([], intent={**intent.model_dump(), "confidence": round(confidence, 3)}, low_confidence=True)
 
         if is_low_confidence(cosines) and (
             intent.open_request
             or intent.audience_request
             or is_quality_only_request(intent)
-            or (degraded and has_descriptive_filters(intent))
+            or (degraded and confidence < NOT_UNDERSTOOD_MEAN)  # nothing near what was written: at least the filters
         ):
             floor = intent.min_vectorbox_score or (62 if (degraded and has_descriptive_filters(intent)) else OPEN_REQUEST_MIN_VBS)
-            picks = await _catalogue_selection(
-                db,
-                floor,
-                genres=intent.include_genres,
-                top_ranked=bool(intent.min_vectorbox_score or intent.production_companies),
-                **_catalogue_kwargs_from_intent(
-                    intent,
-                    watchlist_ids,
-                    watched_tmdb_ids,
-                    exclude_genres=["Horror"] if intent.audience_request else None,
-                    require_all_genres=bool(intent.audience_request and len(intent.include_genres or []) > 1),
-                ),
-            )
-            return SearchResponse(
-                results=_catalogue_results(picks),
-                intent={**intent.model_dump(), "confidence": round(confidence, 3), "reasoning": CATALOGUE_SELECTION_REASONING},
-                degraded=degraded,
-                watchlist_applied=bool(watchlist_ids),
-            )
+            return await from_catalogue(floor, top_ranked=not intent.open_request, exclude_genres=["Horror"] if intent.audience_request else None)
 
-        # 5. Trim, relax if short, hydrate, rank, and optional Tier-2 deep analysis
         raw_results, relaxed_dimension = await relax_and_trim_results(
-            raw_results, intent, qdrant, query_vector, qdrant_filters, watched_tmdb_ids,
+            raw_results, intent, qdrant, query_vector, qdrant_filters, left_out,
             lexical_terms=lexical_terms,
         )
+        by_id = {int(r["movie_id"]): r.get("score") or 0.0 for r in raw_results}
         results = await hydrate_and_rank_results(
             raw_results,
             search_req.query,
@@ -671,16 +478,12 @@ async def _run_natural_search(
             tmdb,
             provider_service_cls=ProviderService,
             es_filter_fn=filter_es_providers,
-            allow_deep_analysis=current_user is not None,
-            use_deep_analysis=search_req.use_deep_analysis,
         )
-        return SearchResponse(
-            results=results,
-            intent=intent.model_dump(),
-            degraded=degraded,
-            relaxed_filter=relaxed_dimension,
-            watchlist_applied=bool(watchlist_ids),
-        )
+        if filters_only:  # nothing was asked to be near: the best first, as in the list that needed no relaxing
+            results.sort(key=lambda r: (bool(r.get("outside_filters")), -(r.get("vectorbox_score") or 0)))
+        shown = [by_id[r["movie_id"]] for r in results if not r.get("outside_filters")]
+        hidden = await watched_near(qdrant, query_vector, qdrant_filters, left_out, include_ids, shown)
+        return respond(results, relaxed_filter=relaxed_dimension, hidden_watched=hidden)
     except HTTPException:
         raise
     except Exception as e:
@@ -704,10 +507,10 @@ async def natural_language_search(
     """Magic Box for signed-in users. Full budget."""
     internal_req = SearchRequest(
         query=search_req.query,
-        use_deep_analysis=search_req.use_deep_analysis,
         country_code=search_req.country_code,
         cleared_filters=search_req.cleared_filters,
         watchlist=search_req.watchlist,
+        include_watched=search_req.include_watched,
         forced_intent=None,
     )
     return await _run_natural_search(internal_req, current_user, db, tmdb, qdrant, embedding_service, redis)
@@ -724,10 +527,10 @@ async def try_search(
     embedding_service: EmbeddingService = Depends(get_embedding_service),
     redis=Depends(get_redis),
 ):
-    """Public Magic Box door: bounded (140 chars, 5/min, no Tier-2 deep analysis)."""
+    """Public Magic Box door: bounded (140 chars, 5/min)."""
     await metrics.bump(redis, "landing.query.free")
     return await _run_natural_search(
-        SearchRequest(query=try_req.query, country_code=try_req.country_code, use_deep_analysis=False, forced_intent=None),
+        SearchRequest(query=try_req.query, country_code=try_req.country_code, forced_intent=None),
         None, db, tmdb, qdrant, embedding_service, redis,
     )
 

@@ -4,7 +4,8 @@ import Image from "next/image";
 import { QBadge } from "@/components/film-parts";
 import type { QuickLookFilm } from "@/components/quick-look";
 import { getTMDBImageUrl, type ShowcaseFilm } from "@/lib/api";
-import { cn, fmtRuntime, genreLabel, localizedTitle } from "@/lib/utils";
+import { PROVIDER_NAMES } from "@/lib/constants";
+import { cn, countryLabel, fmtRuntime, genreLabel, joinNames, localizedTitle } from "@/lib/utils";
 
 export interface SearchResult {
     movie_id: number;
@@ -18,8 +19,8 @@ export interface SearchResult {
     vectorbox_score?: number;
     title_es?: string;
     overview_es?: string;
-    ai_reason?: string;
     outside_filters?: string | null;
+    is_watched?: boolean;
 }
 
 export interface TitleResult {
@@ -55,8 +56,19 @@ export interface SearchIntent {
     min_oscar_wins?: number | null;
     min_imdb_rating?: number | null;
     min_metacritic?: number | null;
+    tags?: string[] | null;
+    providers?: number[] | null;
+    facts?: string[] | null;
+    mood?: string | null;
+    exclude_genres?: string[] | null;
+    exclude_countries?: string[] | null;
+    exclude_terms?: string[] | null;
+    not_applied?: string[] | null;
+    labels?: Record<string, string> | null;
     reasoning: string;
 }
+
+type TFn = (key: string) => string;
 
 export interface Chip {
     key: string;
@@ -64,45 +76,60 @@ export interface Chip {
     clears: string[];
 }
 
-export function intentToChips(intent: SearchIntent): Chip[] {
+// The facts with a text of their own; a place or a period ("tokyo, japan") is shown in the reader's words.
+const FACT_LABELS = new Set([
+    "silent film", "black and white", "woman director", "based on true story", "based on novel", "based on comic", "based on video game",
+    "remake", "stop motion", "christmas", "superhero", "lgbt", "oscar nominated",
+]);
+// Second names of a country that is already in the list.
+const COUNTRY_ALIASES = new Set(["USA", "UK", "West Germany", "East Germany"]);
+
+function countriesLabel(names: string[], language: string): string {
+    const shown = names.filter((n) => names.length === 1 || !COUNTRY_ALIASES.has(n));
+    return shown.slice(0, 3).map((n) => countryLabel(n, language)).join(" · ") + (shown.length > 3 ? ` +${shown.length - 3}` : "");
+}
+
+export function intentToChips(intent: SearchIntent, language: string, t: TFn): Chip[] {
     const chips: Chip[] = [];
-    if (intent.reference_movie) chips.push({ key: "REF", value: intent.reference_movie, clears: ["reference_movie"] });
-    if (intent.production_companies?.length)
-        chips.push({ key: "STUDIO", value: intent.production_companies.join(" · "), clears: ["production_companies"] });
-    if (intent.crew_name)
-        chips.push({
-            key: "CREW",
-            value: intent.crew_role ? `${intent.crew_role}: ${intent.crew_name}` : intent.crew_name,
-            clears: ["crew_role", "crew_name"],
-        });
-    if (intent.include_genres?.length)
-        chips.push({ key: "GENRE", value: intent.include_genres.join(" · ").toLowerCase(), clears: ["include_genres"] });
-    if (intent.countries?.length)
-        chips.push({ key: "COUNTRY", value: intent.countries.join(" · "), clears: ["countries"] });
-    if (intent.year_min || intent.year_max)
-        chips.push({ key: "ERA", value: `${intent.year_min ?? "…"}–${intent.year_max ?? "…"}`, clears: ["year_min", "year_max"] });
-    if (intent.max_runtime_minutes || intent.min_runtime_minutes)
-        chips.push({
-            key: "DURATION",
-            value: intent.max_runtime_minutes ? `<${intent.max_runtime_minutes} min` : `>${intent.min_runtime_minutes} min`,
-            clears: ["max_runtime_minutes", "min_runtime_minutes"],
-        });
-    if (intent.min_vectorbox_score)
-        chips.push({ key: "Q", value: `≥${Math.round(intent.min_vectorbox_score)}`, clears: ["min_vectorbox_score"] });
-    if (intent.min_rating) chips.push({ key: "RATING", value: `≥${intent.min_rating}`, clears: ["min_rating"] });
-    if (intent.min_imdb_rating) chips.push({ key: "IMDB", value: `≥${intent.min_imdb_rating}`, clears: ["min_imdb_rating"] });
-    if (intent.min_metacritic) chips.push({ key: "META", value: `≥${intent.min_metacritic}`, clears: ["min_metacritic"] });
-    if (intent.min_oscar_wins) chips.push({ key: "OSCARS", value: `≥${intent.min_oscar_wins}`, clears: ["min_oscar_wins"] });
-    if (intent.mpaa_ratings?.length)
-        chips.push({ key: "MPAA", value: intent.mpaa_ratings.join(" · "), clears: ["mpaa_ratings"] });
-    if (intent.awards_contains?.length)
-        chips.push({ key: "AWARDS", value: intent.awards_contains.join(" · "), clears: ["awards_contains"] });
-    if (intent.popularity_vibe && intent.popularity_vibe !== "any")
-        chips.push({ key: "VIBE", value: intent.popularity_vibe.replace("_", " "), clears: ["popularity_vibe"] });
-    if (intent.original_language) chips.push({ key: "LANG", value: intent.original_language, clears: ["original_language"] });
-    if (intent.spoken_languages?.length)
-        chips.push({ key: "AUDIO", value: intent.spoken_languages.join(" · "), clears: ["spoken_languages"] });
-    if (intent.semantic_query) chips.push({ key: "SEMANTIC", value: intent.semantic_query, clears: [] });
+    const add = (key: string, value: string | 0 | false | null | undefined, ...clears: string[]) => {
+        if (value) chips.push({ key, value, clears });
+    };
+    const label = (tag: string) => intent.labels?.[tag] ?? tag;
+    const list = (values?: string[] | null) => values?.join(" · ");
+    const { min_runtime_minutes: min, max_runtime_minutes: max } = intent;
+
+    add("ref", intent.reference_movie, "reference_movie");
+    add("theme", list(intent.tags?.map(label)), "tags");
+    add("genre", list(intent.include_genres?.map((g) => genreLabel(g, t).toLowerCase())), "include_genres");
+    add("crew", intent.crew_name && `${intent.crew_role ? `${t(`mb.role.${intent.crew_role}`)}: ` : ""}${intent.crew_name}`, "crew_role", "crew_name");
+    add("studio", intent.production_companies?.[0], "production_companies");
+    add("platform", list(intent.providers?.map((id) => PROVIDER_NAMES[id]).filter(Boolean)), "providers");
+    add("country", intent.countries?.length && countriesLabel(intent.countries, language), "countries");
+    add("era", (intent.year_min || intent.year_max) && `${intent.year_min ?? "…"}–${intent.year_max ?? "…"}`, "year_min", "year_max");
+    // A short film asked for leaves out the shorts of under 40 minutes; that is ours to know, not a request.
+    add("duration", max ? `<${max} min` : min && `>${min} min`, "max_runtime_minutes", "min_runtime_minutes");
+    add("mood", intent.mood && t(`mb.mood.${intent.mood}`), "mood");
+    add("facts", list(intent.facts?.map((f) => (FACT_LABELS.has(f) ? t(`mb.fact.${f.replaceAll(" ", "_")}`) : label(f)))), "facts");
+    add("without", list([
+        ...(intent.exclude_genres ?? []).map((g) => genreLabel(g, t).toLowerCase()),
+        ...(intent.exclude_countries?.length ? [countriesLabel(intent.exclude_countries, language)] : []),
+        ...(intent.exclude_terms ?? []).filter((term) => intent.labels?.[term]).map(label),
+    ]), "exclude_genres", "exclude_countries", "exclude_terms");
+    add("oscars", intent.min_oscar_wins && `≥${intent.min_oscar_wins}`, "min_oscar_wins");
+    add("awards", list(intent.awards_contains), "awards_contains");
+    add("popularity", intent.popularity_vibe && intent.popularity_vibe !== "any" && t(`mb.popularity.${intent.popularity_vibe}`), "popularity_vibe");
+    add("quality", intent.min_vectorbox_score && `Q ≥${Math.round(intent.min_vectorbox_score)}`, "min_vectorbox_score");
+    add("rating", intent.min_rating && `TMDB ≥${intent.min_rating}`, "min_rating");
+    add("rating", intent.min_imdb_rating && `IMDb ≥${intent.min_imdb_rating}`, "min_imdb_rating");
+    add("rating", intent.min_metacritic && `Metacritic ≥${intent.min_metacritic}`, "min_metacritic");
+    add("age", list(intent.mpaa_ratings), "mpaa_ratings");
+    add("language", intent.original_language && new Intl.DisplayNames(language, { type: "language" }).of(intent.original_language), "original_language");
+    add("language", list(intent.spoken_languages), "spoken_languages");
+
+    // The words searched by meaning, unless a chip above already says them.
+    const said = new Set(["films", "movies", ...(intent.include_genres ?? []).map((g) => g.toLowerCase())]);
+    const own = intent.semantic_query.split(", ").some((w) => !said.has(w.toLowerCase()));
+    if (own && !intent.tags?.length && !intent.reference_movie && intent.reasoning !== "Deterministic theme") add("search", intent.semantic_query);
     return chips;
 }
 
@@ -130,8 +157,6 @@ export function Kbd({ k }: { k: string }) {
         </span>
     );
 }
-
-type TFn = (key: string) => string;
 
 export function MagicBoxTitleResults({
     query,
@@ -217,6 +242,8 @@ export function MagicBoxTitleResults({
     );
 }
 
+const WATCHED_COUNT_LIMIT = 99; // the same as the server's: past it, it stops counting
+
 export function MagicBoxVibeResults({
     chips,
     isSignedIn,
@@ -224,6 +251,10 @@ export function MagicBoxVibeResults({
     degraded,
     lowConfidence,
     relaxedFilter,
+    notApplied,
+    hiddenWatched,
+    showingWatched,
+    onToggleWatched,
     results,
     active,
     language,
@@ -238,6 +269,10 @@ export function MagicBoxVibeResults({
     degraded: boolean;
     lowConfidence: boolean;
     relaxedFilter: string | null;
+    notApplied: string[];
+    hiddenWatched: number;
+    showingWatched: boolean;
+    onToggleWatched: () => void;
     results: SearchResult[];
     active: number;
     language: string;
@@ -253,13 +288,13 @@ export function MagicBoxVibeResults({
                 <div className="flex flex-wrap gap-1.5">
                     {chips.map((c) => (
                         <span key={c.key + c.value} className="flex items-center border border-border-2 bg-bg-3 font-mono text-[11px]">
-                            <span className="bg-primary px-[7px] py-[3px] font-display text-[10px] font-bold tracking-[0.1em] text-primary-ink">{c.key}</span>
+                            <span className="bg-primary px-[7px] py-[3px] font-display text-[10px] font-bold tracking-[0.1em] text-primary-ink">{t(`mb.chip.${c.key}`)}</span>
                             <span className="px-[7px] py-[3px] text-fg">{c.value}</span>
                             {c.clears.length > 0 && isSignedIn && (
                                 <button
                                     type="button"
                                     onClick={() => onRemoveChip(c)}
-                                    aria-label={t("aria.remove_filter").replace("{k}", c.key)}
+                                    aria-label={t("aria.remove_filter").replace("{k}", `${t(`mb.chip.${c.key}`)} ${c.value}`)}
                                     className="inline-flex min-h-[24px] min-w-[24px] items-center justify-center border-l border-border-2 px-[7px] py-[3px] text-[11px] text-fg-3 transition-colors hover:text-danger"
                                 >
                                     ×
@@ -274,6 +309,21 @@ export function MagicBoxVibeResults({
                 {degraded && !isPending && (
                     <p className="border-b border-warn/40 bg-warn/10 px-3 py-2 font-mono text-[11px] leading-relaxed text-fg-2">{t("mb.degraded")}</p>
                 )}
+                {notApplied.length > 0 && !isPending && (
+                    <p className="border-b border-warn/40 bg-warn/10 px-3 py-2 font-mono text-[11px] leading-relaxed text-fg-2">
+                        {t("mb.not_applied").replace("{x}", joinNames(notApplied, language))}
+                    </p>
+                )}
+                {(hiddenWatched > 0 || showingWatched) && !isPending && (
+                    <p className="flex flex-wrap items-center gap-x-2 border-b border-border-2 px-3 font-mono text-[11px] leading-relaxed text-fg-3">
+                        {!showingWatched && (
+                            <span>{t(hiddenWatched === 1 ? "mb.watched_one" : "mb.watched_many").replace("{n}", hiddenWatched >= WATCHED_COUNT_LIMIT ? `${WATCHED_COUNT_LIMIT}+` : String(hiddenWatched))}</span>
+                        )}
+                        <button type="button" onClick={onToggleWatched} className="min-h-[32px] text-primary underline underline-offset-2 hover:text-fg">
+                            {t(showingWatched ? "mb.watched_hide" : "mb.watched_show")}
+                        </button>
+                    </p>
+                )}
                 {results.length === 0 && !isPending && (
                     lowConfidence ? (
                         <div className="p-8 text-center">
@@ -281,7 +331,10 @@ export function MagicBoxVibeResults({
                             <p className="mx-auto mt-2 max-w-[42ch] font-mono text-[11px] leading-relaxed text-fg-3">{t("mb.low_conf_hint")}</p>
                         </div>
                     ) : (
-                        <div className="p-8 text-center font-mono text-xs uppercase tracking-widest text-fg-3">{t("mb.no_results")}</div>
+                        <div className="p-8 text-center">
+                            <p className="font-mono text-xs uppercase tracking-widest text-fg-2">{t("mb.no_results")}</p>
+                            <p className="mx-auto mt-2 max-w-[42ch] font-mono text-[11px] leading-relaxed text-fg-3">{t("mb.no_results_hint")}</p>
+                        </div>
                     )
                 )}
                 {results.map((r, i) => (
@@ -309,8 +362,8 @@ export function MagicBoxVibeResults({
                                 </div>
                                 <div className="mt-0.5 truncate font-mono text-[11px] text-fg-3">
                                     {r.outside_filters && <span className="mr-1.5 text-primary">{t(`mb.outside_${r.outside_filters}`)}</span>}
-                                    {/* The model writes its reason in English whatever the app's language. */}
-                                    {(language === "en" && r.ai_reason) || (r.genres || []).slice(0, 3).map((g) => genreLabel(g, t)).join(" · ").toLowerCase()}
+                                    {r.is_watched && <span className="mr-1.5 text-primary">{t("mb.watched_mark")}</span>}
+                                    {(r.genres || []).slice(0, 3).map((g) => genreLabel(g, t)).join(" · ").toLowerCase()}
                                 </div>
                             </div>
                             <QBadge score={r.vectorbox_score} inline />

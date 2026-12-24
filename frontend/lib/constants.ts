@@ -17,6 +17,12 @@ export const STREAMING_PROVIDERS = [
 ] as const;
 
 // Country-specific provider whitelists
+// The platforms the Magic Box can be asked for, by their TMDB id (`PROVIDERS` in the backend's `phrase_words.py`).
+export const PROVIDER_NAMES: Record<number, string> = {
+    8: "Netflix", 119: "Prime Video", 63: "Filmin", 337: "Disney+", 1899: "HBO Max", 149: "Movistar Plus+", 1773: "SkyShowtime",
+    393: "FlixOlé", 350: "Apple TV+", 11: "MUBI", 62: "Atresplayer", 283: "Crunchyroll",
+};
+
 export const COUNTRY_PROVIDERS: Record<string, number[]> = {
     ES: [8, 119, 337, 350, 1899, 149, 63], // Spain: Netflix, Prime, Disney+, Apple TV, Max, Movistar+, Filmin
     US: [8, 119, 337, 350, 1899, 531, 389], // US: Netflix, Prime, Disney+, Apple TV, Max, Paramount+, Peacock

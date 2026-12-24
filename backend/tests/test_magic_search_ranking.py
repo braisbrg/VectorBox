@@ -4,8 +4,7 @@ These tests cover the scoring + filtering decisions Magic Search makes
 *after* Qdrant returns candidates: the post-filter that drops rows failing
 intent dimensions, the title-boost eligibility gate (the one that protects
 us from "Deprisa, deprisa → Fast and Furious"), the quality-gate weight
-including the NULL-VBS branch, the blended-score formula, and the
-auto-deep-analysis trigger.
+including the NULL-VBS branch, and the blended-score formula.
 
 Every helper is pure / synchronous — no DB, no Qdrant, no HTTP. The tests
 construct minimal `MovieSearchIntent` objects and `Movie` instances
@@ -15,14 +14,11 @@ import pytest
 from types import SimpleNamespace
 
 from services.magic_search_ranking import (
-    DEEP_ANALYSIS_COMPLEXITY_THRESHOLD,
     TITLE_BOOST_MIN_SIM,
     compute_relevance,
     has_descriptive_filters,
-    intent_complexity,
     movie_passes_post_filter,
     quality_gate_weight,
-    should_run_deep_analysis,
     trim_to_relevant,
     title_boost_eligible,
     title_sim_score,
@@ -47,33 +43,6 @@ def _movie(**overrides):
     )
     base.update(overrides)
     return SimpleNamespace(**base)
-
-
-# ============================================================================
-# intent_complexity
-# ============================================================================
-
-
-def test_intent_complexity_empty_is_zero():
-    assert intent_complexity(_intent()) == 0
-
-
-def test_intent_complexity_counts_each_populated_field():
-    intent = _intent(
-        include_genres=["Drama"], year_min=1990, countries=["France"],
-        min_oscar_wins=1,
-    )
-    assert intent_complexity(intent) == 4
-
-
-def test_intent_complexity_popularity_vibe_counts_when_not_any():
-    assert intent_complexity(_intent(popularity_vibe="hidden_gem")) == 1
-    assert intent_complexity(_intent(popularity_vibe="any")) == 0
-
-
-def test_intent_complexity_reference_movie_counts():
-    """`reference_movie='X'` is a meaningful constraint — count it."""
-    assert intent_complexity(_intent(reference_movie="The Godfather")) == 1
 
 
 # ============================================================================
@@ -269,6 +238,15 @@ def test_post_filter_country_or_within_list():
     assert movie_passes_post_filter(_movie(omdb_countries=None), eu) is False
 
 
+def test_post_filter_country_is_the_first_one_and_can_be_relaxed():
+    """"Cine francés" gave Terminator 2, whose list of countries ends in France. And with too few films from the country
+    asked, the ones let in from others were filtered by it again: that row never got one (both 2026-12-24)."""
+    french = _intent(countries=["France"])
+    terminator = _movie(omdb_countries=["United States", "France"])
+    assert movie_passes_post_filter(terminator, french) is False
+    assert movie_passes_post_filter(terminator, french, relaxed="countries") is True
+
+
 def test_post_filter_language_or_within_list():
     galego = _intent(spoken_languages=["Galician"])
     assert movie_passes_post_filter(_movie(omdb_languages=["Galician", "Spanish"]), galego) is True
@@ -290,36 +268,6 @@ def test_post_filter_awards_contains_all_needles():
         _movie(awards_text=None),
         intent,
     ) is False
-
-
-# ============================================================================
-# should_run_deep_analysis
-# ============================================================================
-
-
-def test_deep_analysis_user_requested_always_wins():
-    assert should_run_deep_analysis(_intent(), user_requested=True) is True
-
-
-def test_deep_analysis_low_complexity_intent_skips():
-    assert should_run_deep_analysis(_intent(include_genres=["Drama"])) is False
-
-
-def test_deep_analysis_auto_triggers_at_threshold():
-    """3 filters set = exactly at threshold → auto-deep."""
-    intent = _intent(
-        include_genres=["Drama"], year_min=1990, countries=["France"],
-    )
-    assert intent_complexity(intent) == DEEP_ANALYSIS_COMPLEXITY_THRESHOLD
-    assert should_run_deep_analysis(intent) is True
-
-
-def test_deep_analysis_just_below_threshold():
-    intent = _intent(
-        include_genres=["Drama"], year_min=1990,
-    )
-    assert intent_complexity(intent) == DEEP_ANALYSIS_COMPLEXITY_THRESHOLD - 1
-    assert should_run_deep_analysis(intent) is False
 
 
 # --- fetch width: a filter needs something to filter -------------------------

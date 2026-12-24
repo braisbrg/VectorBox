@@ -2,7 +2,8 @@
 import asyncio
 import logging
 import random
-from typing import Callable, List, Optional
+from statistics import fmean, pstdev
+from typing import Callable, List, Optional, Sequence
 
 from sqlalchemy import and_, any_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,12 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from models.database import Movie
 from services.magic_search_ranking import (
     RELAX_TOP_COSINE_FLOOR, RELAXED_MIN_ROW, SEARCH_RESULT_LIMIT,
-    compute_relevance, movie_passes_post_filter, needs_era_or_country_relaxation, rank_score,
-    relaxable_dimension, relaxed_filters, search_fetch_limit, should_run_deep_analysis,
-    trim_to_relevant,
+    TAG_BONUS, compute_relevance, has_descriptive_filters, movie_passes_post_filter, needs_era_or_country_relaxation, quality_gate_weight, rank_score,
+    relaxable_dimension, relaxed_filters, search_fetch_limit, trim_to_relevant,
 )
-from services.nlp_search import MovieSearchIntent, search_with_reasoning
+from services.nlp_search import MovieSearchIntent
 from services.qdrant_service import QdrantService
+from services.recommendation_engine import SHORT_FILM_MAX_RUNTIME
 from services.tmdb_client import TMDBClient
 from services.provider_service import provider_names
 from utils.scoring import normalize_film_similarity_score
@@ -37,8 +38,10 @@ _INTENT_FILTER_MAP = (
     ("countries", "countries"), ("spoken_languages", "spoken_languages"),
     ("production_companies", "production_companies"), ("min_vectorbox_score", "min_vectorbox_score"),
 )
-_ES_PROVIDER_WHITELIST = {"Netflix", "Amazon Prime Video", "HBO Max", "Disney+", "Apple TV", "Movistar+", "Filmin"}
-_SHORTER_CUES = ("shorter", "mas corta", "más corta", "mas breve", "más breve")
+_ES_PROVIDER_WHITELIST = {"Netflix", "Amazon Prime Video", "HBO Max", "Disney Plus", "Apple TV", "Movistar Plus+", "Filmin"}
+REFERENCE_FETCH = 60
+NUDGE_POINTS = 5
+WATCHED_COUNT_LIMIT = 99
 
 
 def filter_es_providers(all_providers: List[str]) -> List[str]:
@@ -52,6 +55,8 @@ def build_qdrant_filters(intent: MovieSearchIntent, watchlist_ids: List[int], wa
         qf["popularity_vibe"] = intent.popularity_vibe
     if intent.safe_mode:
         qf["exclude_adult"] = True
+    if not intent.max_runtime_minutes or intent.max_runtime_minutes > SHORT_FILM_MAX_RUNTIME:
+        qf["exclude_shorts_to"] = SHORT_FILM_MAX_RUNTIME  # as in the lists that come from Postgres: only when asked for
     if watchlist_ids:
         qf["include_tmdb_ids"] = watchlist_ids
     if watched_tmdb_ids:
@@ -81,28 +86,36 @@ def _format_movie_result(meta: dict, tid: int, db_movie: Optional[Movie], score:
     }
 
 
+def _tmdb_id(hit: dict) -> int:
+    return int((hit.get("metadata") or {}).get("tmdb_id") or hit["movie_id"])
+
+
+async def watched_near(
+    qdrant: QdrantService, vector: List[float], filters: dict, watched: List[int], include_ids: Optional[List[int]], shown: List[float],
+) -> int:
+    """How many films the user has seen that are as near as the ones `shown` (their cosines)."""
+    within = list(set(watched).intersection(include_ids or watched))
+    if not within or not shown:
+        return 0
+    asked = {k: v for k, v in filters.items() if k != "exclude_tmdb_ids"}
+    return len(await qdrant.search_similar(
+        query_vector=vector, limit=WATCHED_COUNT_LIMIT, score_threshold=min(shown), filters={**asked, "include_tmdb_ids": within}))
+
+
 async def item_to_item_search(
     movie_id: int, movie_title: str, qdrant: QdrantService,
-    watchlist_ids: Optional[List[int]] = None, watched_tmdb_ids: Optional[List[int]] = None,
-    *, db: Optional[AsyncSession] = None, intent: Optional[MovieSearchIntent] = None,
-    reference_runtime: Optional[int] = None, raw_query: Optional[str] = None,
+    include_ids: Optional[List[int]] = None, watched_tmdb_ids: Optional[List[int]] = None,
+    *, db: Optional[AsyncSession] = None, intent: Optional[MovieSearchIntent] = None, nudge: Optional[List[float]] = None,
 ) -> Optional[dict]:
-    """Vector-similarity search anchored on a single reference film."""
+    """Films like one film, by the same order as every other list: how near, held back by how good. `nudge` is what
+    else was asked ("like Alien but under water"): it reorders the near ones and brings in no others."""
     vector = await qdrant.get_vector(movie_id)
     if not vector:
         return None
-    excluded_ids = list({movie_id, *(watched_tmdb_ids or [])})
-    shorter_cap: Optional[int] = None
-    if intent is not None:
-        filters = build_qdrant_filters(intent, watchlist_ids or [], excluded_ids)
-        filters["exclude_adult"], filters["exclude_tmdb_ids"] = True, excluded_ids
-        if intent.max_runtime_minutes is None and reference_runtime and reference_runtime > 45 and any(c in (raw_query or "").lower() for c in _SHORTER_CUES):
-            shorter_cap = reference_runtime - 5
-            filters["max_runtime"] = shorter_cap
-    else:
-        filters = {"exclude_tmdb_ids": excluded_ids, "exclude_adult": True, **({"include_tmdb_ids": watchlist_ids} if watchlist_ids else {})}
-
-    raw_results = await qdrant.search_similar(query_vector=vector, limit=40 if (intent or db) else 25, score_threshold=0.4, filters=filters)
+    seen = list({movie_id, *(watched_tmdb_ids or [])})
+    filters = build_qdrant_filters(intent, include_ids or [], seen) if intent is not None else {"exclude_tmdb_ids": seen, **({"include_tmdb_ids": include_ids} if include_ids else {})}
+    filters["exclude_adult"] = True
+    raw_results = await qdrant.search_similar(query_vector=vector, limit=REFERENCE_FETCH, score_threshold=0.4, filters=filters)
     filtered = [
         r for r in raw_results
         if not (m := r.get("metadata", {})).get("is_adult") and not m.get("is_upcoming")
@@ -111,27 +124,36 @@ async def item_to_item_search(
     ]
     db_movies: dict[int, Movie] = {}
     if db is not None and filtered:
-        cand_ids = [int(r.get("metadata", {}).get("tmdb_id") or r["movie_id"]) for r in filtered]
         rows = (await db.execute(select(Movie).where(
-            Movie.tmdb_id.in_(cand_ids), Movie.is_excluded.is_(False),
+            Movie.tmdb_id.in_([_tmdb_id(r) for r in filtered]), Movie.is_excluded.is_(False),
             Movie.is_upcoming.is_(False), Movie.year.is_not(None), Movie.vote_count >= 10,
         ))).scalars().all()
         db_movies = {m.tmdb_id: m for m in rows}
+        filtered = [r for r in filtered if (m := db_movies.get(_tmdb_id(r))) and (intent is None or movie_passes_post_filter(m, intent))]
 
-    results = []
+    extra: dict[int, float] = {}
+    if nudge and len(filtered) > 1:
+        near = {_tmdb_id(r): r["score"] for r in await qdrant.search_similar(
+            query_vector=nudge, limit=len(filtered), score_threshold=0.0, filters={"include_tmdb_ids": [_tmdb_id(r) for r in filtered]})}
+        if len(near) > 1 and (spread := pstdev(near.values())):
+            middle = fmean(near.values())
+            extra = {tid: NUDGE_POINTS * (score - middle) / spread for tid, score in near.items()}
+
+    results, order = [], {}
     for r in filtered:
-        meta = r.get("metadata", {})
-        tid = int(meta.get("tmdb_id") or r["movie_id"])
+        meta, tid = r.get("metadata", {}), _tmdb_id(r)
         db_movie = db_movies.get(tid)
-        if db is not None and (db_movie is None or (intent is not None and not movie_passes_post_filter(db_movie, intent))):
-            continue
-        results.append(_format_movie_result(meta, tid, db_movie, round(normalize_film_similarity_score(r["score"]), 0), fallback_vbs=meta.get("vectorbox_score")))
-        if len(results) >= 20:
-            break
+        match = normalize_film_similarity_score(r["score"])
+        vbs = db_movie.vectorbox_score if db_movie else meta.get("vectorbox_score")
+        order[tid] = rank_score(match + extra.get(tid, 0.0), quality_gate_weight(vbs, bool(intent and intent.quality_gate_bypass)))
+        results.append(_format_movie_result(meta, tid, db_movie, round(match, 0), fallback_vbs=vbs))
+    results.sort(key=lambda r: -order[r["movie_id"]])
+    del results[SEARCH_RESULT_LIMIT:]
 
+    cosines = {_tmdb_id(r): r["score"] for r in filtered}
+    hidden = await watched_near(qdrant, vector, filters, [w for w in watched_tmdb_ids or [] if w != movie_id], include_ids, [cosines[r["movie_id"]] for r in results])
     base_intent = {"semantic_query": f"Movies like {movie_title}", "reasoning": f"Showing movies similar to '{movie_title}'."}
-    intent_out = {**intent.model_dump(), **({"max_runtime_minutes": shorter_cap} if shorter_cap is not None else {}), **base_intent} if intent is not None else base_intent
-    return {"results": results, "intent": intent_out, "watchlist_applied": bool(watchlist_ids)}
+    return {"results": results, "intent": {**intent.model_dump(), **base_intent} if intent is not None else base_intent, "hidden_watched": hidden}
 
 
 async def catalogue_selection(
@@ -143,9 +165,11 @@ async def catalogue_selection(
     min_oscar_wins: Optional[int] = None, min_imdb_rating: Optional[float] = None, min_metacritic: Optional[int] = None,
     min_rating: Optional[float] = None, countries: Optional[List[str]] = None,
     original_language: Optional[str] = None, spoken_languages: Optional[List[str]] = None,
+    clauses: Sequence = (), size: int = CATALOGUE_SELECTION_SIZE,
 ):
-    """Select quality-gated films directly from Postgres when vector search is bypassed."""
-    from services.recommendation_engine import SHORT_FILM_MAX_RUNTIME, _sample_cached_movie_ids, movie_quality_gate, runtime_at_most
+    """Select quality-gated films directly from Postgres when vector search is bypassed. `top_ranked` is the best `size`
+    by Q, the same ones every time; without it they are drawn from the best."""
+    from services.recommendation_engine import _sample_cached_movie_ids, movie_quality_gate, runtime_at_most
 
     shorts = bool(max_runtime_minutes) and max_runtime_minutes <= SHORT_FILM_MAX_RUNTIME
     conds = [*movie_quality_gate(include_shorts=shorts), Movie.vectorbox_score >= floor, Movie.poster_path.is_not(None)]
@@ -175,12 +199,14 @@ async def catalogue_selection(
     if mpaa_ratings:
         conds.append(or_(Movie.mpaa_rating.in_(mpaa_ratings), and_(Movie.mpaa_rating.is_(None), any_(Movie.genres) == "Family")))
 
-    if top_ranked or watchlist_ids or watched_tmdb_ids:
-        picks = list((await db.execute(select(Movie).where(*conds).order_by(Movie.vectorbox_score.desc().nulls_last()).limit(CATALOGUE_SELECTION_POOL))).scalars().all())
-        if not top_ranked:
-            random.shuffle(picks)
-        elif not production_companies:
-            picks = random.sample(picks, min(len(picks), CATALOGUE_SELECTION_POOL))
+    conds.extend(clauses)  # last: the dearest of them reads the text of every film left
+
+    if top_ranked or watchlist_ids or watched_tmdb_ids or clauses:
+        best = select(Movie).where(*conds).order_by(Movie.vectorbox_score.desc().nulls_last(), Movie.tmdb_id).limit(max(size, CATALOGUE_SELECTION_POOL))
+        picks = list((await db.execute(best)).scalars().all())
+        if top_ranked:
+            return picks[:size]
+        random.shuffle(picks)
     else:
         tag = f"catalogue:f={floor}|g={','.join(sorted(genres or []))}:{int(require_all_genres)}|eg={','.join(sorted(exclude_genres or []))}|st={','.join(sorted(production_companies or []))}|mp={','.join(sorted(mpaa_ratings or []))}|rt={min_runtime_minutes}-{max_runtime_minutes}|yr={year_min}-{year_max}|ow={min_oscar_wins}:im={min_imdb_rating}:mc={min_metacritic}:r={min_rating}|co={','.join(sorted(countries or []))}:ol={original_language}:sl={','.join(sorted(spoken_languages or []))}"
         sampled_ids = await _sample_cached_movie_ids(db, select(Movie.id).where(*conds), tag, CATALOGUE_SELECTION_POOL)
@@ -190,7 +216,7 @@ async def catalogue_selection(
         picks = [by_id[mid] for mid in sampled_ids if mid in by_id]
 
     if any((genres, production_companies, countries, original_language, spoken_languages, min_oscar_wins, min_imdb_rating, min_metacritic, min_rating, max_runtime_minutes, min_runtime_minutes, year_min, year_max)):
-        return picks[:CATALOGUE_SELECTION_SIZE]
+        return picks[:size]
 
     seen_genres, varied = set(), []
     for m in picks:
@@ -198,7 +224,7 @@ async def catalogue_selection(
         if lead not in seen_genres:
             seen_genres.add(lead)
             varied.append(m)
-            if len(varied) >= CATALOGUE_SELECTION_SIZE:
+            if len(varied) >= size:
                 break
     return varied
 
@@ -264,6 +290,12 @@ async def relax_and_trim_results(
     dense_hits = [r for r in gated if not r.get("lexical_match")]
     lex_hits = [r for r in gated if r.get("lexical_match")]
     trimmed = (trim_to_relevant(dense_hits) if apply_cliff else dense_hits) + (trim_to_relevant(lex_hits) if apply_cliff else lex_hits)
+    if len(trimmed) < RELAXED_MIN_ROW and has_descriptive_filters(intent) and not relaxable_dimension(intent):
+        # Few are near, but all meet what was asked: "an epic over three hours" is not only four films.
+        trimmed = sorted(gated, key=lambda r: r.get("score") or 0.0, reverse=True)[:RELAXED_MIN_ROW]
+    elif len(trimmed) < RELAXED_MIN_ROW and intent.tags:
+        have = {r["movie_id"] for r in trimmed}  # the ones with the tag itself, before going out of the years asked
+        trimmed += sorted((r for r in lex_hits if r["movie_id"] not in have), key=lambda r: r.get("score") or 0.0, reverse=True)[:RELAXED_MIN_ROW - len(trimmed)]
 
     relaxed_dimension: Optional[str] = None
     if needs_era_or_country_relaxation(trimmed) and (dimension := relaxable_dimension(intent)):
@@ -304,14 +336,13 @@ async def relax_and_trim_results(
 async def hydrate_and_rank_results(
     raw_results: list[dict], query: str, intent: MovieSearchIntent, country_code: str,
     db: AsyncSession, tmdb: TMDBClient, *, provider_service_cls,
-    es_filter_fn: Callable[[List[str]], List[str]], allow_deep_analysis: bool, use_deep_analysis: Optional[bool],
+    es_filter_fn: Callable[[List[str]], List[str]],
 ) -> list[dict]:
-    """Post-filter via DB metadata, hydrate posters/providers, rank, and optionally deep-analyze."""
+    """Post-filter via DB metadata, hydrate posters/providers and rank."""
     tmdb_ids = [int(tid) for r in raw_results if (tid := r.get("metadata", {}).get("tmdb_id") or r.get("movie_id"))]
     db_movies = {m.tmdb_id: m for m in (await db.execute(select(Movie).where(Movie.tmdb_id.in_(tmdb_ids)))).scalars().all()} if tmdb_ids else {}
-    dropped = {tid for tid, m in db_movies.items() if not movie_passes_post_filter(m, intent)}
-    if dropped:
-        raw_results = [r for r in raw_results if int(r.get("metadata", {}).get("tmdb_id") or r["movie_id"]) not in dropped]
+    # What came in with a filter relaxed is not asked for that filter again: no film from another country ever got past.
+    raw_results = [r for r in raw_results if (m := db_movies.get(_tmdb_id(r))) is None or movie_passes_post_filter(m, intent, r.get("outside_filters"))]
 
     missing_ids = [
         tid for r in raw_results
@@ -336,6 +367,8 @@ async def hydrate_and_rank_results(
             if not meta.get("overview"):
                 meta["overview"] = det.get("overview", "")
         relevance, _, qw = compute_relevance(r["score"], query, intent, meta.get("title") or "", db_movie.vectorbox_score if db_movie else None)
+        if intent.tags and set(intent.tags).intersection(k.lower() for k in getattr(db_movie, "keywords", None) or ()):
+            relevance = min(relevance + TAG_BONUS, 99.0)
         results.append(_format_movie_result(
             meta, tmdb_id, db_movie, round(relevance, 0),
             poster_path=poster_path, _rank=rank_score(relevance, qw),
@@ -359,14 +392,4 @@ async def hydrate_and_rank_results(
         logger.error(f"Failed to fetch providers for search results: {e}")
         for r in results:
             r["streaming_providers"] = []
-
-    if allow_deep_analysis and should_run_deep_analysis(intent, user_requested=use_deep_analysis) and results:
-        try:
-            if picked := await search_with_reasoning(query, results):
-                reasons = {p.movie_id: p.ai_reason for p in picked}
-                curated = [{**r, "ai_reason": reasons[r["movie_id"]]} for r in results if r["movie_id"] in reasons]
-                if curated:
-                    results = curated
-        except Exception as e:
-            logger.error(f"Deep Analysis failed (graceful fallback): {e}")
     return results

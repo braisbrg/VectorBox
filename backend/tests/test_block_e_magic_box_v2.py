@@ -2,12 +2,12 @@
 1) Native OpenAI JSON schema parsing (replacing instructor)
 2) Studio normalization & simple intent fast-path (Ghibli, A24, Pixar, Blumhouse)
 3) Local degraded fallback preserving genres / studios / eras
-4) Crew fast-path (composers / writers / cinematographers) & post-filtering
+4) A composer, a writer or a cinematographer named in the request & post-filtering
 5) Kids safety (Family + G/PG, excluding adult animation & Horror)
 6) item_to_item_search exclude_adult + watched exclusions
 """
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -15,18 +15,18 @@ import routers.search as search_router
 import services.nlp_search as nlp_search
 from services.magic_search_ranking import (
     has_descriptive_filters,
-    intent_complexity,
     movie_passes_post_filter,
     search_fetch_limit,
 )
 from services.nlp_search import (
     MovieSearchIntent,
     _extract_structured_model,
-    ensure_audience_request,
     extract_local_fallback_intent,
+    finalize_intent,
     normalize_studios,
     try_parse_simple_intent,
 )
+from services.phrase_rules import Known
 from services.search_pipeline import build_qdrant_filters, catalogue_selection, item_to_item_search
 
 
@@ -100,7 +100,7 @@ def test_local_degraded_fallback_preserves_constraints():
 
 
 def test_kids_safety_audience_request_and_catalogue_selection_filters():
-    kids_intent = ensure_audience_request(
+    kids_intent = finalize_intent(
         MovieSearchIntent(semantic_query="algo para ver con niños", reasoning="r"),
         "algo para ver con niños",
     )
@@ -140,39 +140,32 @@ async def test_catalogue_selection_compiles_kids_safety_and_studio_filters():
 
 
 @pytest.mark.asyncio
-async def test_crew_fast_path_resolves_composer_writer_cinematographer():
-    for query, expected_role, expected_name, attr in [
-        ("música de Hans Zimmer", "composer", "Hans Zimmer", "composers"),
-        ("guion de Charlie Kaufman", "writer", "Charlie Kaufman", "writers"),
-        ("fotografía de Roger Deakins", "cinematographer", "Roger Deakins", "cinematographers"),
-    ]:
-        rows = [
-            SimpleNamespace(
-                tmdb_id=10, title="Film One", overview="O", poster_path="/1.jpg",
-                year=2010, runtime=120, genres=["Drama"], vote_average=8.0,
-                vectorbox_score=85.0, title_es=None, overview_es=None,
-                **{attr: [expected_name]},
-            ),
-            SimpleNamespace(
-                tmdb_id=20, title="Film Two", overview="O2", poster_path="/2.jpg",
-                year=2014, runtime=130, genres=["Drama"], vote_average=8.2,
-                vectorbox_score=88.0, title_es=None, overview_es=None,
-                **{attr: [expected_name]},
-            ),
-        ]
+@pytest.mark.parametrize("query, role, name, column", [
+    ("música de Hans Zimmer", "composer", "Hans Zimmer", "movies.composers"),
+    ("guion de Charlie Kaufman", "writer", "Charlie Kaufman", "movies.writers"),
+    ("fotografía de Roger Deakins", "cinematographer", "Roger Deakins", "movies.cinematographers"),
+])
+async def test_the_job_named_decides_whose_films_are_looked_for(monkeypatch, query, role, name, column):
+    from sqlalchemy import and_
+    from sqlalchemy.dialects import postgresql
 
-        class _FakeDB:
-            async def execute(self, _stmt):
-                return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
+    films = [SimpleNamespace(
+        tmdb_id=i, title=f"Film {i}", overview="O", poster_path="/1.jpg", year=2010, runtime=120, genres=["Drama"],
+        vote_average=8.0, vectorbox_score=85.0, title_es=None, overview_es=None,
+    ) for i in range(10, 20)]
+    pick = AsyncMock(return_value=films)
+    known = Known(people={name.lower(): (name, {role: 9})})
+    monkeypatch.setattr(search_router, "load_known", AsyncMock(return_value=known))
+    monkeypatch.setattr(search_router, "_pick_reference_movie", AsyncMock(return_value=None))
+    monkeypatch.setattr(search_router, "_catalogue_selection", pick)
 
-        res = await search_router._try_crew_fast_path(_FakeDB(), query, [], watched_tmdb_ids=[20])
-        # watched_tmdb_ids=[20] leaves only 1 unseen (<2), so with [] unseen it returns both:
-        assert res is None
-        res2 = await search_router._try_crew_fast_path(_FakeDB(), query, [], watched_tmdb_ids=[])
-        assert res2 is not None
-        assert res2.intent["crew_role"] == expected_role
-        assert res2.intent["crew_name"] == expected_name
-        assert [r["movie_id"] for r in res2.results] == [10, 20]
+    res = await search_router._run_natural_search(
+        search_router.SearchRequest(query=query), None, MagicMock(), MagicMock(), MagicMock(), MagicMock(), None)
+
+    assert (res.intent["crew_role"], res.intent["crew_name"]) == (role, name)
+    assert [r["movie_id"] for r in res.results] == list(range(10, 20))
+    sql = str(and_(*pick.await_args.kwargs["clauses"]).compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+    assert column in sql and name.lower() in sql.lower()
 
 
 def test_qdrant_filter_map_and_post_filter_enforce_studios_and_crew():
@@ -183,7 +176,6 @@ def test_qdrant_filter_map_and_post_filter_enforce_studios_and_crew():
         crew_name="Hans Zimmer",
         reasoning="r",
     )
-    assert intent_complexity(intent) >= 2
     qfilters = build_qdrant_filters(intent, watchlist_ids=[], watched_tmdb_ids=[5])
     assert qfilters["production_companies"] == ["A24"]
 
@@ -211,8 +203,8 @@ async def test_item_to_item_search_excludes_adult_upcoming_and_watched():
             {"movie_id": 102, "score": 0.85, "metadata": {"tmdb_id": 102, "title": "Good"}},
         ]),
     )
-    out = await item_to_item_search(50, "Ref", qdrant, watchlist_ids=None, watched_tmdb_ids=[77])
+    out = await item_to_item_search(50, "Ref", qdrant, include_ids=None, watched_tmdb_ids=[77])
     assert [r["movie_id"] for r in out["results"]] == [102]
-    sent_filters = qdrant.search_similar.await_args.kwargs["filters"]
+    sent_filters = qdrant.search_similar.await_args_list[0].kwargs["filters"]  # the second one counts the watched ones
     assert sent_filters["exclude_adult"] is True
     assert set(sent_filters["exclude_tmdb_ids"]) == {50, 77}

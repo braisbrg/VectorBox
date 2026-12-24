@@ -57,8 +57,11 @@ def test_sin_vbs_el_peso_es_neutro():
 
 
 def test_el_filtro_es_deja_solo_plataformas_de_espana_en_su_orden():
-    assert filter_es_providers(["Hulu", "Netflix", "Peacock", "Movistar+", "Filmin"]) == [
+    """Con los nombres que traen los datos: la lista decía "Movistar+" y "Disney+", que no lleva ninguna fila, así que las
+    dos plataformas no salieron nunca en la búsqueda (1.181 y 1.076 películas en España, 2026-12-24)."""
+    assert filter_es_providers(["Hulu", "Netflix", "Peacock", "Movistar Plus+", "Disney Plus", "Filmin"]) == [
         "Netflix",
-        "Movistar+",
+        "Movistar Plus+",
+        "Disney Plus",
         "Filmin",
     ]

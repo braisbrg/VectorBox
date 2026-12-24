@@ -91,8 +91,10 @@ async def lifespan(app: FastAPI):
         from config import AsyncSessionLocal
         from services.lexical_channel import load_vocabulary
         from services.nlp_search import get_llm_client
+        from services.phrase_lexicon import load_known
         async with AsyncSessionLocal() as _db:
             await load_vocabulary(_db)
+            await load_known(_db)
         await asyncio.get_running_loop().run_in_executor(None, get_llm_client)
         logger.info("Lexical vocabulary and LLM client warm.")
     except Exception as e:

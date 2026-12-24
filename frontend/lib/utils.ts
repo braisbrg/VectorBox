@@ -65,6 +65,23 @@ export function localizeFields<T>(data: T, language: string): T {
 }
 
 /** "Estados Unidos", or "EE. UU." on a badge: how a country code reads. */
+let regionCodes: Map<string, string> | undefined;
+
+/** The catalogue keeps countries by their English name. One that no longer exists has no translation and stays as it is. */
+export function countryLabel(name: string, language: string): string {
+    if (!regionCodes) {
+        regionCodes = new Map();
+        const english = new Intl.DisplayNames("en", { type: "region", style: "short" });
+        const letters = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"];
+        for (const a of letters) for (const b of letters) {
+            const region = english.of(a + b);
+            if (region && region !== a + b && !regionCodes.has(region)) regionCodes.set(region, a + b);
+        }
+    }
+    const code = regionCodes.get({ "United States": "US", "United Kingdom": "UK" }[name] ?? name);
+    return code ? regionName(code, language) : name;
+}
+
 export const regionName = (code: string, language: string, style: "long" | "short" = "long") =>
     new Intl.DisplayNames(language, { type: "region", style }).of(code) ?? code;
 

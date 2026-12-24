@@ -60,7 +60,7 @@ def test_folding_collapses_spellings_without_merging_people():
     abajo es lo que NO se puede romper al arreglarlo — "Anderson" no puede juntar
     a Wes, a Paul Thomas y a Brad, que es justo por lo que el match es exacto.
     """
-    from routers.search import _normalize_needle as fold
+    from services.phrase_lexicon import normalize_needle as fold
 
     for variante in ("Akira Kurosawa", "akira kurosawa", "AKIRA KUROSAWA",
                      "Akira  Kurosawa", "  akira kurosawa  "):

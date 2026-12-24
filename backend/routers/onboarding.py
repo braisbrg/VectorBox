@@ -27,7 +27,7 @@ from limiter import limiter
 from models.database import User, Movie, UserRating
 from models.schemas import TokenResponse
 from services import metrics
-from routers.search import _match_expression, _normalize_needle
+from services.phrase_lexicon import match_expression, normalize_needle
 from services.recommendation_engine import movie_quality_gate
 from services.qdrant_service import QdrantService
 from services.onboarding_service import ONBOARDING_THRESHOLD, count_real_onboarding_ratings
@@ -293,14 +293,14 @@ async def search_onboarding_movies(
     db: AsyncSession = Depends(get_db),
 ):
     """Public DB-only accent/punctuation-folded title search for the onboarding modal."""
-    needle = _normalize_needle(q)
+    needle = normalize_needle(q)
     if len(needle) < 2:
         return []
 
     result = await db.execute(
         select(Movie)
         .where(or_(*(
-            _match_expression(col).contains(needle)
+            match_expression(col).contains(needle)
             for col in (Movie.title, Movie.title_es, Movie.original_title)
         )))
         .where(Movie.poster_path.isnot(None))

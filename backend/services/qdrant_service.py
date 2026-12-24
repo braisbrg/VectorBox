@@ -59,7 +59,7 @@ class QdrantService:
         "max_vote_count", "min_audience_gate", "popularity_vibe", "original_language",
         "include_keywords", "include_tmdb_ids", "exclude_tmdb_ids",
         "production_companies", "min_vectorbox_score", "min_imdb_rating", "min_metacritic",
-        "countries", "spoken_languages", "mpaa_ratings", "min_oscar_wins", "exclude_adult",
+        "countries", "spoken_languages", "mpaa_ratings", "min_oscar_wins", "exclude_adult", "exclude_shorts_to",
         "mood_gravedad_min", "mood_gravedad_max", "mood_humanidad_min", "mood_humanidad_max",
         "mood_min_votes", "mood_max_votes", "mood_min_vbs",
     })
@@ -225,6 +225,9 @@ class QdrantService:
             if "max_runtime" in filters and filters["max_runtime"]:
                 # gt 0 excludes unknown runtimes (stored as 0).
                 must_conditions.append(FieldCondition(key="runtime", range={"gt": 0, "lte": filters["max_runtime"]}))
+
+            if filters.get("exclude_shorts_to"):
+                must_not_conditions.append(FieldCondition(key="runtime", range={"gt": 0, "lte": filters["exclude_shorts_to"]}))  # 0 is unknown, not short
 
             if "popularity_vibe" in filters:
                 vibe = filters["popularity_vibe"]

@@ -15,7 +15,10 @@ QUALITY_STEEPNESS = 0.10
 QUALITY_FLOOR_DEFAULT = 0.20
 QUALITY_FLOOR_BYPASS = 0.10
 
-LOW_CONFIDENCE_MEAN = 0.43
+LOW_CONFIDENCE_MEAN = 0.43  # below it the row is weak: relax a filter, or pick from the catalogue
+# Below it the request is not about films. At 0.43 the door was shut on 8 of 12 good descriptions in Spanish and 4 of
+# 12 in English; the best nonsense reaches 0.276 and the worst good one 0.316 (2026-12-24).
+NOT_UNDERSTOOD_MEAN = 0.30
 OPEN_REQUEST_MIN_VBS = 80
 CONFIDENCE_SAMPLE = 10
 RELEVANCE_CLIFF = 0.85
@@ -34,18 +37,19 @@ MATCH_POWER = 3
 SEARCH_FETCH_DEFAULT = 20
 SEARCH_FETCH_POST_FILTERED = 150
 SEARCH_RESULT_LIMIT = 20
-DEEP_ANALYSIS_COMPLEXITY_THRESHOLD = 3
+TAG_BONUS = 8  # points of match for a film that carries a tag the request names
 
 _SUBJECT_ATTRS = (
     "include_genres", "year_min", "year_max", "min_runtime_minutes", "max_runtime_minutes",
     "original_language", "mpaa_ratings", "countries", "spoken_languages",
-    "awards_contains", "production_companies", "crew_name",
+    "awards_contains", "production_companies", "crew_name", "tags", "providers", "facts", "mood_bounds",
+    "exclude_genres", "exclude_countries", "exclude_terms",
 )
 _QUALITY_ATTRS = ("min_vectorbox_score", "min_rating", "min_imdb_rating", "min_metacritic", "min_oscar_wins")
 _DESCRIPTIVE_ATTRS = (*_SUBJECT_ATTRS, "min_rating", "min_oscar_wins", "min_imdb_rating", "min_metacritic", "min_vectorbox_score")
 _CREW_ATTR_MAP = {
     "director": "directors", "writer": "writers",
-    "composer": "composers", "cinematographer": "cinematographers",
+    "composer": "composers", "cinematographer": "cinematographers", "actor": "cast",
 }
 
 
@@ -85,11 +89,6 @@ def relaxed_filters(qdrant_filters: dict, dimension: str) -> dict:
     return {k: v for k, v in qdrant_filters.items() if k not in dropped}
 
 
-def intent_complexity(intent: MovieSearchIntent) -> int:
-    n = sum(1 for a in (*_DESCRIPTIVE_ATTRS, "reference_movie") if getattr(intent, a))
-    return n + (intent.popularity_vibe != "any")
-
-
 def has_descriptive_filters(intent: MovieSearchIntent) -> bool:
     return any(getattr(intent, a) for a in _DESCRIPTIVE_ATTRS)
 
@@ -99,7 +98,7 @@ def has_post_filters(intent: MovieSearchIntent) -> bool:
 
 
 def search_fetch_limit(intent: MovieSearchIntent) -> int:
-    return SEARCH_FETCH_POST_FILTERED if (has_post_filters(intent) or intent.production_companies or intent.crew_name) else SEARCH_FETCH_DEFAULT
+    return SEARCH_FETCH_POST_FILTERED if (has_post_filters(intent) or intent.production_companies or intent.crew_name or intent.countries) else SEARCH_FETCH_DEFAULT
 
 
 def is_quality_only_request(intent: MovieSearchIntent) -> bool:
@@ -137,15 +136,18 @@ def compute_relevance(raw_cosine: float, query: str, intent: MovieSearchIntent, 
     return score, ts, quality_gate_weight(vbs, intent.quality_gate_bypass)
 
 
-def movie_passes_post_filter(movie: Movie, intent: MovieSearchIntent) -> bool:
-    """Return True if `movie` satisfies every post-filter constraint on `intent`."""
+def movie_passes_post_filter(movie: Movie, intent: MovieSearchIntent, relaxed: Optional[str] = None) -> bool:
+    """Return True if `movie` satisfies every post-filter constraint on `intent`, but for the one `relaxed`."""
     if getattr(movie, "is_excluded", False) or (intent.safe_mode and bool(movie.is_adult)) or movie.is_upcoming:
         return False
     if intent.mpaa_ratings is not None and (movie.mpaa_rating or "") not in set(intent.mpaa_ratings):
         return False
     if intent.min_oscar_wins and (movie.oscar_wins or 0) < intent.min_oscar_wins:
         return False
-    for wanted, attr in ((intent.countries, "omdb_countries"), (intent.spoken_languages, "omdb_languages"), (intent.production_companies, "production_companies")):
+    # The first country is whose film it is, as in the catalogue's own lists: Terminator 2 names France too.
+    if intent.countries and relaxed != "countries" and (movie.omdb_countries or [None])[0] not in intent.countries:
+        return False
+    for wanted, attr in ((intent.spoken_languages, "omdb_languages"), (intent.production_companies, "production_companies")):
         if wanted is not None and set(getattr(movie, attr, None) or []).isdisjoint(wanted):
             return False
     if intent.awards_contains:
@@ -157,7 +159,3 @@ def movie_passes_post_filter(movie: Movie, intent: MovieSearchIntent) -> bool:
         if not any(target in p.lower() for p in (getattr(movie, col_attr, None) or [])):
             return False
     return intent.min_vectorbox_score is None or (movie.vectorbox_score or 0) >= intent.min_vectorbox_score
-
-
-def should_run_deep_analysis(intent: MovieSearchIntent, user_requested: bool = False) -> bool:
-    return bool(user_requested) or intent_complexity(intent) >= DEEP_ANALYSIS_COMPLEXITY_THRESHOLD

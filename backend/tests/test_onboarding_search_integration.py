@@ -21,7 +21,7 @@ async def test_carousel_search_folds_accents_and_reads_the_spanish_title():
     from config import AsyncSessionLocal, engine
     from models.database import Movie
     from routers.onboarding import search_onboarding_movies
-    from routers.search import _normalize_needle
+    from services.phrase_lexicon import normalize_needle
 
     searchable = (Movie.poster_path.isnot(None), Movie.vectorbox_score.isnot(None))
     request = Request({"type": "http", "method": "GET", "path": "/", "headers": []})
@@ -36,7 +36,7 @@ async def test_carousel_search_folds_accents_and_reads_the_spanish_title():
                 .order_by(desc(Movie.vote_count)).limit(1))).scalar_one()
 
             plain = await search_onboarding_movies.__wrapped__(
-                request=request, q=_normalize_needle(accented.title), db=s)
+                request=request, q=normalize_needle(accented.title), db=s)
             by_spanish = await search_onboarding_movies.__wrapped__(
                 request=request, q=spanish.title_es, db=s)
 

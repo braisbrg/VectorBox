@@ -83,7 +83,7 @@ def test_nlp_prompt_and_schema_stay_slim():
     start = src.index('system_prompt = """') + len('system_prompt = """')
     end = src.index('"""', start)
     sys_prompt = src[start:end]
-    schema = json.dumps(MovieSearchIntent.model_json_schema(), ensure_ascii=False)
+    schema = json.dumps(nlp_search._json_schema_format(MovieSearchIntent), ensure_ascii=False)  # what is sent: the fields of the rules are not
     total_chars = len(sys_prompt) + len(schema)
     assert total_chars < 5500, f"Prompt+schema regrew to {total_chars} chars (~{total_chars//4} tokens)"
 
@@ -132,7 +132,7 @@ async def test_parse_user_intent_cached_uses_ram_semantic_before_llm(monkeypatch
     nlp_search._semantic_intent_cache.clear()
     calls = 0
 
-    async def fake_parse(q: str):
+    async def fake_parse(q: str, _phrase=None):
         nonlocal calls
         calls += 1
         return MovieSearchIntent(semantic_query="dark psychological thriller", reasoning="llm")
@@ -165,15 +165,25 @@ def test_try_parse_simple_intent_handles_clean_structured_queries(
     assert intent.countries == expected_countries
 
 
-@pytest.mark.parametrize("nuanced_query", [
-    "algo lento y triste sobre el duelo, sin sustos",
+@pytest.mark.parametrize("plot", [
     "movies like Inception",
-    "películas para ver con mis niños",
-    "un thriller psicológico de los 90 sobre amnesia",
-    "no se que ver",
+    "la del niño que ve muertos",
+    "two strangers who only talk at night",
 ])
-def test_try_parse_simple_intent_defers_nuanced_queries_to_llm(nuanced_query):
-    assert try_parse_simple_intent(nuanced_query) is None
+def test_a_plot_the_rules_cannot_read_is_left_for_the_model(plot):
+    assert try_parse_simple_intent(plot) is None
+
+
+@pytest.mark.parametrize("query, kept", [
+    ("algo lento y triste sobre el duelo, sin sustos", {"tags": ["grief"], "mood": "moving", "exclude_genres": ["Horror"]}),
+    ("películas para ver con mis niños", {"audience_request": True, "mpaa_ratings": ["G", "PG"]}),
+    ("un thriller psicológico de los 90 sobre amnesia", {"tags": ["psychological thriller", "amnesia"], "year_min": 1990, "year_max": 1999}),
+    ("no se que ver", {"open_request": True}),
+])
+def test_the_shades_of_a_request_survive_without_the_model(query, kept):
+    """These went to the model so as not to lose the second half of the sentence. The rules read it now (2026-12-24)."""
+    intent = try_parse_simple_intent(query)
+    assert {name: getattr(intent, name) for name in kept} == kept
 
 
 def test_could_be_exact_title_filters_descriptive_sentences():

@@ -160,8 +160,8 @@ const SECTIONS: LegalSection[] = [
                 </ul>
                 <p className={`${MUTED} mt-4`}>
                     Cross-border transfers rely on Standard Contractual Clauses (SCCs) or the EU-US Data Privacy
-                    Framework where applicable. LLM providers receive anonymised natural-language search queries
-                    (Groq/Gemini), public film metadata for cinematic description enrichment (Gemini), and film
+                    Framework where applicable. LLM providers receive, without your identity, the natural-language
+                    search queries that our own rules cannot read in full (Groq/Gemini), public film metadata for cinematic description enrichment (Gemini), and film
                     titles/genres for taste-cluster labelling (Groq). No personal identifiers, emails, usernames,
                     or Letterboxd review text are shared with them.
                 </p>

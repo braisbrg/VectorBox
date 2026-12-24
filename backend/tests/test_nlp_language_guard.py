@@ -134,26 +134,32 @@ def test_empty_semantic_query_falls_back_to_the_raw_query():
     assert both.original_language is None
 
 
-def test_both_llm_returns_go_through_finalize_intent():
-    """Neither the primary nor the fallback may skip the repairs."""
-    import inspect
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answers", ["the first model", "the second model", "nobody", "there is no key"])
+async def test_the_phrase_rules_whoever_answers(monkeypatch, answers):
+    """The model, its substitute and the two ways of giving up: none may lose a filter that was said, nor add one that was
+    not. With the quota spent (100 requests a day since December 2026) the last two are the everyday case."""
     from services import nlp_search
 
-    src = inspect.getsource(nlp_search.parse_user_intent)
-    # Matched on `finalize_intent(await ` rather than on the callee's name: the
-    # assertion used to spell out `finalize_intent(await client`, and adding an
-    # OTel wrapper around the same call broke a test whose property was untouched.
-    # What matters is that every model return is repaired, not who makes the call.
-    assert src.count("finalize_intent(await ") == 2, (
-        "both the primary and the fallback model call must be wrapped — "
-        "an unwrapped path can still emit an empty semantic_query"
-    )
-    # And the give-up paths too, which is what keeps the deterministic guards
-    # working when Groq is rate limited (measured: 8000 tokens per MINUTE).
-    assert src.count("finalize_intent(MovieSearchIntent(") == 2, (
-        "both give-up paths must finalize — otherwise a rate-limited user loses "
-        "the audience/quality guards that need no model at all"
-    )
+    calls = []
+
+    async def model(*_args, **_kw):
+        calls.append(1)
+        if answers == "nobody" or (answers == "the second model" and len(calls) == 1):
+            raise RuntimeError("429")
+        return _intent(semantic_query="", original_language="es", countries=["France"], include_genres=["Drama"])
+
+    monkeypatch.setenv("GROQ_API_KEY", "not-a-key")
+    monkeypatch.setattr(nlp_search, "_invoke_intent_model", model)
+    monkeypatch.setattr(nlp_search, "get_llm_client", lambda: None if answers == "there is no key" else object())
+
+    query = "algo de terror que no sea muy largo sobre gemelos que se odian"
+    out = await nlp_search.parse_user_intent(query)
+
+    assert out.semantic_query.strip()
+    assert (out.include_genres, out.min_runtime_minutes, out.max_runtime_minutes) == (["Horror"], 40, 90)
+    assert (out.original_language, out.countries) == (None, None)
+    assert nlp_search.parse_failed(out) is (answers in ("nobody", "there is no key"))
 
 
 # ── revisión 2026-07-28: países y falsos positivos por substring ─────────────

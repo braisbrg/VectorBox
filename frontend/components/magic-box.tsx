@@ -39,6 +39,7 @@ export function MagicBox({ embedded = false, onClose, initialQuery }: {
     const [lowConfidence, setLowConfidence] = useState(false);
     const [degraded, setDegraded] = useState(false);
     const [relaxedFilter, setRelaxedFilter] = useState<string | null>(null);
+    const [hiddenWatched, setHiddenWatched] = useState(0);
     const [query, setQuery] = useState("");
     const [results, setResults] = useState<SearchResult[]>([]);
     const [intent, setIntent] = useState<SearchIntent | null>(null);
@@ -125,7 +126,7 @@ export function MagicBox({ embedded = false, onClose, initialQuery }: {
     }, [pathname, onClose]);
 
     const searchMutation = useMutation({
-        mutationFn: async ({ text, cleared }: { text: string; cleared?: string[] }) => {
+        mutationFn: async ({ text, cleared, watched }: { text: string; cleared?: string[]; watched?: boolean }) => {
             const t0 = performance.now();
             const res = isSignedIn
                 ? await api.post("/api/search/natural", {
@@ -133,6 +134,7 @@ export function MagicBox({ embedded = false, onClose, initialQuery }: {
                       ...(cleared && cleared.length ? { cleared_filters: cleared } : {}),
                       country_code: "ES",
                       watchlist: onlyWatchlist,
+                      include_watched: Boolean(watched),
                   })
                 : await api.post("/api/search/try", { query: text.slice(0, GUEST_MAX_QUERY), country_code: "ES" });
             return { data: res.data, ms: Math.round(performance.now() - t0) };
@@ -142,6 +144,7 @@ export function MagicBox({ embedded = false, onClose, initialQuery }: {
             setDegraded(Boolean(data.degraded));
             if (data.watchlist_applied) setOnlyWatchlist(true);
             setRelaxedFilter(data.relaxed_filter ?? null);
+            setHiddenWatched(data.hidden_watched ?? 0);
             setResults(Array.from(new Map((data.results as SearchResult[]).map((r) => [r.movie_id, r])).values()));
             setIntent(data.intent);
             setActive(0);
@@ -172,15 +175,16 @@ export function MagicBox({ embedded = false, onClose, initialQuery }: {
         runSearch(initialQuery);
     }, [initialQuery, runSearch]);
 
+    // What was searched, not what is being typed now.
+    const searched = searchMutation.variables?.text ?? "";
+    const showingWatched = Boolean(searchMutation.variables?.watched);
+
     const removeChip = (chip: Chip) => {
         if (!intent || chip.clears.length === 0) return;
         const nextCleared = Array.from(new Set([...clearedFilters, ...chip.clears]));
         setClearedFilters(nextCleared);
-        searchMutation.mutate({ text: query, cleared: nextCleared });
+        searchMutation.mutate({ text: searched, cleared: nextCleared, watched: showingWatched });
     };
-
-    // What was searched, not what is being typed now.
-    const searched = searchMutation.variables?.text ?? "";
     const openResult = useCallback(
         (r: SearchResult) => setQuickLook(searchToQuickLook(r, searched)),
         [searched],
@@ -245,7 +249,7 @@ export function MagicBox({ embedded = false, onClose, initialQuery }: {
                     onChange={(e) => setQuery(e.target.value)}
                     aria-label={t("ui.mb_search_label")}
                     placeholder={t(mode === "title" ? "mb.title_placeholder" : "mobile.placeholder")}
-                    className="flex-1 bg-transparent font-mono text-base text-fg placeholder:text-fg-3 focus:outline-none sm:text-[15px]"
+                    className="min-w-0 flex-1 bg-transparent font-mono text-base text-fg placeholder:text-fg-3 focus:outline-none sm:text-[15px]"
                 />
                 {mode === "vibe" && isSignedIn && (
                     <button
@@ -264,7 +268,7 @@ export function MagicBox({ embedded = false, onClose, initialQuery }: {
                 {(mode === "title" ? titleSearching : searchMutation.isPending) ? (
                     <Loader2 className="size-4 animate-spin text-primary" />
                 ) : mode === "vibe" && elapsed != null ? (
-                    <span className="font-display text-[11px] tracking-[0.1em] text-fg-3">{elapsed}ms</span>
+                    <span className="hidden font-display text-[11px] tracking-[0.1em] text-fg-3 sm:inline">{elapsed}ms</span>
                 ) : onClose ? (
                     <Kbd k="esc" />
                 ) : null}
@@ -318,12 +322,16 @@ export function MagicBox({ embedded = false, onClose, initialQuery }: {
 
             {mode === "vibe" && hasResults && intent && (
                 <MagicBoxVibeResults
-                    chips={intentToChips(intent)}
+                    chips={intentToChips(intent, language, t)}
                     isSignedIn={isSignedIn}
                     isPending={searchMutation.isPending}
                     degraded={degraded}
                     lowConfidence={lowConfidence}
                     relaxedFilter={relaxedFilter}
+                    notApplied={intent.not_applied ?? []}
+                    hiddenWatched={hiddenWatched}
+                    showingWatched={showingWatched}
+                    onToggleWatched={() => mutate({ text: searched, cleared: clearedFilters, watched: !showingWatched })}
                     results={results}
                     active={active}
                     language={language}

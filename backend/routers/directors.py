@@ -15,7 +15,7 @@ from models.database import Movie, UserRating
 from models.schemas import TokenResponse
 # La misma plegadura que usan los títulos (unaccent + lower + puntuación). Se
 # importa en vez de copiarse: dos definiciones de "el mismo nombre" se separan.
-from routers.search import _match_expression, _normalize_needle
+from services.phrase_lexicon import match_expression, normalize_needle
 from services.tmdb_client import TMDBClient
 
 logger = logging.getLogger(__name__)
@@ -43,12 +43,12 @@ SORTS = {
 def is_director(needle: str):
     """EXISTS predicate matching normalized director array entries against `needle`."""
     d = func.unnest(Movie.directors).column_valued("d")
-    return select(1).where(_match_expression(d) == needle).exists()
+    return select(1).where(match_expression(d) == needle).exists()
 
 
 def credited(role: str, name: str):
     """An actor is matched as written, by the GIN index (1.5 ms): folding the cast took 297 ms to join 11 spellings."""
-    return Movie.cast.contains([name]) if role == "actor" else is_director(_normalize_needle(name))
+    return Movie.cast.contains([name]) if role == "actor" else is_director(normalize_needle(name))
 
 
 def director_shape(rows: list, name: str = "") -> dict:
@@ -155,7 +155,7 @@ async def director_films(
     current_user: Optional[TokenResponse] = Depends(get_optional_current_user),
 ):
     """Public filmography + optional per-user library stats (cached split by normalized name)."""
-    needle = name.strip() if role == "actor" else _normalize_needle(name)
+    needle = name.strip() if role == "actor" else normalize_needle(name)
     cache_key = (f"{role}:{DIRECTOR_CACHE_VERSION}:{lang}:"
                  f"{needle}:{sort}:{limit}:{offset}")
     public = None
@@ -205,14 +205,14 @@ async def _build_public(needle: str, sort: str, limit: int, offset: int,
         "year": lambda m: (m.year is None, -(m.year or 0), m.title or ""),
         "score": lambda m: (m.vectorbox_score is None, -(m.vectorbox_score or 0), m.title or ""),
         # Folded: "Él" and "¡Átame!" came after Z.
-        "title": lambda m: (_normalize_needle(shown_title(m)) or shown_title(m).casefold(), shown_title(m)),
+        "title": lambda m: (normalize_needle(shown_title(m)) or shown_title(m).casefold(), shown_title(m)),
     }
     sorted_movies = sorted(all_movies, key=attr_map[sort_key])
     rows = sorted_movies[offset:offset + limit]
     shape_rows = [(m.cast, m.genres, m.year, m.vectorbox_score, m.directors) for m in all_movies]
 
     name = next(
-        (d for r in shape_rows for d in (r[4] or []) if _normalize_needle(d) == needle),
+        (d for r in shape_rows for d in (r[4] or []) if normalize_needle(d) == needle),
         needle,
     )
 

@@ -702,8 +702,8 @@ export interface TrySearchResponse {
     // The catalogue had nothing close enough to call a recommendation, so the
     // list is deliberately empty rather than twenty films picked for no reason.
     low_confidence?: boolean;
-    // No model read the sentence — Groq's free tier caps at 8000 tokens per
-    // MINUTE. The films are real, every constraint the user expressed is not.
+    // The rules left part of the sentence out and no model was there to read it
+    // (Groq's free tier is 100 requests a day). The films are real, that part is not in them.
     degraded?: boolean;
 }
 

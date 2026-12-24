@@ -73,16 +73,11 @@ def test_guest_query_ceiling_is_far_below_the_authenticated_one():
     assert guest_max <= 140 < 500, "the guest ceiling must stay well under the authenticated one"
 
 
-@pytest.mark.parametrize("field", ["forced_intent", "use_deep_analysis"])
-def test_try_refuses_the_expensive_and_the_privileged_fields(field):
-    """Both are reachable on /natural and must not be on /try.
-
-    `forced_intent` skips the parser and hands the caller direct control of the
-    Qdrant filters; `use_deep_analysis` triggers the Tier-2 LLM. Neither belongs
-    in an anonymous request.
-    """
-    assert field not in search_router.TrySearchRequest.model_fields
-    assert field in search_router.SearchRequest.model_fields
+def test_try_refuses_the_privileged_field():
+    """`forced_intent` skips the parser and hands the caller direct control of the Qdrant filters: it does not belong in an
+    anonymous request."""
+    assert "forced_intent" not in search_router.TrySearchRequest.model_fields
+    assert "forced_intent" in search_router.SearchRequest.model_fields
 
 
 def test_try_rejects_unknown_fields_instead_of_ignoring_them():

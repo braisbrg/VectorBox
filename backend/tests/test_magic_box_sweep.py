@@ -12,8 +12,18 @@ from services.magic_search_ranking import (
     RELAX_TOP_COSINE_FLOOR,
     needs_era_or_country_relaxation,
 )
-from services.nlp_search import MovieSearchIntent, ensure_audience_request, ensure_country_filter, finalize_intent
+from services.nlp_search import MovieSearchIntent, finalize_intent
+from services.phrase_rules import Known, measured_against, read_phrase
 from services.search_pipeline import catalogue_selection, item_to_item_search
+
+
+@pytest.fixture(autouse=True)
+def _people_the_catalogue_knows(monkeypatch):
+    directors = {"akira kurosawa": "Akira Kurosawa", "alfred hitchcock": "Alfred Hitchcock", "denis villeneuve": "Denis Villeneuve", "ed wood": "Ed Wood"}
+    monkeypatch.setattr(search_router, "load_known", AsyncMock(return_value=Known(
+        people={key: (name, {"director": 9}) for key, name in directors.items()},
+        surnames={"kurosawa": "akira kurosawa", "hitchcock": "alfred hitchcock"},
+    )))
 
 
 def test_public_search_request_allows_safe_cleared_filters_and_rejects_unsafe():
@@ -92,9 +102,9 @@ async def test_genre_and_studio_simple_queries_beat_exact_title_collisions(monke
 async def test_director_beats_low_vote_doc_or_biopic_but_iconic_film_wins(monkeypatch):
     neighbour_row = [Movie(tmdb_id=999, title="Neighbour", title_es="Vecino", year=1995, vote_count=200, vectorbox_score=80.0, poster_path="/p.jpg", genres=["Drama"])]
 
-    async def run_query(q, title_row, dir_rows):
+    async def run_query(q, title_row, rows):
         monkeypatch.setattr(search_router, "_pick_reference_movie", AsyncMock(return_value=title_row))
-        db = _fake_db_with_rows([dir_rows, neighbour_row])
+        db = _fake_db_with_rows([rows])
         qdrant = MagicMock()
         qdrant.get_vector = AsyncMock(return_value=[0.1] * 768)
         qdrant.search_similar = AsyncMock(return_value=[
@@ -127,11 +137,7 @@ async def test_director_beats_low_vote_doc_or_biopic_but_iconic_film_wins(monkey
     assert res_h.results[0]["title"] == "Psycho"
 
     ed_wood_classic = Movie(tmdb_id=522, title="Ed Wood", year=1994, vote_count=2629, vectorbox_score=86.0, genres=["Comedy", "Drama", "History"])
-    ed_wood_dir_films = [
-        Movie(tmdb_id=101, title="Plan 9 from Outer Space", year=1957, directors=["Ed Wood"], vectorbox_score=40.0, poster_path="/p9.jpg"),
-        Movie(tmdb_id=102, title="Glen or Glenda", year=1953, directors=["Ed Wood"], vectorbox_score=42.0, poster_path="/gg.jpg"),
-    ]
-    res_ew = await run_query("Ed Wood", ed_wood_classic, ed_wood_dir_films)
+    res_ew = await run_query("Ed Wood", ed_wood_classic, neighbour_row)
     assert res_ew.intent["semantic_query"] == "Movies like Ed Wood"
 
 
@@ -241,7 +247,7 @@ def test_finalize_intent_repairs_decades_oscars_open_requests_and_empty_lists():
         "pelis con Oscar a la mejor película",
     )
     assert oscar.min_oscar_wins == 1
-    assert oscar.awards_contains == ["BAFTA"]
+    assert oscar.awards_contains is None  # nobody said BAFTA: a filter of the model's own hides films that fit (2026-12-24)
     assert oscar.popularity_vibe == "any"
 
     surprise = finalize_intent(
@@ -287,24 +293,25 @@ async def test_catalogue_selection_enforces_oscars_runtime_and_require_all_genre
 
 
 def test_audience_animation_and_country_fallback_guards():
-    fam = ensure_audience_request(
+    fam = finalize_intent(
         MovieSearchIntent(semantic_query="kids anim", include_genres=["Family"], reasoning="ok"),
         "family friendly animation under 100 min",
     )
     assert fam.include_genres == ["Family", "Animation"]
     assert fam.mpaa_ratings == ["G", "PG"]
 
-    giallo = ensure_country_filter(
+    giallo = finalize_intent(
         MovieSearchIntent(semantic_query="giallo", reasoning="ok"),
         "giallo italiano de los 70",
     )
     assert giallo.countries == ["Italy"]
 
-    quinqui = ensure_country_filter(
+    # One filter for one word: the country or the language, not the two.
+    quinqui = finalize_intent(
         MovieSearchIntent(semantic_query="quinqui", original_language="es", reasoning="ok"),
         "cine quinki español",
     )
-    assert quinqui.countries is None
+    assert (quinqui.countries, quinqui.original_language) == (["Spain"], None)
 
 
 @pytest.mark.asyncio
@@ -318,15 +325,17 @@ async def test_item_to_item_search_filters_stubs_hydrates_vbs_and_applies_shorte
     db = _fake_db_with_rows([[
         Movie(tmdb_id=101, title="Short Classic", title_es="Clásico corto", overview_es="Resumen", year=2002, vote_count=500, vectorbox_score=84.5, is_excluded=False, is_upcoming=False),
     ]])
-    intent = MovieSearchIntent(semantic_query="In the Mood for Love", reference_movie="In the Mood for Love", include_genres=["Drama"], reasoning="ok")
+    shorter = read_phrase("something like In the Mood for Love but shorter").compare
+    intent = MovieSearchIntent(
+        semantic_query="In the Mood for Love", reference_movie="In the Mood for Love", include_genres=["Drama"], reasoning="ok",
+        **measured_against(SimpleNamespace(runtime=98, year=2000), shorter),
+    )
     out = await item_to_item_search(
         843,
         "In the Mood for Love",
         qdrant,
         db=db,
         intent=intent,
-        reference_runtime=98,
-        raw_query="something like In the Mood for Love but shorter",
     )
     sent_filters = qdrant.search_similar.await_args.kwargs["filters"]
     assert sent_filters["max_runtime"] == 93
