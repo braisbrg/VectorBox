@@ -12,7 +12,7 @@ Cada dato tiene una sola función que lo escribe. Una pantalla nueva la usa; no 
 
 | Dato | Campo de la API | Cómo se escribe | Quién le da formato |
 | :--- | :--- | :--- | :--- |
-| Título | `title`, `title_es` | En español, `title_es` si existe | `localizedTitle` (un elemento) o `useLocalFields` (la respuesta entera), nunca `x.title` a pelo |
+| Título | `title`, `title_es` | En español, `title_es` si existe (el de España; vacío = España usa `title`) | `localizedTitle` (un elemento) o `useLocalFields` (la respuesta entera), nunca `x.title` a pelo |
 | Sinopsis | `overview`, `overview_es` | Igual que el título | `localizedOverview` o `useLocalFields` |
 | Lema | `tagline` | Entre comillas, siempre en inglés: no hay `tagline_es` | — |
 | Géneros | `genres` | Traducidos; el valor en inglés es el que usan los filtros | `genreLabel` |

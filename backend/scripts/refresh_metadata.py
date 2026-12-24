@@ -33,7 +33,6 @@ _TMDB_TRUTHY_FIELDS = (
     ("original_language", "original_language"),
     ("keywords_flat", "keywords"),
     ("directors", "directors"),
-    ("title_es", "title_es"),
     ("overview_es", "overview_es"),
     ("tagline", "tagline"),
     ("backdrop_path", "backdrop_path"),
@@ -116,6 +115,9 @@ async def refresh_movie(movie: Movie, tmdb: TMDBClient, omdb: OMDbClient) -> boo
         for src, dst in _TMDB_TRUTHY_FIELDS:
             if tmdb_data.get(src):
                 setattr(movie, dst, tmdb_data[src])
+
+        if "title_es" in tmdb_data:
+            movie.title_es = tmdb_data["title_es"]
 
         ext = extract_extended_tmdb_metadata(tmdb_data)
         if ext["cast"] or tmdb_data.get("cast"):

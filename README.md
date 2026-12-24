@@ -57,7 +57,7 @@ All signals merge through RRF, then pass through a sigmoid quality weighting on 
 ## Key Features
 
 - **Letterboxd ZIP import** — full watch history, ratings, watchlist, diary, and liked films
-- **RSS sync** — automatic incremental updates from your Letterboxd diary feed (early-exit page scan, daily reconcile)
+- **Letterboxd sync** — automatic incremental updates from your public RSS, diary, list of films and watchlist (each scan stops at what it already holds)
 - **Onboarding carousel** — cold-start onboarding without a Letterboxd account (4-signal scale: not for me / ok / liked / loved)
 - **Guest mode** — explore recommendations before creating an account
 - **Magic Box** — natural language film search (LLM intent parse → editable chips) plus a literal "find a film" title mode

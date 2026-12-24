@@ -49,8 +49,8 @@ const SECTIONS: LegalSection[] = [
                     </li>
                     <li>
                         <strong className={B}>Explicit consent</strong> - When you upload a Letterboxd CSV export
-                        or link your RSS feed, you explicitly consent to VectorBox importing and processing that
-                        data to generate recommendations.
+                        or link your Letterboxd profile, you explicitly consent to VectorBox importing and processing
+                        that data to generate recommendations.
                     </li>
                 </ul>
             </>
@@ -69,7 +69,8 @@ const SECTIONS: LegalSection[] = [
                     </li>
                     <li>
                         <strong className={B}>Movie ratings &amp; watch history</strong> - Imported from your Letterboxd account via
-                        CSV export or RSS feed, plus ratings/actions saved inside VectorBox. These power your personalized recommendations.
+                        CSV export, RSS feed or public profile pages (diary, films and watchlist), plus ratings/actions saved
+                        inside VectorBox. These power your personalized recommendations.
                     </li>
                     <li>
                         <strong className={B}>Letterboxd reviews</strong> - Free-text film reviews included in your Letterboxd CSV

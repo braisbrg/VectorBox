@@ -71,6 +71,29 @@ async def test_cached_film_keeps_the_flat_fields_and_drops_the_raw_blocks():
     assert not set(RAW_BLOCKS) & film.keys()
 
 
+def _es(country, title):
+    return {"iso_639_1": "es", "iso_3166_1": country, "data": {"title": title, "overview": f"Sinopsis de {country}."}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language, original, title, rows, expected", [
+    ("en", "Die Hard", "Die Hard", [_es("ES", "Jungla de cristal"), _es("MX", "Duro de matar")], "Jungla de cristal"),
+    ("en", "Pulp Fiction", "Pulp Fiction", [_es("ES", ""), _es("MX", "Tiempos Violentos")], None),
+    ("es", "El laberinto del fauno", "Pan's Labyrinth", [_es("ES", ""), _es("MX", "")], "El laberinto del fauno"),
+    ("ja", "千と千尋の神隠し", "Spirited Away", [_es("ES", ""), _es("MX", "El viaje de Chihiro")], "El viaje de Chihiro"),
+    ("en", "Only Abroad", "Only Abroad", [_es("MX", "Sólo afuera")], "Sólo afuera"),
+])
+async def test_the_spanish_title_is_the_one_used_in_spain(language, original, title, rows, expected):
+    """TMDB lists Spain before Mexico and the last one won: "Duro de matar", "Sueño de fuga" (2026-12-24)."""
+    film = {**FILM, "original_language": language, "original_title": original, "title": title, "translations": {"translations": rows}}
+    client = _client(lambda _req: httpx.Response(200, json=film))
+
+    details = await client.get_movie_details(1)
+
+    assert details["title_es"] == expected
+    assert details["overview_es"] == f"Sinopsis de {rows[0]['iso_3166_1']}."
+
+
 @pytest.mark.asyncio
 async def test_bulk_refresh_leaves_nothing_in_the_cache():
     """The maintenance pass refreshes ~16,400 films with force_refresh, and stored every one of them (2026-12-22)."""

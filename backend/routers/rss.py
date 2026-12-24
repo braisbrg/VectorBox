@@ -11,7 +11,7 @@ from services.movie_service import MovieService
 from services.provider_service import ProviderService, provider_names
 from services.rss_service import RSSService
 from services.scraper_service import ScraperService
-from services.tmdb_client import TMDBClient
+from services.tmdb_client import TMDBClient, _norm_title
 from services.qdrant_service import QdrantService
 from config import get_db
 from dependencies import get_tmdb_client, get_current_user, get_qdrant_service
@@ -235,6 +235,84 @@ async def _resolve_watchlist_tmdb_id(item: dict, scraper: ScraperService, tmdb: 
     return tmdb_id
 
 
+# shortcut: 4 pages are 200 viewings per sync; older gaps need the ZIP, raise it if readers sync that rarely
+MAX_DIARY_PAGES = 4
+MAX_UNLOGGED_PER_SYNC = 100  # each may be a new film to fetch from TMDB; the next sync takes the rest
+
+
+def _film_uri(slug: str) -> str:
+    return f"https://letterboxd.com/film/{slug}/"
+
+
+async def _unseen_diary_viewings(
+    db: AsyncSession, user_id: int, username: str, scraper: ScraperService, tmdb: TMDBClient
+) -> list[dict]:
+    """Diary viewings we lack, oldest first: Letterboxd's RSS stops at the ten latest films."""
+    rows = await db.execute(
+        select(Movie.tmdb_id, UserRating.watched_date)
+        .join(UserRating, UserRating.movie_id == Movie.id)
+        .where(UserRating.user_id == user_id, UserRating.is_watched.is_(True))
+    )
+    last_seen = {tmdb_id: watched_date for tmdb_id, watched_date in rows.all()}
+    unseen: list[dict] = []
+    for page in range(1, MAX_DIARY_PAGES + 1):
+        viewings, has_more = await scraper.scrape_diary_page(username, page)
+        new = []
+        for viewing in viewings:
+            tmdb_id = await _resolve_watchlist_tmdb_id(viewing, scraper, tmdb)
+            known = last_seen.get(tmdb_id)
+            if tmdb_id and (known is None or known < viewing["watched_date"]):
+                new.append({**viewing, "tmdb_id": tmdb_id, "uri": _film_uri(viewing["film_slug"])})
+        unseen += new
+        if not new or not has_more:
+            break
+    return unseen[::-1]
+
+
+async def _sync_unlogged_films(
+    db: AsyncSession, user_id: int, username: str, rss_service: RSSService, scraper: ScraperService, tmdb: TMDBClient
+) -> Optional[dict]:
+    """Add the films marked as watched and never logged: neither the RSS nor the diary carries them.
+
+    Only adds: what we already hold as watched keeps its rating and like.
+    """
+    from services.cache_service import get_shared_redis
+
+    redis, key = get_shared_redis(), f"rss:films_count:{user_id}"
+    known_total = await redis.get(key)
+    films, total = await scraper.scrape_films(username, int(known_total) if known_total else None)
+    if not films:
+        return None
+    rows = (await db.execute(
+        select(Movie.tmdb_id, Movie.title, Movie.original_title, Movie.year, Movie.letterboxd_uri)
+        .join(UserRating, UserRating.movie_id == Movie.id)
+        .where(UserRating.user_id == user_id, UserRating.is_watched.is_(True))
+    )).all()
+    ids = {row[0] for row in rows}
+    uris = {row[4] for row in rows}
+    # Same rule as the import: exact normalised title, year within one. It saves a request per film we hold.
+    names = {
+        (_norm_title(name), year + shift)
+        for _, title, original, year, _ in rows if year
+        for name in (title, original) if name
+        for shift in (-1, 0, 1)
+    }
+    lacking = []
+    for film in films:
+        uri = _film_uri(film["film_slug"])
+        if uri in uris or (_norm_title(film["title"] or ""), film["year"]) in names:
+            continue
+        tmdb_id = await _resolve_watchlist_tmdb_id(film, scraper, tmdb)
+        if tmdb_id and tmdb_id not in ids:
+            lacking.append({**film, "tmdb_id": tmdb_id, "uri": uri})
+            if len(lacking) == MAX_UNLOGGED_PER_SYNC:
+                break
+    stats = await rss_service.sync_items(lacking, user_id)
+    if total and len(films) >= total and len(lacking) < MAX_UNLOGGED_PER_SYNC:
+        await redis.set(key, total)
+    return stats
+
+
 from services.cache_service import acquire_lock, release_lock
 
 _LOCAL_SYNC_LOCKS: set[int] = set()
@@ -255,9 +333,23 @@ async def _run_sync_background(
         rss_service = None
         try:
             rss_service = RSSService(db, tmdb=tmdb)
-            await rss_service.sync_user_rss(letterboxd_profile, user_id)
-
             scraper = ScraperService()
+            diary_stats = None
+            try:
+                diary = await _unseen_diary_viewings(db, user_id, letterboxd_profile, scraper, tmdb)
+                diary_stats = await rss_service.sync_items(diary, user_id)
+            except Exception as e:
+                await db.rollback()
+                logger.warning(f"[diary] user_id={user_id} skipped, the RSS still runs: {e}")
+            rss_stats = await rss_service.sync_user_rss(letterboxd_profile, user_id)
+            unlogged_stats = None
+            try:
+                unlogged_stats = await _sync_unlogged_films(
+                    db, user_id, letterboxd_profile, rss_service, scraper, tmdb)
+            except Exception as e:
+                await db.rollback()
+                logger.warning(f"[films] user_id={user_id} skipped, the watchlist still runs: {e}")
+
             movie_service = MovieService(db, tmdb=tmdb)
             watchlist_added = 0
             rds = get_shared_redis()
@@ -347,7 +439,8 @@ async def _run_sync_background(
 
             await _invalidate_feed_cache(user_id)
             logger.info(
-                f"Background sync complete for user_id={user_id}. "
+                f"Background sync complete for user_id={user_id}. Diary: {diary_stats}, RSS: {rss_stats}, "
+                f"never logged: {unlogged_stats}. "
                 f"Watchlist added: {watchlist_added}, demoted by reconcile: {watchlist_removed}"
             )
         except Exception as e:

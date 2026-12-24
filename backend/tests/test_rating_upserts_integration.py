@@ -76,6 +76,8 @@ async def test_each_source_overwrites_by_its_own_rule():
                 user.id, movie_id, {"rating": 3.0, "watched_date": latest}, True))
             r = await row()
             assert (r.rating, r.watched_date, r.watch_count) == (3.0, latest, 2)
+            # It said nothing about the like, so the like stays (it used to be erased, 2026-12-24).
+            assert r.is_liked is True
 
             # ZIP: the complete snapshot of Letterboxd, so the opposite rule, by design.
             # Watched, unrated, no diary entry THERE means exactly that HERE: un-rating a

@@ -86,8 +86,8 @@ const SECTIONS: LegalSection[] = [
         title: "Letterboxd Data",
         body: (
             <p className={P}>
-                VectorBox allows you to import your own movie rating data from Letterboxd via CSV export or RSS
-                feed. VectorBox is not affiliated with, endorsed by, or connected to Letterboxd Ltd. You are
+                VectorBox allows you to import your own movie rating data from Letterboxd via CSV export, RSS
+                feed or your public profile pages. VectorBox is not affiliated with, endorsed by, or connected to Letterboxd Ltd. You are
                 solely responsible for ensuring that you have the right to import and use your Letterboxd data
                 within VectorBox.
             </p>

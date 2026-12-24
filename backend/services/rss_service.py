@@ -11,11 +11,13 @@ from sqlalchemy.orm import Session
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy import case, select, func, or_
 import numpy as np
+from bs4 import BeautifulSoup
 
 from models.database import User, Movie, UserRating
 from services.tmdb_client import TMDBClient
 from services.qdrant_service import QdrantService
 from services.omdb_client import OMDbClient
+from services.data_processor import DataProcessor
 from services.embedding_service import EmbeddingService
 
 from services.movie_service import MovieService
@@ -33,13 +35,26 @@ def rss_watch_count_should_bump(rewatch: bool, incoming_date, existing_date) -> 
     return incoming_date is not None and incoming_date > existing_date
 
 
+def _entry_review(entry) -> Optional[str]:
+    """The reader's words. An entry without a review carries a "Watched on ..." line in the same field."""
+    if not entry.get("id", "").startswith("letterboxd-review-"):
+        return None
+    soup = BeautifulSoup(entry.get("summary", ""), "html.parser")
+    for br in soup.find_all("br"):
+        br.replace_with("\n")
+    paragraphs = (p.get_text().strip() for p in soup.find_all("p"))
+    return DataProcessor._review("\n\n".join(p for p in paragraphs if p))
+
+
 def rss_rating_upsert(user_id: int, movie_id: int, item: Dict, rewatch_flag: bool):
     """Upsert one RSS diary entry; only overwrites rating/like/review when latest viewing, never blanks fields."""
     incoming = insert(UserRating).excluded
     is_latest = or_(UserRating.watched_date.is_(None), incoming.watched_date >= UserRating.watched_date)
+    # None = the source did not say, and what a source does not carry never erases.
+    liked = item.get('is_liked')
     return insert(UserRating).values(
         user_id=user_id, movie_id=movie_id, rating=item.get('rating'),
-        is_watched=True, is_liked=item.get('is_liked', False),
+        is_watched=True, is_liked=bool(liked),
         watched_date=item.get('watched_date'), review=item.get('review'),
         watch_count=1, source="letterboxd",
     ).on_conflict_do_update(
@@ -47,7 +62,8 @@ def rss_rating_upsert(user_id: int, movie_id: int, item: Dict, rewatch_flag: boo
         set_={
             "rating": case((is_latest, func.coalesce(incoming.rating, UserRating.rating)), else_=UserRating.rating),
             "is_watched": True,
-            "is_liked": case((is_latest, incoming.is_liked), else_=UserRating.is_liked),
+            **({} if liked is None else {
+                "is_liked": case((is_latest, incoming.is_liked), else_=UserRating.is_liked)}),
             "watched_date": func.greatest(incoming.watched_date, UserRating.watched_date),
             "review": case((is_latest, func.coalesce(incoming.review, UserRating.review)), else_=UserRating.review),
             "watch_count": func.coalesce(UserRating.watch_count, 1) + (1 if rewatch_flag else 0),
@@ -157,7 +173,8 @@ class RSSService:
                 'watched_date': None,
                 'rating': None,
                 'rewatch': False,
-                'is_liked': False,
+                'is_liked': None,
+                'review': _entry_review(entry),
             }
 
             # Parse watched date
@@ -178,12 +195,9 @@ class RSSService:
             if hasattr(entry, 'letterboxd_rewatch'):
                 item['rewatch'] = entry.letterboxd_rewatch == 'Yes'
 
-            # Parse like / heart. Letterboxd exposes this as <letterboxd:liked>true|false</letterboxd:liked>
-            # in the diary RSS feed. Without this extraction, RSS-only users (no ZIP import)
-            # never get is_liked populated.
-            if hasattr(entry, 'letterboxd_liked'):
-                raw = (entry.letterboxd_liked or '').strip().lower()
-                item['is_liked'] = raw in ('true', 'yes', '1')
+            # The heart is <letterboxd:memberLike>Yes|No</letterboxd:memberLike>
+            if hasattr(entry, 'letterboxd_memberlike'):
+                item['is_liked'] = entry.letterboxd_memberlike == 'Yes'
 
             # Parse TMDB ID (Crucial for accurate matching)
             if hasattr(entry, 'tmdb_movieid'):
@@ -199,13 +213,11 @@ class RSSService:
         return watched_items
 
     async def sync_user_rss(self, username: str, user_id: int) -> Dict:
-        """
-        Sync user's RSS feed to database
-        1. Fetch RSS
-        2. For new movies: fetch TMDB, vectorise, save to DB
-        3. Save UserRating
-        """
-        items = await self.fetch_user_rss(username)
+        """Fetch the reader's RSS feed and store it."""
+        return await self.sync_items(await self.fetch_user_rss(username), user_id)
+
+    async def sync_items(self, items: List[Dict], user_id: int) -> Dict:
+        """Store viewings: a film we lack is created from TMDB, then the reader's row is upserted."""
         stats = {"processed": 0, "new_movies": 0, "new_ratings": 0, "updated_ratings": 0, "errors": 0}
 
         # Pre-fetch existing movies in two batched queries (was N+1 per item)

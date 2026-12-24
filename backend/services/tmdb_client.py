@@ -129,6 +129,26 @@ def pick_fallback_overview(original_language: Optional[str], usable_overviews: D
     return None, None
 
 
+def spanish_texts(data: Dict) -> tuple[Optional[str], Optional[str]]:
+    """Title and synopsis for Spain; another country's only if Spain has none.
+
+    TMDB leaves the title blank where Spain keeps the original one (Pulp Fiction, Amores perros).
+    """
+    rows = {
+        t.get("iso_3166_1"): t.get("data") or {}
+        for t in (data.get("translations") or {}).get("translations", []) if t.get("iso_639_1") == "es"
+    }
+    original = data.get("original_title") or ""
+    readable = all(c < "\u0250" for c in original if c.isalpha())  # not 千と千尋の神隠し
+    keeps_original = readable and ("ES" in rows or data.get("original_language") == "es")
+    ordered = [rows.pop("ES", {}), *rows.values()]
+    title = ordered[0].get("title") or (original if keeps_original else None)
+    return (
+        title or next((d["title"] for d in ordered if d.get("title")), None),
+        next((d["overview"] for d in ordered if d.get("overview")), None),
+    )
+
+
 def _norm_title(title: Optional[str]) -> str:
     t = unicodedata.normalize("NFKD", title or "").encode("ascii", "ignore").decode().lower()
     return " ".join(re.sub(r"[^a-z0-9]+", " ", t.replace("&", " and ")).split())
@@ -346,16 +366,14 @@ class TMDBClient:
                 data[k] = ext[src]
 
             usable_overviews: Dict[str, str] = {}
-            title_es = overview_es = None
             for t in (data.get("translations") or {}).get("translations", []):
                 td = t.get("data") or {}
                 ov = (td.get("overview") or "").strip()
                 if len(ov) >= MIN_OVERVIEW_CHARS:
                     usable_overviews[t.get("iso_639_1")] = ov
-                if t.get("iso_639_1") == "es":
-                    title_es, overview_es = td.get("title"), td.get("overview")
-            if title_es and title_es != data.get("title"):
-                data["title_es"] = title_es
+            title_es, overview_es = spanish_texts(data)
+            if title_es:  # None: known to be the same, so a refresh clears the old one
+                data["title_es"] = title_es if title_es != data.get("title") else None
             if overview_es and overview_es != data.get("overview"):
                 data["overview_es"] = overview_es
             if len((data.get("overview") or "").strip()) < MIN_OVERVIEW_CHARS:
@@ -374,7 +392,7 @@ class TMDBClient:
                 data.pop(raw_block, None)
             return data
 
-        return await self._cached_fetch(f"tmdb:movie:v3:{tmdb_id}", timedelta(days=7), _fetch, force_refresh=force_refresh)
+        return await self._cached_fetch(f"tmdb:movie:v4:{tmdb_id}", timedelta(days=7), _fetch, force_refresh=force_refresh)
 
     async def get_movie_recommendations(self, tmdb_id: int, page: int = 1) -> List[Dict]:
         async def _fetch():

@@ -3,6 +3,7 @@ import logging
 import os
 import random
 import re
+from datetime import datetime
 from typing import Dict, List, Optional
 from urllib.parse import urlparse
 
@@ -66,6 +67,15 @@ def _tmdb_id_from_film_html(html: str) -> Optional[int]:
         if part.isdigit():
             return int(part)
     return None
+
+
+def _own_marks(node) -> dict:
+    """The member's stars and heart, in a diary row or in a tile of their films."""
+    stars = re.search(r"\brated-(\d+)\b", " ".join(c for s in node.select(".rating") for c in s["class"]))
+    return {
+        "rating": (int(stars.group(1)) / 2 or None) if stars else None,
+        "is_liked": node.select_one(".icon-liked") is not None,
+    }
 
 
 async def _jittered_sleep(base: float = LETTERBOXD_MIN_DELAY_S) -> None:
@@ -185,6 +195,51 @@ class ScraperService:
             f"{path_suffix} scrape complete for {username}: {len(all_films)} films across {last_page} pages"
         )
         return all_films
+
+    async def _member_page(self, username: str, path: str) -> BeautifulSoup:
+        """A page of a member's profile; empty when it did not come."""
+        base = f"https://letterboxd.com/{username}/"
+        return BeautifulSoup(await self._fetch_with_curl_cffi(f"{base}{path}", referer=base) or "", "html.parser")
+
+    async def scrape_films(self, username: str, known_total: Optional[int], max_pages: int = 50) -> tuple[list[dict], Optional[int]]:
+        """Every film marked as watched, logged in the diary or not -> (films, Letterboxd's total).
+
+        Stops at the first page when the total is `known_total`: nothing was marked since.
+        """
+        films: list[dict] = []
+        total = None
+        for page in range(1, max_pages + 1):
+            soup = await self._member_page(username, "films/" if page == 1 else f"films/page/{page}/")
+            if page == 1:
+                heading = soup.select_one("#content-nav h1 [title]")
+                total = int(re.sub(r"\D", "", heading["title"]) or 0) if heading else None
+                if total is not None and total == known_total:
+                    break
+            for tile in soup.select("li.griditem"):
+                films += [{**f, **_own_marks(tile)} for f in self._parse_poster_containers(tile.select("div[data-item-slug]"))]
+            if not soup.select_one("a.next"):
+                break
+            await _jittered_sleep()
+        return films, total
+
+    async def scrape_diary_page(self, username: str, page: int) -> tuple[list[dict], bool]:
+        """One page of the public diary, newest first -> (viewings, has_more)."""
+        soup = await self._member_page(username, "diary/" if page == 1 else f"diary/films/page/{page}/")
+        viewings: list[dict] = []
+        for row in soup.select("tr.diary-entry-row"):
+            films = self._parse_poster_containers(row.select("div[data-item-slug]"))
+            day = row.select_one("a.daydate")
+            date = re.search(r"/for/(\d{4})/(\d{2})/(\d{2})/", day.get("href", "")) if day else None
+            if not films or not date:
+                continue
+            again = row.select_one("td.js-td-rewatch")
+            viewings.append({
+                **films[0],
+                **_own_marks(row),
+                "watched_date": datetime(*map(int, date.groups())),
+                "rewatch": again is not None and "icon-status-off" not in again["class"],
+            })
+        return viewings, soup.select_one("a.next") is not None
 
     def _parse_poster_containers(self, poster_containers) -> list[dict]:
         """Extract {film_slug, year, title} from modern or legacy poster containers."""

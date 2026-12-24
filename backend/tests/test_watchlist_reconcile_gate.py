@@ -161,6 +161,7 @@ async def _run(pages, baseline, caplog):
 
     rss_service = MagicMock()
     rss_service.sync_user_rss = AsyncMock()
+    rss_service.sync_items = AsyncMock()
     rss_service.aclose = AsyncMock()
 
     with patch("config.AsyncSessionLocal", lambda: _CM()), \
@@ -168,6 +169,8 @@ async def _run(pages, baseline, caplog):
          patch.object(rss, "ScraperService", return_value=_fake_scraper(pages)), \
          patch.object(rss, "MovieService", return_value=movie_service), \
          patch.object(rss, "RSSService", return_value=rss_service), \
+         patch.object(rss, "_unseen_diary_viewings", AsyncMock(return_value=[])), \
+         patch.object(rss, "_sync_unlogged_films", AsyncMock(return_value=None)), \
          patch.object(rss, "untouched_rows", AsyncMock(
              return_value=[(900, "Off The List Now", None, 1999, None)])), \
          patch.object(rss, "_invalidate_feed_cache", AsyncMock()):

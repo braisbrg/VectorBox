@@ -307,6 +307,17 @@ async def test_refresh_returns_false_without_touching_omdb_when_tmdb_fails():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sent, kept", [({"title_es": None}, None), ({}, "Tiempos Violentos")])
+async def test_refresh_drops_a_spanish_title_spain_does_not_use(sent, kept):
+    """2026-12-24: Spain says Pulp Fiction. The old title goes, unless TMDB sent no translation at all."""
+    payload = {k: v for k, v in _full_tmdb_payload().items() if k != "title_es"} | sent
+    movie = _make_movie()
+    movie.title_es = "Tiempos Violentos"
+    assert await refresh_movie(movie, _StubTMDB(payload), _StubOMDb(_full_omdb_response()))
+    assert movie.title_es == kept
+
+
+@pytest.mark.asyncio
 async def test_refresh_is_idempotent():
     """Running refresh_movie twice on the same payload produces the same final
     Movie state — no incremental side effects (no double-counting of arrays,
