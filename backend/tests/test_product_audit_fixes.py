@@ -338,9 +338,9 @@ async def test_similar_movies_tmdb_fallback_handles_list_and_skips_upcoming_db_r
 
 
 @pytest.mark.asyncio
-async def test_a_watchlist_film_about_to_leave_shows_in_the_row_above_the_fold(monkeypatch):
-    """2026-12-24: "Leaving" went under "more rows" and won the film over the watchlist row, so 5 films of one
-    account's list would have left their services out of sight."""
+async def test_a_watchlist_film_about_to_leave_opens_the_watchlist_row(monkeypatch):
+    """2026-12-24: "Leaving", low on the page, won the film over the watchlist row, the second one: 5 films of one
+    account's list would have left their services far from where they are looked for."""
     from services import feed_service
 
     def row(sid, *items):

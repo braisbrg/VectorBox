@@ -261,9 +261,7 @@
         "cta_import": "Importar ZIP de Letterboxd",
         "cta_rate": "Puntuar películas",
         "data_incomplete": "DATOS_INCOMPLETOS",
-        "data_incomplete_body": "Tu importación parece haberse interrumpido. Vuelve a subir tu export de Letterboxd para arreglar tu perfil.",
-        "more_rows": "ver {n} filas más",
-        "fewer_rows": "ver menos filas"
+        "data_incomplete_body": "Tu importación parece haberse interrumpido. Vuelve a subir tu export de Letterboxd para arreglar tu perfil."
     },
     "wl": {
         "load_more": "cargar más",
@@ -868,7 +866,9 @@
         "in_watchlist": "en tu watchlist",
         "next_up": "la mejor que te falta",
         "acts_in": "películas en el reparto",
-        "costars": "coincide con"
+        "costars": "coincide con",
+        "bio_more": "ver más",
+        "bio_less": "ver menos"
     },
     "mood": {
         "prompt": "esta noche quiero",

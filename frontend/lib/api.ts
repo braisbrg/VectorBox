@@ -734,6 +734,7 @@ export interface PersonProfile {
     biography?: string | null;
     birthday?: string | null;
     place_of_birth?: string | null;
+    wikidata_id?: string | null;
     /** Actors in ≥2 of their films, themselves excluded. */
     recurring_cast: { name: string; films: number }[];
     genres: { name: string; films: number }[];

@@ -63,8 +63,7 @@ MIN_FILTERED_SECTION_ITEMS = 3
 FILTERED_ROW_CAPS = {"picked_for_you": 10, "because_you_watched": 15, "hidden_gems": 10}
 # The chart brings 72 films; the other rows hold 10 to 20.
 ROW_CAPS = {"popular_letterboxd": 20}
-# The page shows the first five and folds the rest (FIRST_ROWS in feed-container.tsx):
-# the reader's own first, what is the same for everyone after.
+# The reader's own first, what is the same for everyone after.
 DISPLAY_ORDER = (
     "picked_for_you",
     "available_now",
@@ -530,7 +529,7 @@ class FeedService:
         seen_ids: Set[int] = set()
         deduped_by_id: dict[str, FeedSection] = {}
         person_keys = {"auteur": "director", "cult_actor": "actor"}
-        # The leaving row is folded: a film of the reader's list keeps its notice in the row that shows, and goes first.
+        # A film of the reader's list about to leave stays in the list's row, high on the page, first and with its notice.
         leaving = {i.id: i.contributors for i in by_id["leaving_soon"].items} if "leaving_soon" in by_id else {}
 
         for sid in DEDUP_ORDER:

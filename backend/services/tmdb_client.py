@@ -334,7 +334,7 @@ class TMDBClient:
             if not match:
                 return None
             params = {"language": TMDB_LANGS[lang]} if lang in TMDB_LANGS else {}
-            detail = await self._make_request(f"/person/{match['id']}", params) or {}
+            detail = await self._make_request(f"/person/{match['id']}", {**params, "append_to_response": "external_ids"}) or {}
             bio = (detail.get("biography") or "").strip()
             if not bio and params:
                 bio = ((await self._make_request(f"/person/{match['id']}", {}) or {}).get("biography") or "").strip()
@@ -342,9 +342,10 @@ class TMDBClient:
                 "tmdb_id": match["id"], "name": match.get("name") or name,
                 "profile_path": match.get("profile_path"), "biography": bio or None,
                 "birthday": detail.get("birthday"), "place_of_birth": detail.get("place_of_birth"),
+                "wikidata_id": (detail.get("external_ids") or {}).get("wikidata_id") or None,
             }
 
-        return await self._cached_fetch(f"tmdb:person:{lang}:{name.lower()}", timedelta(days=30), _fetch)
+        return await self._cached_fetch(f"tmdb:person:v2:{lang}:{name.lower()}", timedelta(days=30), _fetch)
 
     async def get_movie_details(self, tmdb_id: int, force_refresh: bool = False) -> Optional[Dict]:
         """Film details with the flat fields callers read; the raw TMDB blocks are dropped (33 KB -> 5 KB cached)."""

@@ -261,9 +261,7 @@
         "cta_import": "Import Letterboxd ZIP",
         "cta_rate": "Rate films",
         "data_incomplete": "DATA_INCOMPLETE",
-        "data_incomplete_body": "Your data import seems to have been interrupted. Please upload your Letterboxd export again to fix your profile.",
-        "more_rows": "show {n} more rows",
-        "fewer_rows": "show fewer rows"
+        "data_incomplete_body": "Your data import seems to have been interrupted. Please upload your Letterboxd export again to fix your profile."
     },
     "wl": {
         "load_more": "load more",
@@ -868,7 +866,9 @@
         "in_watchlist": "in your watchlist",
         "next_up": "best you're missing",
         "acts_in": "films in the cast",
-        "costars": "often with"
+        "costars": "often with",
+        "bio_more": "read more",
+        "bio_less": "read less"
     },
     "mood": {
         "prompt": "tonight I want",

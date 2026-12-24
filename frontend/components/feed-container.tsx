@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
-import { ChevronDown, ListFilter, SlidersHorizontal, X, RotateCw } from "lucide-react";
+import { ListFilter, SlidersHorizontal, X, RotateCw } from "lucide-react";
 import { MovieCarousel } from "./movie-carousel";
 import { FeedHero } from "@/components/feed-hero";
 import { AcidError } from "@/components/ui/acid-error";
@@ -70,11 +70,6 @@ const NICHE_THEME_TITLES: Record<string, string> = {
 const EMPTY_PROVIDERS: number[] = [];
 const HIDDEN_KEY = "vb_hidden_sections";
 
-/** The reader's own rows; the feed sends them first (DISPLAY_ORDER in feed_service.py). The rest unfold. */
-const FIRST_ROWS = 5;
-// Outside the component: coming back from a film has to find the page as tall as it was left.
-let unfolded = false;
-
 function ManageSections({
     sections,
     hidden,
@@ -121,7 +116,6 @@ function FeedSectionList({
     sectionTitle,
     onInspect,
     showHero,
-    fold = Infinity,
 }: {
     sections: FeedResponse["feed"];
     heroItem?: FeedItem;
@@ -130,54 +124,35 @@ function FeedSectionList({
     sectionTitle: (section: FeedSection) => string;
     onInspect?: (movie: FeedItem, sectionId?: string) => void;
     showHero: boolean;
-    /** Rows shown before "more rows". */
-    fold?: number;
 }) {
     const { t } = useLanguage();
-    const [open, setOpen] = useState(unfolded);
-    const rest = sections.slice(fold);
-    const row = (section: FeedSection, index: number) => (
-        <MovieCarousel
-            key={section.id}
-            title={sectionTitle(section)}
-            items={section.items}
-            heroId={section.id === heroSectionId ? heroItem?.id : undefined}
-            sectionId={section.id}
-            type={section.type}
-            priority={index === 0}
-            onInspect={onInspect}
-            titlePrefix={
-                SECTION_DESCRIPTIONS[section.id] ? (
-                    <InfoTooltip
-                        id={`feed-section-${section.id}`}
-                        title={sectionTitle(section)}
-                        description={t(SECTION_DESCRIPTIONS[section.id])}
-                    />
-                ) : undefined
-            }
-        />
-    );
     return (
         <>
             {showHero && heroItem && (
                 <FeedHero item={heroItem} sectionId={heroSectionId} onSkip={onSkipHero} onInspect={onInspect && (() => onInspect(heroItem, heroSectionId))} />
             )}
             <div className="space-y-2">
-                {sections.slice(0, fold).map(row)}
-                {rest.length > 0 && (
-                    <button
-                        onClick={() => setOpen((unfolded = !open))}
-                        aria-expanded={open}
-                        className="group mb-6 flex w-full items-center gap-3 border border-border-2 bg-bg-2 px-3 py-3 text-left transition-colors hover:border-primary"
-                    >
-                        <ChevronDown className={cn("size-4 shrink-0 text-primary transition-transform", open && "rotate-180")} />
-                        <span className="shrink-0 font-display text-xs uppercase tracking-[0.08em] text-fg group-hover:text-primary">
-                            {t(open ? "feed_meta.fewer_rows" : "feed_meta.more_rows").replace("{n}", String(rest.length))}
-                        </span>
-                        {!open && <span className="truncate font-mono text-[11px] text-fg-3">{rest.map(sectionTitle).join(" · ")}</span>}
-                    </button>
-                )}
-                {open && rest.map((section, i) => row(section, fold + i))}
+                {sections.map((section, index) => (
+                    <MovieCarousel
+                        key={section.id}
+                        title={sectionTitle(section)}
+                        items={section.items}
+                        heroId={section.id === heroSectionId ? heroItem?.id : undefined}
+                        sectionId={section.id}
+                        type={section.type}
+                        priority={index === 0}
+                        onInspect={onInspect}
+                        titlePrefix={
+                            SECTION_DESCRIPTIONS[section.id] ? (
+                                <InfoTooltip
+                                    id={`feed-section-${section.id}`}
+                                    title={sectionTitle(section)}
+                                    description={t(SECTION_DESCRIPTIONS[section.id])}
+                                />
+                            ) : undefined
+                        }
+                    />
+                ))}
             </div>
         </>
     );
@@ -443,7 +418,6 @@ export function FeedContainer({
                 sectionTitle={sectionTitle}
                 onInspect={onInspect}
                 showHero={isDesktop}
-                fold={FIRST_ROWS}
             />
 
             {RATING_GATED_SECTIONS.some((id) => !feedData.feed.some((s) => s.id === id)) && (

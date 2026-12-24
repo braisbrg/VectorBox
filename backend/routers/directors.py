@@ -29,7 +29,7 @@ MIN_FILMS_TO_COMPARE = 3
 
 # Split cache: public filmography/TMDB bio cached 6h (shared across users); personal `library` recomputed per user.
 DIRECTOR_CACHE_TTL = timedelta(hours=6)
-DIRECTOR_CACHE_VERSION = "v2"  # v2: by title means the title in the reader's language
+DIRECTOR_CACHE_VERSION = "v3"  # v3: carries the Wikidata id
 
 # Default to popularity so iconic films appear first.
 SORTS = {
@@ -231,6 +231,7 @@ async def _build_public(needle: str, sort: str, limit: int, offset: int,
         "biography": (person or {}).get("biography"),
         "birthday": (person or {}).get("birthday"),
         "place_of_birth": (person or {}).get("place_of_birth"),
+        "wikidata_id": (person or {}).get("wikidata_id"),
         "offset": offset,
         "films": [
             {

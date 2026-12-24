@@ -47,12 +47,10 @@ test("a film found by title goes to the watchlist and comes off it", async ({ pa
     await expect(page.getByRole("link", { name: "Hancock" })).toHaveCount(0);
 });
 
-// 2026-12-24: nine rows took five screens. Folding them again on the way back from a film would lose the reader's place.
-test("the feed shows five rows, and stays unfolded when you come back", async ({ page }) => {
+// 2026-12-24: four rows waited behind a button. All of them show, and coming back from a film finds the page as it was.
+test("the feed shows every row, and keeps your place when you come back", async ({ page }) => {
     await page.goto("/feed");
     const rows = page.getByTestId("feed-carousel");
-    await expect(rows).toHaveCount(5);
-    await page.getByRole("button", { name: new RegExp(es.feed_meta.more_rows.replace("{n}", "\\d+")) }).click();
     await expect.poll(() => rows.count()).toBeGreaterThan(5);
     const all = await rows.count();
     await rows.last().getByRole("link").first().click();
@@ -60,6 +58,7 @@ test("the feed shows five rows, and stays unfolded when you come back", async ({
     await page.waitForURL("**/movie/**");
     await page.goBack();
     await expect(rows).toHaveCount(all);
+    await expect(rows.last()).toBeInViewport();
 });
 
 // 2026-12-24: the bar looked like any search box, with a Mac shortcut on every keyboard.
@@ -133,6 +132,20 @@ test("no screen scrolls sideways on a phone", async ({ page }) => {
             [document.documentElement, ...document.querySelectorAll("main")].some((el) => el.scrollWidth > el.clientWidth)
         );
         expect(wide, path).toBe(false);
+// Until 2026-12-24 a long biography ended in "…" after four lines, with no way to read the rest.
+test("a long biography opens in full, and leads to Wikipedia", async ({ page }) => {
+    await page.goto("/director/Christopher%20Nolan");
+    const more = page.getByRole("button", { name: es.dir.bio_more });
+    await expect(more).toHaveAttribute("aria-expanded", "false", { timeout: 20_000 });
+    const biography = page.locator("main header p.whitespace-pre-line");
+    const hidden = () => biography.evaluate((p) => p.scrollHeight - p.clientHeight);
+    expect(await hidden()).toBeGreaterThan(0);
+    await more.click();
+    expect(await hidden()).toBe(0);
+    await expect(page.getByRole("button", { name: es.dir.bio_less })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Wikipedia" })).toHaveAttribute("href", /\/eswiki,enwiki,eswiki\/Q25191$/);
+});
+
     }
 });
 

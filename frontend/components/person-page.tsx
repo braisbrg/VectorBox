@@ -3,7 +3,7 @@
 // A director's or an actor's page: who they are, what you have seen of theirs, and every film.
 // shortcut: no paging, getPerson asks for 200 films and the longest list is 97 (2026-12-24); add it if one gets there.
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import { useQuery } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
@@ -13,9 +13,55 @@ import { useLanguage } from "@/components/language-provider";
 import { MovieCard } from "@/components/ui/movie-card";
 import { useShell } from "@/components/shell/shell-context";
 import { useWatchlist } from "@/hooks/useWatchlist";
-import { genreLabel, localizedTitle } from "@/lib/utils";
+import { cn, genreLabel, localizedTitle } from "@/lib/utils";
 
 import { getPerson, getTMDBImageUrl, PersonFilm, PersonRole, PersonSort } from "@/lib/api";
+
+const LINK = "font-mono text-[11px] text-primary underline underline-offset-4 hover:text-fg";
+
+/** Four lines, and the rest on demand: until 2026-12-24 a long one was cut with no way to read on. */
+function Biography({ text, wikidataId }: { text?: string | null; wikidataId?: string | null }) {
+    const { t, language } = useLanguage();
+    const ref = useRef<HTMLParagraphElement>(null);
+    const [open, setOpen] = useState(false);
+    const [cut, setCut] = useState(false);
+
+    useEffect(() => {
+        const p = ref.current;
+        if (!p || open) return;
+        const watch = new ResizeObserver(() => setCut(p.scrollHeight > p.clientHeight));
+        watch.observe(p);
+        return () => watch.disconnect();
+    }, [open, text]);
+
+    return (
+        <>
+            {text && (
+                <p ref={ref} className={cn("mt-2 max-w-[90ch] whitespace-pre-line font-mono text-[12px] leading-relaxed text-fg-2", !open && "line-clamp-4")}>
+                    {text}
+                </p>
+            )}
+            <div className="mt-2 flex flex-wrap gap-x-5 gap-y-2">
+                {cut && (
+                    <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className={LINK}>
+                        {t(open ? "dir.bio_less" : "dir.bio_more")}
+                    </button>
+                )}
+                {wikidataId && (
+                    // Wikidata forwards to the article in the reader's language, or in the first of the others that has one.
+                    <a
+                        href={`https://www.wikidata.org/wiki/Special:GoToLinkedPage/${language}wiki,enwiki,eswiki/${wikidataId}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={LINK}
+                    >
+                        Wikipedia ↗
+                    </a>
+                )}
+            </div>
+        </>
+    );
+}
 
 export function PersonPage({ role, name }: { role: PersonRole; name: string }) {
     const { t, language } = useLanguage();
@@ -84,14 +130,7 @@ export function PersonPage({ role, name }: { role: PersonRole; name: string }) {
                         {data.birthday ? ` · ${t("director.born")} ${new Date(data.birthday).toLocaleDateString(language, { dateStyle: "long", timeZone: "UTC" })}` : ""}
                         {data.place_of_birth ? ` · ${data.place_of_birth}` : ""}
                     </p>
-                    {data.biography && (
-                        // line-clamp en vez de un "leer más": una biografía de TMDB
-                        // ronda los 2000 caracteres y aquí es contexto, no el
-                        // contenido. Si alguien pide leerla entera, se añade.
-                        <p className="mt-2 line-clamp-4 font-mono text-[12px] leading-relaxed text-fg-2">
-                            {data.biography}
-                        </p>
-                    )}
+                    <Biography text={data.biography} wikidataId={data.wikidata_id} />
                 </div>
             </header>
 
