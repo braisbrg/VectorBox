@@ -404,8 +404,9 @@ terceros están rancias. Un solo fichero a editar: `services/llm_models.py`.
 lengua original.
 
 ### E5. Un límite que no es el que crees
-El techo de Groq que ata no es el diario (200k TPD) sino **8000 tokens por MINUTO**, y el
-`max_retries=3` de instructor multiplica el consumo encima del reintento del SDK.
+El techo de Groq que ata son **100 peticiones al DÍA por modelo**, para toda la cuenta, y 10 por
+minuto (leído en el 429 el 2026-12-24). Hasta entonces se dio por bueno el de 8000 tokens por
+minuto, que sigue existiendo: un límite ajeno cambia sin avisar, así que se lee en la respuesta.
 
 ---
 

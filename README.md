@@ -202,10 +202,11 @@ A change that type-checks is not a change that ran. If feed logic changed, also
 flush the `section:*` Redis keys: the cache-save block refreshes TTLs on
 cache-hit sections, so stale content self-perpetuates.
 
-**Groq's free tier caps at 8000 tokens per MINUTE**, not per day, and one Magic
-Box parse costs ~2000. Four searches in quick succession exhaust it, after which
-the parser returns nothing and every answer degrades. Any burst test needs pacing
-or it measures the rate limiter instead of the engine.
+**Groq's free tier caps at 100 requests per DAY and 10 per minute, per model, for
+the whole account** (read from its 429 on 2026-12-24), on top of 8000 tokens per
+minute. Every new Magic Box phrase costs one request; when both parser models run
+out, the parser returns nothing and every answer degrades. Test the search with
+`forced_intent`, which calls no model, or the test spends the site's own quota.
 
 ### Tests
 
