@@ -75,7 +75,8 @@ def _token(user_id=1):
 
 @pytest.mark.asyncio
 async def test_why_happy_path_shape_and_ordering():
-    target = _movie(1, 100, "Target Film", vectorbox_score=88.0, directors=["Jane Doe"], imdb_vote_count=3000)
+    target = _movie(1, 100, "Target Film", vectorbox_score=88.0, directors=["Jane Doe"], imdb_vote_count=3000,
+                    letterboxd_rating=4.2, imdb_rating=8.0, vote_average=0.0, vote_count=0)
 
     near = _movie(2, 201, "Nearest", directors=["Jane Doe"])
     mid = _movie(3, 202, "Mid")
@@ -91,13 +92,14 @@ async def test_why_happy_path_shape_and_ordering():
         _scalar_result(target),          # target movie lookup
         _rows_result(rated_rows),        # rated library
         _scalars_all_result([]),         # user clusters (none)
+        _scalars_all_result([["Jane Doe"]] * 3),  # loved films by the same directors, whole library
     ])
 
     qdrant = Mock()
     qdrant.get_vector = AsyncMock(return_value=[1.0, 0.0, 0.0])
     qdrant.get_vectors_batch = AsyncMock(return_value={
         201: [0.9, 0.1, 0.0],   # most similar
-        202: [0.5, 0.5, 0.0],
+        202: [0.5, 0.6, 0.0],   # no closer than two random films
         203: [0.0, 1.0, 0.0],   # orthogonal
     })
 
@@ -110,9 +112,13 @@ async def test_why_happy_path_shape_and_ordering():
     # 2026-12-22: a film outside the cached signals read "VIBE · INACTIVE · 43%".
     assert out["signals_present"] == {k: share > 0 for k, share in t.items()}
     assert out["quality_breakdown"]["passes_min_vbs"] is True
-    assert out["quality_breakdown"]["sources"]["letterboxd"]["weight"] == 0.40
+    # 2026-12-23: a film without Metacritic (half the catalogue) still showed "Metacritic 20%"; nor does a 0.0 nobody voted count.
+    weights = {k: s["weight"] for k, s in out["quality_breakdown"]["sources"].items()}
+    assert weights == {"letterboxd": 0.62, "imdb": 0.38, "metacritic": 0.0, "tmdb": 0.0}
     # auteur signal fired: "Jane Doe" also directed a 4★+ film in the library
     assert out["auteur"] is not None and out["auteur"]["name"] == "Jane Doe"
+    # 2026-12-23: counted inside the 400 rows used for the neighbours, short for a library of 1,737.
+    assert out["auteur"]["films_rated"] == 3
     # neighbors sorted ascending by distance, nearest first
     dists = [n["dist"] for n in out["neighbors"]]
     assert dists == sorted(dists)
@@ -121,6 +127,9 @@ async def test_why_happy_path_shape_and_ordering():
     anchor_ids = {a["tmdb_id"] for a in out["anchors"]}
     assert 203 not in anchor_ids
     assert abs(sum(a["weight"] for a in out["anchors"]) - 1.0) < 0.05
+    # 2026-12-23: "looks like X" named the closest liked film however far it was; with 23 liked films that
+    # was within the noise for 82% of the unseen catalogue.
+    assert [a["alike"] for a in out["anchors"]] == [True, False]
     # rank not yet computable → explicit nulls (UI hides)
     assert out["rank"] is None and out["rank_pool"] is None
 
@@ -196,6 +205,7 @@ async def test_why_credits_co_director_and_unrated_like():
             (_rating(1.0), disliked),
         ]),
         _scalars_all_result([]),
+        _scalars_all_result([["Co Dir"]]),
     ])
     qdrant = Mock()
     qdrant.get_vector = AsyncMock(return_value=[1.0, 0.0, 0.0])
@@ -208,3 +218,25 @@ async def test_why_credits_co_director_and_unrated_like():
     assert any(a["tmdb_id"] == 201 and a["reason"] == "liked" for a in out["anchors"])
     assert out["anti_vector_warning"] is not None
     assert out["anti_vector_warning"]["closest_tmdb_id"] == 202
+
+
+@pytest.mark.asyncio
+async def test_why_names_the_cluster_the_map_draws():
+    """2026-12-23: /why compared raw vectors and the map centred ones, so one film had two clusters:
+    19% of the films of the largest library. The shared direction decided the raw comparison."""
+    from models.database import UserCluster
+
+    clusters = [UserCluster(cluster_id=i, cluster_label=name, medoid_movie_id=10 + i) for i, name in enumerate(("Raw", "Map"))]
+    db = _db_with_results([
+        _scalar_result(_movie(1, 100, "Target", vectorbox_score=80.0)),
+        _rows_result([(_rating(4.0), _movie(2, 201, "A")), (_rating(4.0), _movie(3, 202, "B"))]),
+        _scalars_all_result(clusters),
+        _scalars_all_result([_movie(10, 300, "Medoid raw"), _movie(11, 301, "Medoid map")]),
+    ])
+    vectors = {201: [1.0, 0.0, 0.0], 202: [1.0, 0.2, 0.0], 300: [1.0, 0.0, 0.05], 301: [1.0, 0.9, 0.0]}
+    qdrant = Mock()
+    qdrant.get_vector = AsyncMock(return_value=[1.0, 0.3, 0.0])
+    qdrant.get_vectors_batch = AsyncMock(side_effect=lambda ids: {i: vectors[i] for i in ids})
+
+    out = await _handler()(request=None, tmdb_id=100, current_user=_token(), db=db, qdrant=qdrant)
+    assert out["cluster"]["name"] == "Map"

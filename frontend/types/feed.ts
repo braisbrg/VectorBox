@@ -1,7 +1,8 @@
 export interface Contributor {
-    type: "anchor" | "cluster" | "vibe" | "auteur" | "crowd" | "cult_actor" | "watchlist" | "upcoming" | "leaving_soon";
+    type: "anchor" | "cluster" | "vibe" | "auteur" | "crowd" | "cult_actor" | "watchlist" | "upcoming" | "genre" | "leaving_soon";
     label?: string;
     seed_title?: string;
+    seed_title_es?: string | null;
     seed_year?: number;
     seed_rating?: number;
     cluster_name?: string;
@@ -12,7 +13,8 @@ export interface Contributor {
     actor?: string;
     region?: string | null;
     release_date?: string | null;
-    original_out?: boolean;
+    /** Country where an "upcoming" film has already opened. */
+    out_in?: string | null;
     service?: string;
     days_left?: number;
 }

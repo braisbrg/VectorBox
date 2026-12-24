@@ -77,7 +77,7 @@ if IS_PRODUCTION and (_clerk_publishable.startswith("pk_test_") or _clerk_secret
     raise RuntimeError("Clerk development keys (pk_test_/sk_test_) detected in production.")
 
 # Cache versioning — bump to auto-invalidate all section/signal Redis keys on schema changes
-FEED_CACHE_VERSION = "v4"  # v4: release contributors carry dates, not sentences (2026-12-22)
+FEED_CACHE_VERSION = "v5"  # v5: items carry genres, directors and the seed's Spanish title (2026-12-23)
 
 engine = create_async_engine(
     DATABASE_URL,

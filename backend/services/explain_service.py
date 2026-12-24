@@ -11,10 +11,11 @@ from sqlalchemy.orm import load_only
 from models.database import Movie, UserCluster, UserRating
 from services.cache_service import get_shared_redis
 from services.feed_service import get_cached_rank
+from services.omdb_client import OMDbClient
 from services.qdrant_service import QdrantService
 from services.recommendation_service import compute_adaptive_min_vbs
 from services.user_library import library_rows
-from utils.scoring import GEM_IMDB_VOTES, GEM_TMDB_VOTES
+from utils.scoring import FILM_NOISE_TOP, GEM_IMDB_VOTES, GEM_TMDB_VOTES
 
 ANTI_VECTOR_WARNING_THRESHOLD = 0.72
 
@@ -123,6 +124,7 @@ async def build_why_explanation(
     neighbors: list[dict] = []
     anchors: list[dict] = []
     max_sim = 0.0
+    vec_map: dict = {}
     anti_vector_warning: Optional[dict] = None
 
     if target_vec is not None and rated_rows:
@@ -172,6 +174,8 @@ async def build_why_explanation(
                     "year": m.year,
                     "rating": r.rating,
                     "weight": round(max(sim, 0.0) / weight_total, 2),
+                    # The closest film of a small library is often no closer than a random one.
+                    "alike": sim > FILM_NOISE_TOP,
                     "reason": reason,
                     "watch_count": r.watch_count or 0,
                     "watched_date": r.watched_date.strftime("%Y-%m-%d") if r.watched_date else None,
@@ -230,11 +234,13 @@ async def build_why_explanation(
             medoid_movies = (await db.execute(select(Movie).options(load_only(Movie.id, Movie.tmdb_id)).where(Movie.id.in_(medoid_ids)))).scalars().all()
             medoid_tmdb = {m.id: m.tmdb_id for m in medoid_movies}
             medoid_vecs = await qdrant.get_vectors_batch(list(medoid_tmdb.values()))
-            t = np.asarray(target_vec, dtype=np.float32)
+            # Centred on the library like the map: raw cosines named another cluster on 19% of u210's films.
+            mean = np.mean(np.asarray(list(vec_map.values()), dtype=np.float32), axis=0) if vec_map else 0.0
+            t = np.asarray(target_vec, dtype=np.float32) - mean
             t_norm = float(np.linalg.norm(t) or 1.0)
             best = max(
                 (
-                    (_cosine(t, t_norm, medoid_vecs[medoid_tmdb[c.medoid_movie_id]]), c)
+                    (_cosine(t, t_norm, np.asarray(medoid_vecs[medoid_tmdb[c.medoid_movie_id]], dtype=np.float32) - mean), c)
                     for c in clusters
                     if medoid_tmdb.get(c.medoid_movie_id) in medoid_vecs
                 ),
@@ -254,13 +260,15 @@ async def build_why_explanation(
     movie_directors = list(movie.directors or [])
     best_director = None
     best_matches = 0
-    for dname in movie_directors:
-        matches = sum(
-            1
-            for r, m in rated_rows
-            if ((r.rating is not None and r.rating >= 4.0) or bool(getattr(r, "is_liked", False)))
-            and dname in (m.directors or [])
+    # Its own query: rated_rows stops at 400 films, and the interface states this count as a fact.
+    loved_directors = (await db.execute(
+        select(Movie.directors).join(UserRating, UserRating.movie_id == Movie.id).where(
+            UserRating.user_id == user_id, or_(UserRating.rating >= 4.0, UserRating.is_liked.is_(True)),
+            Movie.tmdb_id != tmdb_id, Movie.directors.overlap(movie_directors),
         )
+    )).scalars().all() if movie_directors else []
+    for dname in movie_directors:
+        matches = sum(1 for names in loved_directors if dname in (names or []))
         if matches > best_matches:
             best_matches = matches
             best_director = dname
@@ -309,16 +317,21 @@ async def build_why_explanation(
     else:
         trident = {"vibe": 0.0, "auteur": 0.0, "crowd": 0.0}
 
+    # The score's own shares: what it leaves out (missing, or with too few votes) weighs nothing here either.
+    shares = OMDbClient.score_row(movie).weights
+    share = lambda name: round(shares.get(name, 0.0), 2)
+    sources = {
+        "letterboxd": {"rating": movie.letterboxd_rating, "votes": movie.letterboxd_vote_count, "weight": share("letterboxd")},
+        "imdb": {"rating": movie.imdb_rating, "votes": movie.imdb_vote_count, "weight": share("imdb")},
+        "metacritic": {"rating": movie.metacritic_rating, "weight": share("meta")},
+        "tmdb": {"rating": movie.vote_average, "votes": movie.vote_count, "weight": share("tmdb")},
+    }
+
     quality_breakdown = {
         "vbs": movie.vectorbox_score,
         "min_vbs": effective_min_vbs,
         "passes_min_vbs": (movie.vectorbox_score >= effective_min_vbs) if movie.vectorbox_score is not None else False,
-        "sources": {
-            "letterboxd": {"rating": movie.letterboxd_rating, "votes": movie.letterboxd_vote_count, "weight": 0.40},
-            "imdb": {"rating": movie.imdb_rating, "votes": movie.imdb_vote_count, "weight": 0.25},
-            "metacritic": {"rating": movie.metacritic_rating, "weight": 0.20},
-            "tmdb": {"rating": movie.vote_average, "votes": movie.vote_count, "weight": 0.15},
-        },
+        "sources": sources,
     }
 
     rank_info = await get_cached_rank(user_id, tmdb_id)

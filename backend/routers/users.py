@@ -207,7 +207,7 @@ async def get_my_profile(
     return {
         "username": user.username,
         "letterboxd_username": user.letterboxd_username,
-        "member_since": user.created_at.strftime("%b %Y").lower() if user.created_at else None,
+        "member_since": user.created_at.date().isoformat() if user.created_at else None,
         "tier": tier,
         "signature": None,
         "stats": {

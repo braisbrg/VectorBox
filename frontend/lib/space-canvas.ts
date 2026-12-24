@@ -17,6 +17,8 @@ export interface SpaceDrawContext {
     dpr: number;
     t: number;
     elapsed: number;
+    /** The reader's marker, in their language. */
+    you: string;
     accent: string;
     displayFont: string;
     desktopFX: boolean;
@@ -158,7 +160,7 @@ const FG3 = "#808080";
 const BORDER = "#292929";
 
 export function drawSpaceFrame(s: SpaceDrawContext): void {
-    const { ctx, model: M, view: V, dpr, t, elapsed, accent: P, displayFont, desktopFX, reduceMotion, focusCluster, selectedId, hover, mouse } = s;
+    const { ctx, model: M, view: V, dpr, t, elapsed, you, accent: P, displayFont, desktopFX, reduceMotion, focusCluster, selectedId, hover, mouse } = s;
     const { w, h, cx, cy } = M;
     const k = V.k;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -244,18 +246,12 @@ export function drawSpaceFrame(s: SpaceDrawContext): void {
             .slice(0, 4);
         ctx.strokeStyle = P;
         ctx.lineWidth = 1 / k;
+        ctx.setLineDash([4 / k, 3 / k]);
+        ctx.globalAlpha = 0.75;
         for (const o of near) {
-            ctx.setLineDash([4 / k, 3 / k]);
-            ctx.globalAlpha = 0.75;
             ctx.beginPath(); ctx.moveTo(hover.wx, hover.wy); ctx.lineTo(o.q.wx, o.q.wy); ctx.stroke();
-            ctx.setLineDash([]);
-            ctx.globalAlpha = 1;
-            ctx.fillStyle = P;
-            ctx.font = `${8.5 / k}px ${displayFont}`;
-            ctx.textAlign = "center";
-            ctx.fillText(`d ${(o.d / Math.min(w, h)).toFixed(2)}`, (hover.wx + o.q.wx) / 2, (hover.wy + o.q.wy) / 2 - 4 / k);
         }
-        ctx.textAlign = "left";
+        ctx.setLineDash([]);
         ctx.globalAlpha = 1;
     }
 
@@ -357,7 +353,7 @@ export function drawSpaceFrame(s: SpaceDrawContext): void {
             ctx.globalAlpha = la;
             ctx.fillStyle = P;
             ctx.font = `${11 / k}px ${displayFont}`;
-            ctx.fillText("YOU", cx + 12 / k, cy + 4 / k);
+            ctx.fillText(you, cx + 12 / k, cy + 4 / k);
             ctx.globalAlpha = 1;
         }
     }

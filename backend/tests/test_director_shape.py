@@ -102,3 +102,26 @@ def test_a_user_with_no_global_average_gets_no_comparison():
     # Usuario recién llegado: sin media global no hay nada contra lo que comparar.
     rows = [lib(tmdb_id=i, rating=4.0, watched=True) for i in range(5)]
     assert library_shape(rows, global_avg=None)["vs_your_avg"] is None
+
+
+def test_by_title_means_the_title_on_screen():
+    """2026-12-23: a page in Spanish sorted by title followed the original one, so "El caballero oscuro"
+    sat under the T of "The Dark Knight"; the best unseen film came without its Spanish title too."""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+    from routers.directors import _build_public
+
+    def film(tid, title, title_es):
+        return SimpleNamespace(tmdb_id=tid, title=title, title_es=title_es, year=2008, poster_path=None, vectorbox_score=90.0,
+                               popularity=1.0, genres=[], cast=[], directors=["Christopher Nolan"])
+
+    films = [film(1, "The Dark Knight", "El caballero oscuro"), film(2, "Insomnia", "Insomnio"), film(3, "Following", None)]
+    db = MagicMock(execute=AsyncMock(return_value=MagicMock(**{"scalars.return_value.all.return_value": films})))
+    tmdb = MagicMock(get_person=AsyncMock(return_value=None))
+    order = lambda lang: [m["tmdb_id"] for m in asyncio.run(_build_public("christopher nolan", "title", 50, 0, lang, db, tmdb))["films"]]
+    assert order("es") == [1, 3, 2]
+    assert order("en") == [3, 2, 1]
+
+    row = (1, "The Dark Knight", 2008, None, 90.0, None, False, False, False, None, None, None, 5000, 152, False, False, "El caballero oscuro")
+    assert library_shape([row], None)["best_unseen"]["title_es"] == "El caballero oscuro"

@@ -1,18 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
-import { SlidersHorizontal, X, RotateCw } from "lucide-react";
+import { ListFilter, SlidersHorizontal, X, RotateCw } from "lucide-react";
 import { MovieCarousel } from "./movie-carousel";
 import { FeedHero } from "@/components/feed-hero";
-import { FeedInlineInspector } from "@/components/feed-inline-inspector";
 import { AcidError } from "@/components/ui/acid-error";
 import { InfoTooltip } from "./info-tooltip";
 import { BracketToggle } from "@/components/ui/bracket-toggle";
 import { useLanguage } from "@/components/language-provider";
-import { getFeed, type FeedResponse, type VectorboxUser, type FeedItem } from "@/lib/api";
-import { cn } from "@/lib/utils";
+import { useIsDesktop } from "@/hooks/useIsDesktop";
+import { getFeed, type FeedResponse, type FeedSection, type VectorboxUser, type FeedItem } from "@/lib/api";
+import { cn, localizedTitle } from "@/lib/utils";
 
 interface FeedContainerProps {
     userId: number;
@@ -22,8 +22,9 @@ interface FeedContainerProps {
     initialData?: FeedResponse | null;
     registeredUsers?: VectorboxUser[];
     onInspect?: (movie: FeedItem, sectionId?: string) => void;
-    inspected?: { movie: FeedItem; sectionId?: string } | null;
-    onCloseInspect?: () => void;
+    /** Opens the filter panel. Desktop only: phones have the floating button. */
+    onOpenFilters?: () => void;
+    activeFilterCount?: number;
     filteredResults?: FeedResponse | null;
     isFiltering?: boolean;
     onRetryFilter?: (() => void) | null;
@@ -121,26 +122,22 @@ function FeedSectionList({
     heroSectionId,
     onSkipHero,
     sectionTitle,
-    inspected,
     onInspect,
-    onCloseInspect,
     showHero,
 }: {
     sections: FeedResponse["feed"];
     heroItem?: FeedItem;
     heroSectionId?: string;
     onSkipHero: () => void;
-    sectionTitle: (section: { id: string; title: string; type?: string }) => string;
-    inspected?: { movie: FeedItem; sectionId?: string } | null;
-    onInspect: (movie: FeedItem, sectionId?: string) => void;
-    onCloseInspect?: () => void;
+    sectionTitle: (section: FeedSection) => string;
+    onInspect?: (movie: FeedItem, sectionId?: string) => void;
     showHero: boolean;
 }) {
     const { t } = useLanguage();
     return (
         <>
             {showHero && heroItem && (
-                <FeedHero item={heroItem} onSkip={onSkipHero} />
+                <FeedHero item={heroItem} sectionId={heroSectionId} onSkip={onSkipHero} onInspect={onInspect && (() => onInspect(heroItem, heroSectionId))} />
             )}
             <div className="space-y-2">
                 {sections.map((section, index) => (
@@ -163,9 +160,6 @@ function FeedSectionList({
                                 ) : undefined
                             }
                         />
-                        {inspected?.sectionId === section.id && (
-                            <FeedInlineInspector movie={inspected.movie} onClose={() => onCloseInspect?.()} />
-                        )}
                     </div>
                 ))}
             </div>
@@ -181,29 +175,13 @@ export function FeedContainer({
     initialData,
     registeredUsers,
     onInspect,
-    inspected,
-    onCloseInspect,
+    onOpenFilters,
+    activeFilterCount = 0,
     filteredResults,
     isFiltering,
     onRetryFilter,
     onClearFilterResults,
 }: FeedContainerProps) {
-    // Stable on purpose: every memoised card gets it, and opening the inspector re-renders this component.
-    const inspectedRef = useRef(inspected);
-    inspectedRef.current = inspected;
-    const handleInspect = useCallback((movie: FeedItem, sectionId?: string) => {
-        const current = inspectedRef.current;
-        if (
-            window.matchMedia("(max-width: 1023px)").matches &&
-            current?.movie.id === movie.id &&
-            current?.sectionId === sectionId
-        ) {
-            onCloseInspect?.();
-        } else {
-            onInspect?.(movie, sectionId);
-        }
-    }, [onInspect, onCloseInspect]);
-
     const { data: feedData, isLoading, error, dataUpdatedAt } = useQuery<FeedResponse>({
         queryKey: ["feed", userId, scope, countryCode, streamingProviders],
         queryFn: async () => getFeed(scope, countryCode, streamingProviders),
@@ -233,15 +211,7 @@ export function FeedContainer({
             setIsRefreshing(false);
         }
     };
-    const [isDesktop, setIsDesktop] = useState(false);
-
-    useEffect(() => {
-        const mq = window.matchMedia("(min-width: 1024px)");
-        const sync = () => setIsDesktop(mq.matches);
-        sync();
-        mq.addEventListener("change", sync);
-        return () => mq.removeEventListener("change", sync);
-    }, []);
+    const isDesktop = useIsDesktop();
 
     useEffect(() => {
         try {
@@ -259,11 +229,13 @@ export function FeedContainer({
         });
     };
 
-    const sectionTitle = (section: { id: string; title: string; type?: string }) => {
+    const sectionTitle = (section: FeedSection) => {
         if (language !== "es") return section.title;
         if (section.id.startsWith("because_you_watched")) {
-            const film = section.title.replace(/^because you watched\s*/i, "");
-            return film && film !== section.title ? `${t("sections.byw_prefix")} ${film}` : section.title;
+            const seed = section.items.flatMap((i) => i.contributors ?? []).find((c) => c.seed_title);
+            return seed?.seed_title
+                ? `${t("sections.byw_prefix")} ${localizedTitle({ title: seed.seed_title, title_es: seed.seed_title_es }, language)}`
+                : section.title;
         }
         const key =
             (section.id === "niche_picks" && NICHE_THEME_TITLES[section.title.toLowerCase()]) ||
@@ -272,6 +244,20 @@ export function FeedContainer({
         const v = t(key);
         return v === key ? section.title : v;
     };
+
+    // Also in the empty states: a filter that leaves nothing must stay reachable.
+    const filtersButton = onOpenFilters && (
+        <button
+            onClick={onOpenFilters}
+            className={cn(
+                "hidden items-center gap-2 border px-2.5 py-1.5 text-[11px] uppercase tracking-wider transition-colors hover:border-primary hover:text-primary lg:inline-flex",
+                activeFilterCount > 0 ? "border-primary text-primary" : "border-border-2 text-fg-3",
+            )}
+        >
+            <ListFilter className="size-3.5" /> {t("ui.filters")}
+            {activeFilterCount > 0 && <span className="font-display">{activeFilterCount}</span>}
+        </button>
+    );
 
     if (isFiltering) {
         return (
@@ -285,6 +271,7 @@ export function FeedContainer({
         return (
             <div className="flex w-full flex-col items-center gap-4 pt-6">
                 <AcidError message={t("ui.error_title")} onRetry={onRetryFilter} className="max-w-2xl" />
+                {filtersButton}
                 <button onClick={onClearFilterResults} className="font-mono text-xs text-primary hover:underline">
                     {t("feed_meta.back_to_feed")}
                 </button>
@@ -298,14 +285,17 @@ export function FeedContainer({
         const fHeroSection = fsecs.find((s) => s.id === "picked_for_you") ?? fsecs[0];
         const fHeroItem = fHeroSection?.items?.length ? fHeroSection.items[heroSkip % fHeroSection.items.length] : undefined;
         return (
-            <div className="space-y-8 pt-6">
+            <div className="space-y-5 pt-5">
                 <div className="flex items-center justify-between border border-border-2 px-4 py-2 font-mono text-xs">
                     <span className="text-fg-2">
                         {t("feed_meta.filtered_view")} · {total} {t("feed_meta.results")}
                     </span>
-                    <button onClick={onClearFilterResults} className="text-primary hover:underline">
-                        {t("feed_meta.back_to_feed")}
-                    </button>
+                    <div className="flex items-center gap-4">
+                        {filtersButton}
+                        <button onClick={onClearFilterResults} className="text-primary hover:underline">
+                            {t("feed_meta.back_to_feed")}
+                        </button>
+                    </div>
                 </div>
                 {total > 0 ? (
                     <div className="space-y-8">
@@ -315,9 +305,7 @@ export function FeedContainer({
                             heroSectionId={fHeroSection?.id}
                             onSkipHero={() => setHeroSkip((s) => s + 1)}
                             sectionTitle={sectionTitle}
-                            inspected={inspected}
-                            onInspect={handleInspect}
-                            onCloseInspect={onCloseInspect}
+                            onInspect={onInspect}
                             showHero={isDesktop}
                         />
                     </div>
@@ -369,6 +357,7 @@ export function FeedContainer({
                         {isIncomplete ? t("feed_meta.data_incomplete_body") : t("feed_meta.data_missing_body")}
                     </p>
                 </div>
+                {activeFilterCount > 0 && filtersButton}
                 <div className="flex w-full max-w-md flex-col gap-3 border border-border-2 bg-bg-2 p-6 sm:flex-row">
                     <Link
                         href="/import?step=import"
@@ -392,7 +381,7 @@ export function FeedContainer({
     const heroItem = heroSection?.items?.length ? heroSection.items[heroSkip % heroSection.items.length] : undefined;
 
     return (
-        <div className="space-y-8 pt-6">
+        <div className="space-y-5 pt-5">
             <div className="relative flex items-center justify-between">
                 <p className="eyebrow text-fg-3">
                     {t("feed_meta.picked")} · {visible.length} {t("feed_meta.sections")}
@@ -410,6 +399,7 @@ export function FeedContainer({
                     >
                         <RotateCw className={cn("size-3.5", isRefreshing && "animate-spin")} />
                     </button>
+                    {filtersButton}
                     <button
                         onClick={() => setManageOpen((o) => !o)}
                         aria-expanded={manageOpen}
@@ -435,9 +425,7 @@ export function FeedContainer({
                 heroSectionId={heroSection?.id}
                 onSkipHero={() => setHeroSkip((s) => s + 1)}
                 sectionTitle={sectionTitle}
-                inspected={inspected}
-                onInspect={handleInspect}
-                onCloseInspect={onCloseInspect}
+                onInspect={onInspect}
                 showHero={isDesktop}
             />
 

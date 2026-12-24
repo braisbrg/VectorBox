@@ -128,6 +128,7 @@ async def test_hybrid_reranking_enforces_full_quality_gate_on_preloaded_movies()
             id=mid, tmdb_id=mid + 1000, title=f"M{mid}", poster_path="/p.jpg", year=year, runtime=runtime,
             letterboxd_uri=None, vote_average=7.5, overview="ov", vectorbox_score=vbs, imdb_rating=7.5,
             metacritic_rating=75, title_es=None, overview_es=None, backdrop_path=None, directors=[f"D{mid}"],
+            letterboxd_rating=None, genres=[],
             collection_id=None, is_excluded=excluded, is_adult=adult, is_upcoming=upcoming, vote_count=votes,
         )
 

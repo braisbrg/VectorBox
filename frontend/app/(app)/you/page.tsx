@@ -10,12 +10,14 @@ import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { getMyProfile, getSpace, getTMDBImageUrl, getLetterboxdUrl, unrateFilm, SpaceResponse } from "@/lib/api";
+import { getMyProfile, getSpace, getTMDBImageUrl, unrateFilm, SpaceResponse } from "@/lib/api";
 import { AcidError } from "@/components/ui/acid-error";
 import { TasteCardModal } from "@/components/taste-card";
 import { YouHubTabs } from "@/components/you-hub-tabs";
+import { invalidateFilm } from "@/lib/feed-invalidation";
 import { useLanguage, useLocalFields } from "@/components/language-provider";
 import { useVectorboxLogout } from "@/hooks/useVectorboxLogout";
+import { useShell } from "@/components/shell/shell-context";
 import { resolveAccent, resolveDisplayFont } from "@/lib/accent";
 import { cn } from "@/lib/utils";
 
@@ -125,7 +127,8 @@ function Spark({ values }: { values: number[] }) {
 }
 
 export default function ProfilePage() {
-    const { t } = useLanguage();
+    const { t, language } = useLanguage();
+    const { look } = useShell();
     const queryClient = useQueryClient();
     const localFields = useLocalFields();
     const { data: profile, isLoading, isError, refetch } = useQuery({ queryKey: ["profile"], queryFn: getMyProfile, select: localFields, staleTime: 5 * 60 * 1000 });
@@ -135,7 +138,7 @@ export default function ProfilePage() {
         setUnrateError(false);
         try {
             await unrateFilm(tmdbId);
-            queryClient.invalidateQueries({ queryKey: ["profile"] });
+            invalidateFilm(queryClient, tmdbId);
         } catch (e) {
             console.error("unrate failed:", e);
             setUnrateError(true);
@@ -167,15 +170,15 @@ export default function ProfilePage() {
     // Streak dropped — depends on watched_date (sparse after ZIP import), read ~0
     // for most users. Backlog: a login-days streak could replace it.
     const stats: [string, string][] = [
-        [`${profile.stats.films}`, t("ui.films")],
-        [`${profile.stats.clusters}`, t("ui.clusters")],
-        [profile.stats.avg_rating != null ? `${profile.stats.avg_rating}` : "—", t("ui.avg_star")],
+        [profile.stats.films.toLocaleString(language), t("ui.films")],
+        [profile.stats.clusters.toLocaleString(language), t("ui.clusters")],
     ];
+    if (profile.stats.avg_rating != null) stats.push([profile.stats.avg_rating.toLocaleString(language), t("ui.avg_star")]);
 
     return (
         <div className="space-y-5 pt-6">
             <YouHubTabs />
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-[380px_1fr]">
+            <div className="grid grid-cols-1 gap-6 wide:grid-cols-[380px_1fr]">
             {/* LEFT — editorial card */}
             <div className="border border-border-2 bg-bg-2 p-6">
                 <div className="mb-3.5 flex size-[60px] items-center justify-center bg-primary font-display text-3xl font-bold text-primary-ink">
@@ -183,8 +186,10 @@ export default function ProfilePage() {
                 </div>
                 <h1 className="font-display text-2xl lowercase text-fg">{profile.username}</h1>
                 <div className="mt-1 font-mono text-xs text-fg-3">
-                    {profile.letterboxd_username ? `@${profile.letterboxd_username} · ` : ""}
-                    {t("you2.since")} {profile.member_since ?? "—"}
+                    {[
+                        profile.letterboxd_username ? `@${profile.letterboxd_username}` : null,
+                        profile.member_since ? `${t("you2.since")} ${new Date(profile.member_since).toLocaleDateString(language, { month: "short", year: "numeric", timeZone: "UTC" })}` : null,
+                    ].filter(Boolean).join(" · ")}
                 </div>
                 <div className="mt-2.5 inline-block bg-primary px-2 py-1 font-display text-[10px] tracking-[0.14em] text-primary-ink">
                     {profile.tier}
@@ -204,36 +209,40 @@ export default function ProfilePage() {
 
                 <div className="eyebrow mb-2">{t("you2.recently_rated")}</div>
                 <div className="mb-4 flex gap-2">
-                    {profile.recently_rated.slice(0, 4).map((f) => (
-                        <div key={f.tmdb_id} className="group relative h-[87px] w-[58px] shrink-0">
-                            <a
-                                href={getLetterboxdUrl(f.tmdb_id)}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                title={`${f.title}${f.rating != null ? ` · ${f.rating}★` : ""}`}
-                                className="poster-art relative block size-full border border-border-2 transition-colors hover:border-primary"
-                            >
-                                {f.poster_url && (
-                                    <Image src={getTMDBImageUrl(f.poster_url, "w154")} alt={f.title} fill sizes="58px" className="object-cover" />
-                                )}
-                                {f.rating != null && (
-                                    <span className="absolute inset-x-0 bottom-0 bg-black/85 text-center font-display text-[10px] text-primary">
-                                        {f.rating}★
-                                    </span>
-                                )}
-                            </a>
-                            {/* un-rate — removes the rating (e.g. a stray onboarding tap).
-                                Touch has no hover: keep the ✕ always visible (slightly bigger) below lg. */}
-                            <button
-                                onClick={(e) => { e.preventDefault(); handleUnrate(f.tmdb_id); }}
-                                title={t("you2.unrate")}
-                                aria-label={t("you2.unrate")}
-                                className="absolute -right-2 -top-2 flex size-7 items-center justify-center border border-border-2 bg-bg text-[11px] leading-none text-fg-3 transition-opacity hover:border-danger hover:text-danger lg:size-6 lg:text-[11px] lg:opacity-0 lg:focus-visible:opacity-100 lg:group-hover:opacity-100"
-                            >
-                                ✕
-                            </button>
-                        </div>
-                    ))}
+                    {profile.recently_rated.slice(0, 4).map((f) => {
+                        const rating = f.rating != null ? `${f.rating.toLocaleString(language)}★` : null;
+                        const name = [f.title, rating].filter(Boolean).join(" · ");
+                        return (
+                            <div key={f.tmdb_id} className="group relative h-[87px] w-[58px] shrink-0">
+                                <button
+                                    type="button"
+                                    onClick={() => look({ tmdb_id: f.tmdb_id, title: f.title, title_es: f.title_es, year: f.year, poster_url: f.poster_url, q: f.q })}
+                                    title={name}
+                                    aria-label={name}
+                                    className="poster-art relative block size-full border border-border-2 transition-colors hover:border-primary"
+                                >
+                                    {f.poster_url && (
+                                        <Image src={getTMDBImageUrl(f.poster_url, "w154")} alt="" fill sizes="58px" className="object-cover" />
+                                    )}
+                                    {rating && (
+                                        <span className="absolute inset-x-0 bottom-0 bg-black/85 text-center font-display text-[10px] text-primary">
+                                            {rating}
+                                        </span>
+                                    )}
+                                </button>
+                                {/* un-rate — removes the rating (e.g. a stray onboarding tap).
+                                    Touch has no hover: keep the ✕ always visible (slightly bigger) below lg. */}
+                                <button
+                                    onClick={(e) => { e.preventDefault(); handleUnrate(f.tmdb_id); }}
+                                    title={t("you2.unrate")}
+                                    aria-label={t("you2.unrate")}
+                                    className="absolute -right-2 -top-2 flex size-7 items-center justify-center border border-border-2 bg-bg text-[11px] leading-none text-fg-3 transition-opacity hover:border-danger hover:text-danger lg:size-6 lg:text-[11px] lg:opacity-0 lg:focus-visible:opacity-100 lg:group-hover:opacity-100"
+                                >
+                                    ✕
+                                </button>
+                            </div>
+                        );
+                    })}
                 </div>
 
                 {unrateError && (
@@ -287,8 +296,8 @@ export default function ProfilePage() {
             </div>
 
             {/* RIGHT — SYS_PROFILE terminal */}
-            <div>
-                <div className="mb-3.5 flex items-center gap-2 border-b border-border-2 pb-3 font-display text-xs uppercase tracking-[0.06em] text-fg-2">
+            <div className="min-w-0">
+                <div className="mb-3.5 flex flex-wrap items-center gap-2 border-b border-border-2 pb-3 font-display text-xs uppercase tracking-[0.06em] text-fg-2">
                     <span className="size-2 bg-primary" />
                     SYS_PROFILE_V2 · {profile.username}@vectorbox
                     <span className="ml-auto text-[11px] text-primary">{t("ui.live")}</span>
@@ -306,7 +315,7 @@ export default function ProfilePage() {
                     </Link>
                 )}
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-[repeat(auto-fit,minmax(200px,1fr))]">
                     <div className="border border-border bg-bg-2 p-3.5">
                         <div className="mb-2.5 font-display text-[11px] uppercase tracking-[0.16em] text-primary">TRIDENT</div>
                         <TridentRows t={profile.trident} />

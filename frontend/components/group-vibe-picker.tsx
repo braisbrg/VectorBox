@@ -13,15 +13,21 @@ import { getGroupVibe, getTMDBImageUrl, GroupVibeResponse, GroupRecommendation }
 import { getProvidersForCountry } from "@/lib/constants";
 import { useLanguage } from "@/components/language-provider";
 import { useShell } from "@/components/shell/shell-context";
-import { QuickLook, QuickLookFilm } from "@/components/quick-look";
+import { QBadge } from "@/components/film-parts";
 import { GroupCardModal, PairCardModal } from "@/components/share-cards";
-import { cn } from "@/lib/utils";
+import { cn, fmtPct, fmtRuntime, joinNames, localizedTitle } from "@/lib/utils";
 
 const MAX_MEMBERS = 6;
 const tokenColor = (i: number) => `hsl(${(i * 73) % 360}, 60%, 55%)`;
 const tokenLetter = (i: number) => String.fromCharCode(65 + i);
 
 type SortKey = "match" | "watchlisted" | "quality";
+
+const SORT_LABELS: Record<SortKey, string> = { match: "grp.sort_match", watchlisted: "grp.watchlisted", quality: "wl.sort_quality" };
+
+/** The members' mean closeness to a film, or null when nobody could be compared. */
+const predicted = (r: GroupRecommendation) =>
+    r.contributors.length ? r.contributors.reduce((s, c) => s + c.score, 0) / r.contributors.length : r.similarity_score;
 
 function SegmentedOptionRow<T extends number | null>({
     label,
@@ -58,12 +64,11 @@ function SegmentedOptionRow<T extends number | null>({
 
 export function GroupVibePicker({ currentUsername }: { currentUsername: string }) {
     const { language, t } = useLanguage();
-    const { countryCode } = useShell();
+    const { countryCode, look } = useShell();
     const [handles, setHandles] = useState<string[]>([currentUsername]);
     const [input, setInput] = useState("");
     const [sort, setSort] = useState<SortKey>("match");
     const [data, setData] = useState<GroupVibeResponse | null>(null);
-    const [quickLook, setQuickLook] = useState<QuickLookFilm | null>(null);
     // shareables (F3): group PNG + per-peer pair PNG
     const [shareGroup, setShareGroup] = useState(false);
     const [sharePeer, setSharePeer] = useState<string | null>(null);
@@ -124,10 +129,9 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
     const sorted = useMemo(() => {
         if (!data) return [];
         const recs = [...data.recommendations];
-        const pred = (r: GroupRecommendation) =>
-            r.contributors.length ? r.contributors.reduce((s, c) => s + c.score, 0) / r.contributors.length : r.similarity_score;
-        if (sort === "match") return recs;                       // orden del backend, intacto
-        if (sort === "watchlisted") recs.sort((a, b) => b.watchlisted_by.length - a.watchlisted_by.length || pred(b) - pred(a));
+        // orden del backend, intacto, salvo las que no se pudieron comparar: al final
+        if (sort === "match") return recs.sort((a, b) => Number(predicted(a) == null) - Number(predicted(b) == null));
+        if (sort === "watchlisted") recs.sort((a, b) => b.watchlisted_by.length - a.watchlisted_by.length || (predicted(b) ?? 0) - (predicted(a) ?? 0));
         else recs.sort((a, b) => (b.movie.vectorbox_score ?? 0) - (a.movie.vectorbox_score ?? 0));
         return recs;
     }, [data, sort]);
@@ -139,7 +143,8 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
             .filter((r) => r.contributors.length >= 2)
             .map((r) => {
                 const scores = r.contributors.map((c) => c.score);
-                return 1 - (Math.max(...scores) - Math.min(...scores));
+                // The scale runs from 60 (nothing in common) to 99, so 39 points apart is as far as two people get.
+                return 1 - (Math.max(...scores) - Math.min(...scores)) / 39;
             });
         if (!spreads.length) return null;
         return spreads.reduce((s, v) => s + v, 0) / spreads.length;
@@ -427,20 +432,20 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                                 <div className="eyebrow mb-1">{t("ui.grp_pool")}</div>
                                 <div className="text-[13px] font-semibold text-fg">top {data.recommendations.length} · {t("grp.unseen_by_all")}</div>
                             </div>
-                            <div>
-                                <div className="eyebrow mb-1">{t("ui.grp_agreement")}</div>
-                                <div className="text-[13px] font-semibold text-fg">
-                                    {agreement != null
-                                        ? `${agreement.toFixed(2)} · ${agreement >= 0.8 ? t("grp.agree_strong") : agreement >= 0.6 ? t("grp.agree_moderate") : t("grp.agree_divergent")}`
-                                        : "—"}
+                            {agreement != null && (
+                                <div>
+                                    <div className="eyebrow mb-1">{t("ui.grp_agreement")}</div>
+                                    <div className="text-[13px] font-semibold text-fg">
+                                        {`${fmtPct(agreement * 100, language)} · ${agreement >= 0.8 ? t("grp.agree_strong") : agreement >= 0.6 ? t("grp.agree_moderate") : t("grp.agree_divergent")}`}
+                                    </div>
                                 </div>
-                            </div>
+                            )}
                         </div>
                     </div>
 
                     {/* MATRIX */}
                     <div>
-                        <div className="mb-2 flex items-baseline justify-between">
+                        <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-4">
                             <span className="eyebrow">{t("ui.grp_matrix")}</span>
                             <div className="flex items-center gap-1 font-mono text-[11px] text-fg-3">
                                 <span>{t("ui.grp_sort")}</span>
@@ -454,13 +459,13 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                                             sort === s ? "text-primary underline underline-offset-4" : "text-fg-2 hover:text-fg"
                                         )}
                                     >
-                                        {s}
+                                        {t(SORT_LABELS[s])}
                                     </button>
                                 ))}
                             </div>
                         </div>
                         <div className="border border-border-2 bg-bg-2">
-                            <div className="grid grid-cols-[26px_44px_1fr_auto_64px_50px] items-center gap-2 border-b border-border-2 bg-bg-3 px-3.5 py-2.5">
+                            <div className="hidden grid-cols-[26px_44px_1fr_auto_64px_50px] items-center gap-2 border-b border-border-2 bg-bg-3 px-3.5 py-2.5 sm:grid">
                                 <div className="font-display text-[10px] uppercase tracking-[0.15em] text-fg-3">#</div>
                                 <div />
                                 <div className="font-display text-[10px] uppercase tracking-[0.15em] text-fg-3">{t("ui.grp_film")}</div>
@@ -469,41 +474,49 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                                 <div className="text-right font-display text-[10px] uppercase tracking-[0.15em] text-fg-3">Q</div>
                             </div>
                             {sorted.map((r, i) => {
-                                const pred = r.contributors.length
-                                    ? r.contributors.reduce((s, c) => s + c.score, 0) / r.contributors.length
-                                    : r.similarity_score;
+                                const pred = predicted(r);
                                 const why =
                                     r.watchlisted_by.length > 0
                                         ? `${t("grp.in_watchlist_of")} ${r.watchlisted_by.map((w) => `@${w}`).join(" + ")}`
-                                        : `${t("grp.fits_everyone")} · ${t("grp.unseen_by_all")}`;
+                                        : t("grp.unseen_by_all");
+                                const facts = [fmtRuntime(r.movie.runtime), ...r.streaming_providers.slice(0, 2).map((p) => p.toLowerCase())]
+                                    .filter(Boolean)
+                                    .join(" · ");
                                 return (
                                     <button
                                         key={r.movie.tmdb_id}
-                                        onClick={() =>
-                                            setQuickLook({
+                                        onClick={() => {
+                                            const parts = r.contributors.map((c) =>
+                                                (c.username === currentUsername
+                                                    ? t("reason.group_you")
+                                                    : t("reason.group_member").replace("{who}", `@${c.username}`)
+                                                ).replace("{n}", fmtPct(c.score, language)),
+                                            );
+                                            look({
                                                 tmdb_id: r.movie.tmdb_id,
-                                                title: language === "es" && r.movie.title_es ? r.movie.title_es : r.movie.title,
+                                                title: r.movie.title,
+                                                title_es: r.movie.title_es,
                                                 year: r.movie.year,
                                                 runtime: r.movie.runtime,
+                                                genres: r.movie.genres,
                                                 overview: r.movie.overview,
+                                                overview_es: r.movie.overview_es,
                                                 poster_url: r.movie.poster_path,
                                                 q: r.movie.vectorbox_score,
-                                                contextLine: r.contributors
-                                                    .map((c) => `@${c.username} ${(c.score * 100).toFixed(0)}%`)
-                                                    .join(" · "),
-                                            })
-                                        }
+                                                reason: parts.length ? { key: "reason.group", vars: { x: joinNames(parts, language) } } : undefined,
+                                            });
+                                        }}
                                         className={cn(
-                                            "grid w-full grid-cols-[26px_44px_1fr_auto_64px_50px] items-center gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-bg-3",
+                                            "grid w-full grid-cols-[44px_1fr_auto] items-center gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-bg-3 sm:grid-cols-[26px_44px_1fr_auto_64px_50px]",
                                             i > 0 && "border-t border-dashed border-border-2"
                                         )}
                                     >
-                                        <span className="font-display text-[11px] text-fg-3">{String(i + 1).padStart(2, "0")}</span>
+                                        <span className="hidden font-display text-[11px] text-fg-3 sm:block">{String(i + 1).padStart(2, "0")}</span>
                                         <div className="poster-art relative h-[54px] w-9 border border-border-2">
                                             {r.movie.poster_path && (
                                                 <Image
                                                     src={getTMDBImageUrl(r.movie.poster_path, "w154")}
-                                                    alt={r.movie.title}
+                                                    alt=""
                                                     fill
                                                     sizes="36px"
                                                     className="object-cover"
@@ -512,12 +525,13 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                                         </div>
                                         <div className="min-w-0">
                                             <div className="truncate font-mono text-[13px] text-fg">
-                                                {language === "es" && r.movie.title_es ? r.movie.title_es : r.movie.title}{" "}
-                                                <span className="text-fg-3">· {r.movie.year}</span>
+                                                {localizedTitle(r.movie, language)}
+                                                {r.movie.year ? <span className="text-fg-3"> · {r.movie.year}</span> : null}
                                             </div>
+                                            {facts && <div className="mt-px truncate font-mono text-[11px] text-fg-3">{facts}</div>}
                                             <div className="mt-px truncate font-mono text-[11px] text-fg-3">{why}</div>
                                         </div>
-                                        <div className="flex justify-center gap-[3px]">
+                                        <div className="hidden justify-center gap-[3px] sm:flex">
                                             {/* Only VectorBox members can light up — guest (RSS) watchlists
                                                 aren't reachable, so their slot shows a dimmed token. */}
                                             {data.members.map((mbr2, j) => {
@@ -544,29 +558,28 @@ export function GroupVibePicker({ currentUsername }: { currentUsername: string }
                                                 );
                                             })}
                                         </div>
-                                        <div className="text-right">
-                                            <div className="font-display text-[13px] font-bold text-primary">{(pred * 100).toFixed(0)}%</div>
-                                            <div className="font-mono text-[10px] text-fg-3">{t("grp.predicted")}</div>
-                                        </div>
-                                        {/* Q as the app-wide filled badge — glance-readable next to the lime predicted % */}
-                                        <div className="flex justify-end">
-                                            {r.movie.vectorbox_score != null ? (
-                                                <span className="bg-primary px-1.5 py-1 font-display text-[11px] font-bold leading-none text-primary-ink">
-                                                    Q{Math.round(r.movie.vectorbox_score)}
-                                                </span>
-                                            ) : (
-                                                <span className="font-mono text-[11px] text-fg-3">—</span>
-                                            )}
+                                        {/* one stacked column on a phone, two grid columns from sm up */}
+                                        <div className="flex flex-col items-end gap-1 sm:contents">
+                                            <div className="text-right">
+                                                {pred != null && (
+                                                    <>
+                                                        <div className="font-display text-[13px] font-bold text-primary">{fmtPct(pred, language)}</div>
+                                                        <div className="hidden font-mono text-[10px] text-fg-3 sm:block">{t("grp.predicted")}</div>
+                                                    </>
+                                                )}
+                                            </div>
+                                            <div className="flex justify-end">
+                                                <QBadge score={r.movie.vectorbox_score} inline />
+                                            </div>
                                         </div>
                                     </button>
                                 );
                             })}
                         </div>
+                        <p className="mt-2 font-mono text-[11px] text-fg-3">{t("insp.justwatch")}</p>
                     </div>
                 </>
             )}
-
-            <QuickLook film={quickLook} context="grp" onClose={() => setQuickLook(null)} />
 
             {/* shareables (F3) — PNG-only per locked decision */}
             {shareGroup && data && <GroupCardModal data={data} onClose={() => setShareGroup(false)} />}

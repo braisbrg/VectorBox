@@ -7,6 +7,7 @@ from sqlalchemy.orm import Bundle
 
 from models.database import Movie, User, UserRating
 from models.schemas import FeedItem
+from services.provider_service import provider_names
 
 
 def library_rows(*movie_cols):
@@ -135,7 +136,7 @@ async def hydrate_feed_items(
         )
     items: list[FeedItem] = []
     for movie in movie_list:
-        prov_names = [p["provider_name"] for p in providers_map.get(movie.id, [])]
+        prov_names = provider_names(providers_map.get(movie.id))
         item = await engine.create_feed_item(
             movie,
             score_fn(movie) if score_fn else None,

@@ -31,12 +31,13 @@ import { AcidError } from "@/components/ui/acid-error";
 import { ImportWizard } from "@/components/onboarding/import-wizard";
 import { WebWatchesPanel } from "@/components/web-watches-panel";
 import { useVectorboxLogout } from "@/hooks/useVectorboxLogout";
+import { invalidateFilm } from "@/lib/feed-invalidation";
 import { useShell } from "@/components/shell/shell-context";
 import { BracketToggle } from "@/components/ui/bracket-toggle";
 import { COUNTRIES, getProvidersForCountry } from "@/lib/constants";
 import { HEX_RE, applyCustomAccent, resolveAccent } from "@/lib/accent";
 import { AccentPicker } from "@/components/ui/accent-picker";
-import { cn } from "@/lib/utils";
+import { cn, localizedTitle } from "@/lib/utils";
 
 type Tab = "account" | "library" | "discovery" | "appearance";
 
@@ -74,8 +75,8 @@ function Section({ title, note, children }: { title: string; note?: string; chil
 }
 
 export function SettingsView() {
-    const { t } = useLanguage();
-    const { session } = useShell();
+    const { t, language } = useLanguage();
+    const { session, look } = useShell();
     const [mounted, setMounted] = useState(false);
     useEffect(() => {
         setMounted(true);
@@ -218,8 +219,8 @@ export function SettingsView() {
         onError: (_err, _tmdbId, context) => {
             queryClient.setQueryData(["rejected-movies"], context?.previous);
         },
-        onSettled: () => {
-            queryClient.invalidateQueries({ queryKey: ["rejected-movies"] });
+        onSettled: (_data, _err, tmdbId) => {
+            invalidateFilm(queryClient, tmdbId);
             queryClient.invalidateQueries({ queryKey: ["feed"] });
         },
     });
@@ -462,21 +463,28 @@ export function SettingsView() {
                                                 key={movie.tmdb_id}
                                                 className="group flex items-center gap-3 border border-border p-2 transition-colors hover:border-border-2"
                                             >
-                                                <div className="h-12 w-8 shrink-0 overflow-hidden bg-bg-3">
-                                                    {movie.poster_path && (
-                                                        <Image
-                                                            src={getTMDBImageUrl(movie.poster_path, "w92")}
-                                                            alt={movie.title}
-                                                            width={32}
-                                                            height={48}
-                                                            className="size-full object-cover"
-                                                        />
-                                                    )}
-                                                </div>
-                                                <div className="min-w-0 flex-1">
-                                                    <p className="truncate font-mono text-xs text-fg">{movie.title}</p>
-                                                    {movie.year && <p className="font-mono text-[11px] text-fg-3">{movie.year}</p>}
-                                                </div>
+                                                <button
+                                                    type="button"
+                                                    aria-haspopup="dialog"
+                                                    onClick={() => look({ tmdb_id: movie.tmdb_id, title: movie.title, title_es: movie.title_es, year: movie.year, poster_url: movie.poster_path })}
+                                                    className="group/film flex min-w-0 flex-1 items-center gap-3 text-left"
+                                                >
+                                                    <span className="block h-12 w-8 shrink-0 overflow-hidden border border-transparent bg-bg-3 group-hover/film:border-primary">
+                                                        {movie.poster_path && (
+                                                            <Image
+                                                                src={getTMDBImageUrl(movie.poster_path, "w92")}
+                                                                alt=""
+                                                                width={32}
+                                                                height={48}
+                                                                className="size-full object-cover"
+                                                            />
+                                                        )}
+                                                    </span>
+                                                    <span className="block min-w-0 flex-1">
+                                                        <span className="block truncate font-mono text-xs text-fg transition-colors group-hover/film:text-primary">{localizedTitle(movie, language)}</span>
+                                                        {movie.year && <span className="block font-mono text-[11px] text-fg-3">{movie.year}</span>}
+                                                    </span>
+                                                </button>
                                                 <button
                                                     onClick={() => unrejectMutation.mutate(movie.tmdb_id)}
                                                     disabled={unrejectMutation.isPending}

@@ -17,6 +17,7 @@ from services.magic_search_ranking import (
 from services.nlp_search import MovieSearchIntent, search_with_reasoning
 from services.qdrant_service import QdrantService
 from services.tmdb_client import TMDBClient
+from services.provider_service import provider_names
 from utils.scoring import normalize_film_similarity_score
 
 logger = logging.getLogger(__name__)
@@ -350,7 +351,7 @@ async def hydrate_and_rank_results(
         providers_map = await provider_service_cls(db, tmdb).get_providers_batch(list(dict.fromkeys(tmdb_to_internal.values())), country)
         for r in results:
             internal_id = tmdb_to_internal.get(int(r["movie_id"])) if r.get("movie_id") else None
-            all_prov = [p["provider_name"] for p in providers_map.get(internal_id, [])] if internal_id else []
+            all_prov = provider_names(providers_map.get(internal_id))
             r["streaming_providers"] = es_filter_fn(all_prov) if country == "ES" else all_prov
     except Exception as e:
         logger.error(f"Failed to fetch providers for search results: {e}")

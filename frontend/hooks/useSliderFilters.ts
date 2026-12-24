@@ -27,10 +27,9 @@ const NO_FILTERS: SliderFilters = {
 const SAVE_KEY = "vb_rail_filters";
 
 /**
- * Slider + genre filters of the SYS_CONSOLE. The shell owns them: the rail and the
- * mobile sheet both unmount their form (opening the inspector, closing the sheet)
- * while the feed stays filtered, so state kept in the form reset to "any" under
- * results that were still filtered.
+ * Slider + genre filters of the feed. The shell owns them: closing the filter panel
+ * unmounts its form while the feed stays filtered, so state kept in the form reset
+ * to "any" under results that were still filtered.
  */
 export function useSliderFilters() {
     const [filters, setFilters] = useState<SliderFilters>(NO_FILTERS);
@@ -73,7 +72,14 @@ export function useSliderFilters() {
         setFilters(NO_FILTERS);
     }, []);
 
-    return { filters, update, remember, toggleRemember, reset };
+    const activeCount =
+        Number(filters.yearMin > YEAR_MIN_FLOOR) +
+        Number(filters.yearMax < YEAR_MAX_CEIL) +
+        Number(filters.maxRuntime < RUNTIME_CEIL) +
+        Number(filters.minScore > 0) +
+        filters.genres.length;
+
+    return { filters, update, remember, toggleRemember, reset, activeCount };
 }
 
 export type SliderFiltersState = ReturnType<typeof useSliderFilters>;

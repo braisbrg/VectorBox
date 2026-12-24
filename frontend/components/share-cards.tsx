@@ -12,7 +12,7 @@ import { GroupVibeResponse, GroupRecommendation, getGroupVibe, getTMDBImageUrl }
 import { resolveAccent, accentRgba, resolveDisplayFont } from "@/lib/accent";
 import { useLanguage } from "@/components/language-provider";
 import { useDialogA11y } from "@/hooks/useDialogA11y";
-import { cn, genreLabel } from "@/lib/utils";
+import { cn, genreLabel, localizedTitle, roundedQ } from "@/lib/utils";
 
 const FORMATS = {
     story: { w: 1080, h: 1920, label: "story · 9:16" },
@@ -65,8 +65,8 @@ function scoreOf(r: GroupRecommendation, username: string): number | null {
  * Taste match %: gap between the two users' MEAN fit to the shared pool.
  * Per-film scores have noise-level variance (sd≈0.01), so rank-correlation
  * flapped with the candidate pool (47%→25% just by adding a 3rd member);
- * the mean gap barely moves across pools and is the real signal ("how close
- * does this pool sit to each of your taste centroids"). Scaled to familiar
+ * the mean gap barely moves across pools and is the real signal (how close the
+ * pool sits to what each one loved). Scaled to familiar
  * blend-style bands (user decision 2026-07-05): Δ0→99 · Δ0.1→~80 · Δ0.2→60 —
  * below 60 reads as genuinely divergent.
  */
@@ -97,12 +97,12 @@ function topGenres(recs: GroupRecommendation[], t: (key: string) => string, n = 
         .map(([g]) => genreLabel(g, t).toLowerCase());
 }
 
-const meanScore = (r: GroupRecommendation) =>
+const meanScore = (r: GroupRecommendation): number | null =>
     r.contributors.length
         ? r.contributors.reduce((s, c) => s + (c.score <= 1 ? c.score : c.score / 100), 0) / r.contributors.length
-        : (r.similarity_score <= 1 ? r.similarity_score : r.similarity_score / 100);
+        : r.similarity_score == null ? null : r.similarity_score / 100;
 
-export function deriveGroupCard(data: GroupVibeResponse, t: (key: string) => string): GroupCardData {
+export function deriveGroupCard(data: GroupVibeResponse, t: (key: string) => string, language: string): GroupCardData {
     const members = data.members.map((m, i) => ({ tok: tokenLetter(i), h: `@${m.username}` }));
     const names = data.members.map((m) => m.username);
     const pairs: [string, string, number][] = [];
@@ -117,20 +117,22 @@ export function deriveGroupCard(data: GroupVibeResponse, t: (key: string) => str
         }
     }
     const compat = vals.length ? Math.round(vals.reduce((s, v) => s + v, 0) / vals.length) : 0;
-    const films = [...data.recommendations]
-        .sort((x, y) => meanScore(y) - meanScore(x))
+    const films = data.recommendations
+        .map((r) => ({ r, score: meanScore(r) }))
+        .filter((x): x is { r: GroupRecommendation; score: number } => x.score != null)
+        .sort((x, y) => y.score - x.score)
         .slice(0, 5)
-        .map((r) => ({
-            title: r.movie.title,
-            q: r.movie.vectorbox_score != null ? Math.round(r.movie.vectorbox_score) : null,
-            m: pct(meanScore(r)),
+        .map(({ r, score }) => ({
+            title: localizedTitle(r.movie, language),
+            q: roundedQ(r.movie.vectorbox_score),
+            m: pct(score),
             tone: filmTone(r.movie.title),
             poster: r.movie.poster_path ? getTMDBImageUrl(r.movie.poster_path, "w342") : null,
         }));
     return { members, compat, pairs: pairs.slice(0, 6), overlap: topGenres(data.recommendations, t), films };
 }
 
-export function derivePairCard(data: GroupVibeResponse, you: string, peer: string, t: (key: string) => string): PairCardData {
+export function derivePairCard(data: GroupVibeResponse, you: string, peer: string, t: (key: string) => string, language: string): PairCardData {
     const iYou = data.members.findIndex((m) => m.username === you);
     const iPeer = data.members.findIndex((m) => m.username === peer);
     const a = { tok: tokenLetter(Math.max(iYou, 0)), h: `@${you}` };
@@ -145,8 +147,8 @@ export function derivePairCard(data: GroupVibeResponse, you: string, peer: strin
         .sort((x, y) => Math.min(y.sa, y.sb) - Math.min(x.sa, x.sb))
         .slice(0, 4)
         .map(({ r, sa, sb }) => ({
-            title: r.movie.title,
-            q: r.movie.vectorbox_score != null ? Math.round(r.movie.vectorbox_score) : null,
+            title: localizedTitle(r.movie, language),
+            q: roundedQ(r.movie.vectorbox_score),
             m: pct(Math.min(sa, sb)),
             tone: filmTone(r.movie.title),
             poster: r.movie.poster_path ? getTMDBImageUrl(r.movie.poster_path, "w342") : null,
@@ -165,7 +167,7 @@ export function derivePairCard(data: GroupVibeResponse, you: string, peer: strin
         for (const { r, sa, sb } of both) {
             const mk = (from: string) => ({
                 from,
-                t: r.movie.title,
+                t: localizedTitle(r.movie, language),
                 tone: filmTone(r.movie.title),
                 poster: r.movie.poster_path ? getTMDBImageUrl(r.movie.poster_path, "w342") : null,
             });
@@ -267,6 +269,8 @@ export function drawFooter(ctx: CanvasRenderingContext2D, W: number, H: number, 
 }
 
 function drawBigPct(ctx: CanvasRenderingContext2D, x: number, y: number, P: string, v: number, label: string, size = 170) {
+    // No film scored for both of them: no figure, rather than "0%".
+    if (!v) return;
     ctx.textAlign = "center";
     ctx.font = `${size}px ${resolveDisplayFont()}`;
     ctx.fillStyle = P;
@@ -312,9 +316,9 @@ function drawFilmStrip(ctx: CanvasRenderingContext2D, x: number, y: number, film
         const fx = x + i * (pw + 20);
         drawPoster(ctx, f, images, fx, y, pw, ph);
         if (f.q != null) {
-            ctx.fillStyle = P;
+            ctx.fillStyle = f.q >= 90 ? P : "#0a0a0a";
             ctx.fillRect(fx + pw - 58, y, 58, 30);
-            ctx.fillStyle = "#0a0a0a";
+            ctx.fillStyle = f.q >= 90 ? "#0a0a0a" : "#f2f2f2";
             ctx.font = `bold 20px ${resolveDisplayFont()}`;
             ctx.textAlign = "center";
             ctx.fillText(`Q${f.q}`, fx + pw - 29, y + 22);
@@ -353,10 +357,7 @@ function drawConstellation(ctx: CanvasRenderingContext2D, cx: number, cy: number
     ctx.shadowBlur = 24;
     ctx.beginPath(); ctx.arc(cx, cy, 18, 0, 7); ctx.fill();
     ctx.shadowBlur = 0;
-    ctx.fillStyle = "#0a0a0a";
-    ctx.font = `bold 24px ${resolveDisplayFont()}`;
     ctx.textAlign = "center";
-    ctx.fillText("★", cx, cy + 8);
     for (const n of nodes) {
         ctx.fillStyle = n.col;
         ctx.fillRect(n.x - 32, n.y - 32, 64, 64);
@@ -586,7 +587,7 @@ export function ShareCardModal({
     };
 
     return (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-4" onClick={onClose}>
+        <div className="modal-layer fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-4" onClick={onClose}>
             <div
                 ref={dialogRef}
                 className="flex max-h-[92vh] w-full max-w-md flex-col border-2 border-primary bg-bg shadow-acid-primary"
@@ -639,8 +640,8 @@ export function ShareCardModal({
 }
 
 export function GroupCardModal({ data, onClose }: { data: GroupVibeResponse; onClose: () => void }) {
-    const { t } = useLanguage();
-    const card = useMemo(() => deriveGroupCard(data, t), [data, t]);
+    const { t, language } = useLanguage();
+    const card = useMemo(() => deriveGroupCard(data, t, language), [data, t, language]);
     return (
         <ShareCardModal
             title={t("ui.group_match")}
@@ -666,7 +667,7 @@ export function PairCardModal({
     countryCode?: string;
     onClose: () => void;
 }) {
-    const { t } = useLanguage();
+    const { t, language } = useLanguage();
     const loadingRef = useRef<HTMLDivElement>(null);
     const { data: pairData, isLoading } = useQuery({
         queryKey: ["pair-vibe", you, peer, countryCode],
@@ -676,11 +677,11 @@ export function PairCardModal({
     });
     useDialogA11y({ open: isLoading, onClose, containerRef: loadingRef });
     const source = pairData ?? data;
-    const card = useMemo(() => derivePairCard(source, you, peer, t), [source, you, peer, t]);
+    const card = useMemo(() => derivePairCard(source, you, peer, t, language), [source, you, peer, t, language]);
 
     if (isLoading) {
         return (
-            <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-4" onClick={onClose}>
+            <div className="modal-layer fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-4" onClick={onClose}>
                 <div
                     ref={loadingRef}
                     role="dialog"

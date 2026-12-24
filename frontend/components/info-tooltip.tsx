@@ -70,33 +70,25 @@ export function InfoTooltip({ id, title, description, className = "" }: InfoTool
 // Global app tooltip for desktop sidebar (`Sidebar` is hidden below lg)
 export function AppTooltip({ isCollapsed }: { isCollapsed?: boolean }) {
     const [isOpen, setIsOpen] = useState(false);
-    const [dismissed, setDismissed] = useState(false);
     const [mounted, setMounted] = useState(false);
+    // Marks the button until the guide is opened once. It used to open by itself
+    // two seconds after entering, over whatever the user was doing.
+    const [unseen, setUnseen] = useState(false);
     const { t } = useLanguage();
     const dialogRef = useRef<HTMLDivElement>(null);
 
     useEffect(() => {
         setMounted(true);
-        const seen = localStorage.getItem("app_tooltip_seen");
-        const isDesktop = window.matchMedia("(min-width: 1024px)").matches;
-        if (!seen && isDesktop) {
-            const timeout = setTimeout(() => setIsOpen(true), 2000);
-            return () => clearTimeout(timeout);
-        } else {
-            setDismissed(true);
-        }
+        setUnseen(!localStorage.getItem("app_tooltip_seen"));
     }, []);
 
-    const handleDismiss = useCallback(() => {
-        localStorage.setItem("app_tooltip_seen", "true");
-        setDismissed(true);
-        setIsOpen(false);
-    }, []);
+    const handleDismiss = useCallback(() => setIsOpen(false), []);
 
     useDialogA11y({ open: isOpen, onClose: handleDismiss, containerRef: dialogRef });
 
     const toggleOpen = () => {
-        if (dismissed) setDismissed(false);
+        localStorage.setItem("app_tooltip_seen", "true");
+        setUnseen(false);
         setIsOpen((v) => !v);
     };
 
@@ -182,12 +174,13 @@ export function AppTooltip({ isCollapsed }: { isCollapsed?: boolean }) {
                 `}
                 title={t("app.guide")}
             >
-                <Info className="size-4 shrink-0" />
+                <Info className={`size-4 shrink-0 ${unseen ? "text-primary" : ""}`} />
                 {!isCollapsed && (
-                    <span className="truncate font-mono text-xs uppercase tracking-wider">
+                    <span className={`truncate font-mono text-xs uppercase tracking-wider ${unseen ? "bg-primary px-1 text-primary-ink" : ""}`}>
                         {t("app.guide")}
                     </span>
                 )}
+                {unseen && <span className="sr-only">{t("guide.new")}</span>}
             </button>
 
             {typeof document !== "undefined" && modalContent ? createPortal(modalContent, document.body) : null}

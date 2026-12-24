@@ -1,16 +1,16 @@
 "use client";
 
 // Watchlist — handoff screens-v3/watchlist.jsx: hero stat strip (saved · total
-// runtime · upcoming) + provider segs + sort row + 5-col data-strip grid
-// (provider in the card HUD instead of ★). Real data via getWatchlist.
+// runtime · upcoming) + provider segs + sort row + 5-col data-strip grid.
+// Real data via getWatchlist.
 // Leaving-soon cell omitted: no provider-expiry data in the backend yet.
 
 import { useState, useEffect, useMemo } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { m } from "framer-motion";
 import { Dices, Loader2, Search, SlidersHorizontal, X } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { FeedItem, getLetterboxdUrl, getWatchlist, getWatchlistIndex, getWatchlistRandom } from "@/lib/api";
+import { FeedItem, getWatchlist, getWatchlistIndex, getWatchlistRandom, markWatched, rejectMovie } from "@/lib/api";
 import { getProvidersForCountry } from "@/lib/constants";
 import { filterAndRankWatchlist } from "@/lib/watchlist-search";
 import { SubScreenHeader } from "@/components/shell/sub-screen-header";
@@ -19,7 +19,9 @@ import { AcidError } from "@/components/ui/acid-error";
 import { MovieCard } from "@/components/ui/movie-card";
 import { FilterFab } from "@/components/shell/filter-fab";
 import { BottomSheet } from "@/components/shell/bottom-sheet";
-import { cn } from "@/lib/utils";
+import { useWatchlist } from "@/hooks/useWatchlist";
+import { invalidateFilm, scheduleFeedInvalidation } from "@/lib/feed-invalidation";
+import { cn, isUnreleased, localizedTitle } from "@/lib/utils";
 
 interface WatchlistViewProps {
     userId: number;
@@ -75,6 +77,7 @@ function ProviderPills({
 }) {
     const { t } = useLanguage();
     return (
+        <div className="flex min-w-0 max-w-full flex-col items-start gap-1">
         <div className="flex max-w-full overflow-x-auto border border-border-2 scrollbar-hide">
             <button
                 onClick={() => onUpdate({ streaming: [] })}
@@ -104,6 +107,8 @@ function ProviderPills({
                     </button>
                 );
             })}
+        </div>
+        <span className="font-mono text-[10px] text-fg-3">{t("insp.justwatch")}</span>
         </div>
     );
 }
@@ -195,8 +200,12 @@ function ExtraFilters({
 }
 
 export function WatchlistView({ userId, username, countryCode = "ES", streamingProviders = EMPTY_PROVIDERS, onInspect }: WatchlistViewProps) {
-    const { t } = useLanguage();
+    const { t, language } = useLanguage();
     const router = useRouter();
+    const queryClient = useQueryClient();
+    const { canSave, ready, saved, toggle, failedId } = useWatchlist();
+    const [pending, setPending] = useState<Record<number, "watched" | "rejected">>({});
+    const [actionFailed, setActionFailed] = useState(false);
     const [showFilters, setShowFilters] = useState(false);
     const [sheetOpen, setSheetOpen] = useState(false);
     const [searchQuery, setSearchQuery] = useState("");
@@ -236,11 +245,12 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
         return () => clearTimeout(timer);
     }, [filters]);
 
-    const { data, isLoading, error } = useQuery({
-        queryKey: ["watchlist", userId, debouncedFilters, countryCode, page],
+    const { data, isLoading, error, refetch } = useQuery({
+        queryKey: ["watchlist", userId, debouncedFilters, countryCode, page, language],
         queryFn: () =>
             getWatchlist(page, LIMIT, countryCode, {
                 sort_by: debouncedFilters.sortBy,
+                lang: language,
                 runtime_min: debouncedFilters.runtimeMin,
                 runtime_max: debouncedFilters.runtimeMax,
                 include_watched: debouncedFilters.includeWatched,
@@ -254,6 +264,12 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
     });
 
     // Server-side roulette draws across the full watchlist, not page 1.
+    // Taking the last film off a page leaves it past the end, where the list reads as empty.
+    const lastPage = Math.max(1, Math.ceil((data?.total ?? 0) / LIMIT));
+    useEffect(() => {
+        if (data && page > lastPage) setPage(lastPage);
+    }, [data, page, lastPage]);
+
     const [rolling, setRolling] = useState(false);
     const [rollError, setRollError] = useState(false);
     const pickRandom = async () => {
@@ -283,7 +299,7 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
 
     const searchedItems: FeedItem[] = useMemo(() => {
         if (!isSearching || !indexData?.items) return [];
-        return filterAndRankWatchlist(indexData.items, searchQuery, filters).map((item) => ({
+        const found = filterAndRankWatchlist(indexData.items, searchQuery, filters).map((item) => ({
             id: item.id,
             title: item.title,
             title_es: item.title_es,
@@ -295,9 +311,57 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
             vectorbox_score: item.vectorbox_score ?? undefined,
             streaming_providers: item.streaming_providers,
             match_score: null,
-            contributors: [],
+            contributors: item.contributors,
         }));
-    }, [isSearching, indexData?.items, searchQuery, filters]);
+        if (filters.sortBy === "title") {
+            found.sort((a, b) => localizedTitle(a, language).localeCompare(localizedTitle(b, language), language));
+        }
+        return found;
+    }, [isSearching, indexData?.items, searchQuery, filters, language]);
+
+    // Only the index says which saved films were already seen.
+    const watched = useMemo(() => new Set(indexData?.items.filter((i) => i.is_watched).map((i) => i.id)), [indexData]);
+
+    const decide = async (id: number, kind: "watched" | "rejected") => {
+        if (pending[id]) return;
+        setPending((p) => ({ ...p, [id]: kind }));
+        setActionFailed(false);
+        try {
+            await (kind === "watched" ? markWatched(id) : rejectMovie(id));
+            invalidateFilm(queryClient, id);
+            scheduleFeedInvalidation(queryClient);
+        } catch (e) {
+            console.error(`${kind} failed`, e);
+            setActionFailed(true);
+        } finally {
+            setPending(({ [id]: _done, ...rest }) => rest);
+        }
+    };
+
+    const card = (item: FeedItem) => {
+        const unseen = !filters.includeWatched || (!!indexData && !watched.has(item.id));
+        const canDecide = unseen && !item.contributors?.some(isUnreleased);
+        return (
+            <MovieCard
+                key={item.id}
+                id={item.id}
+                title={item.title}
+                title_es={item.title_es}
+                posterPath={item.poster_url}
+                year={item.year}
+                runtime={item.runtime}
+                vectorbox_score={item.vectorbox_score}
+                contributors={item.contributors}
+                onInspect={() => onInspect?.(item, "watchlist")}
+                onToggleSave={canSave && ready ? toggle : undefined}
+                isSaved={saved.has(item.id)}
+                onMarkWatched={canDecide ? (id) => void decide(id, "watched") : undefined}
+                onReject={canDecide ? (id) => void decide(id, "rejected") : undefined}
+                isMarkingWatched={pending[item.id] === "watched"}
+                isRejecting={pending[item.id] === "rejected"}
+            />
+        );
+    };
 
     if (isLoading && !data) {
         return (
@@ -306,10 +370,11 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
             </div>
         );
     }
-    if (error) {
+    // A failed refresh keeps the list that is already on screen.
+    if (error && !data) {
         return (
-            <div className="mt-6 border border-danger/40 bg-bg-2 p-6 font-mono text-sm text-danger">
-                {t("ui.watchlist_load_error")}
+            <div className="mt-6">
+                <AcidError onRetry={() => refetch()} />
             </div>
         );
     }
@@ -470,6 +535,10 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
                 </div>
             </BottomSheet>
 
+            {(actionFailed || failedId !== null) && (
+                <p role="alert" className="font-mono text-[11px] text-danger">{t("ui.action_failed")}</p>
+            )}
+
             {/* GRID */}
             {isSearching ? (
                 indexFetching && !indexData ? (
@@ -485,23 +554,8 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
                     </div>
                 ) : (
                     <div className="space-y-6">
-                    <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5">
-                        {searchedItems.slice(0, shown).map((item) => (
-                            <MovieCard
-                                key={item.id}
-                                id={item.id}
-                                title={item.title}
-                                title_es={item.title_es}
-                                posterPath={item.poster_url}
-                                year={item.year}
-                                runtime={item.runtime}
-                                href={getLetterboxdUrl(item.id)}
-                                vectorbox_score={item.vectorbox_score}
-                                contributors={item.contributors}
-                                hudRight={(item.streaming_providers?.[0] || "—").toLowerCase()}
-                                onInspect={() => onInspect?.(item, "watchlist")}
-                            />
-                        ))}
+                    <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-[repeat(auto-fill,minmax(170px,1fr))]">
+                        {searchedItems.slice(0, shown).map(card)}
                     </div>
                     {searchedItems.length > shown && (
                         <div className="flex justify-center border-t border-border-2 pt-4">
@@ -526,23 +580,8 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
                 </div>
             ) : (
                 <div className="space-y-6">
-                    <div className={cn("grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5", isLoading && "opacity-60")}>
-                        {data.items.map((item) => (
-                            <MovieCard
-                                key={item.id}
-                                id={item.id}
-                                title={item.title}
-                                title_es={item.title_es}
-                                posterPath={item.poster_url}
-                                year={item.year}
-                                runtime={item.runtime}
-                                href={getLetterboxdUrl(item.id)}
-                                vectorbox_score={item.vectorbox_score}
-                                contributors={item.contributors}
-                                hudRight={(item.streaming_providers?.[0] || "—").toLowerCase()}
-                                onInspect={() => onInspect?.(item, "watchlist")}
-                            />
-                        ))}
+                    <div className={cn("grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-[repeat(auto-fill,minmax(170px,1fr))]", isLoading && "opacity-60")}>
+                        {data.items.map(card)}
                     </div>
 
                     {data.total > LIMIT && (
@@ -555,11 +594,11 @@ export function WatchlistView({ userId, username, countryCode = "ES", streamingP
                                 {t("ui.prev")}
                             </button>
                             <span className="font-mono text-[11px] uppercase tracking-[0.1em] text-fg-3">
-                                {t("ui.page")} {page} / {Math.ceil(data.total / LIMIT)}
+                                {t("ui.page")} {page} / {lastPage}
                             </span>
                             <button
                                 onClick={() => setPage((p) => p + 1)}
-                                disabled={page >= Math.ceil(data.total / LIMIT)}
+                                disabled={page >= lastPage}
                                 className="border border-border-2 px-4 py-2 font-mono text-[11px] uppercase tracking-[0.05em] text-fg-2 transition-colors hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-40"
                             >
                                 {t("ui.next")}

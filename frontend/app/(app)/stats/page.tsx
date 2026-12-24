@@ -6,9 +6,10 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { AcidError } from "@/components/ui/acid-error";
-import { getMyStats, StatsResponse } from "@/lib/api";
+import { getMyStats, StatsFilm, StatsResponse } from "@/lib/api";
 import { YouHubTabs } from "@/components/you-hub-tabs";
 import { useLanguage, useLocalFields } from "@/components/language-provider";
+import { useShell } from "@/components/shell/shell-context";
 import { cn, genreLabel } from "@/lib/utils";
 
 function Panel({ label, note, children }: { label: string; note?: string; children: React.ReactNode }) {
@@ -25,6 +26,7 @@ function Panel({ label, note, children }: { label: string; note?: string; childr
 
 /** Horizontal ranked bars — genres, languages, directors, decades. */
 function Bars({ rows }: { rows: { name: string; films: number }[] }) {
+    const { language } = useLanguage();
     const max = Math.max(...rows.map((r) => r.films), 1);
     return (
         <div className="space-y-1.5">
@@ -34,7 +36,7 @@ function Bars({ rows }: { rows: { name: string; films: number }[] }) {
                     <span className="relative h-[7px] flex-1 border border-border-2 bg-bg-3">
                         <i className="absolute inset-y-0 left-0 bg-primary" style={{ width: `${(r.films / max) * 100}%` }} />
                     </span>
-                    <b className="w-8 text-right font-display font-normal text-fg">{r.films}</b>
+                    <b className="w-8 text-right font-display font-normal text-fg">{r.films.toLocaleString(language)}</b>
                 </div>
             ))}
         </div>
@@ -61,15 +63,21 @@ function Columns({ rows }: { rows: { label: string; films: number }[] }) {
 }
 
 /** Ranked film list — the divergence and rewatch panels. */
-function FilmRows({ rows }: { rows: { tmdb_id: number; title: string; year?: number | null; value: string }[] }) {
+function FilmRows({ rows }: { rows: (StatsFilm & { value: string })[] }) {
+    const { look } = useShell();
     return (
         <div className="space-y-1">
             {rows.map((f) => (
-                <div key={f.tmdb_id} className="flex items-baseline gap-2 font-mono text-[11px]">
-                    <span className="flex-1 truncate text-fg-2" title={f.title}>{f.title}</span>
+                <button
+                    key={f.tmdb_id}
+                    type="button"
+                    onClick={() => look({ tmdb_id: f.tmdb_id, title: f.title, title_es: f.title_es, year: f.year })}
+                    className="group flex w-full items-baseline gap-2 text-left font-mono text-[11px]"
+                >
+                    <span className="flex-1 truncate text-fg-2 group-hover:text-primary" title={f.title}>{f.title}</span>
                     {f.year && <span className="text-fg-3">{f.year}</span>}
                     <b className="w-10 shrink-0 text-right font-display font-normal text-primary">{f.value}</b>
-                </div>
+                </button>
             ))}
         </div>
     );
@@ -78,6 +86,7 @@ function FilmRows({ rows }: { rows: { tmdb_id: number; title: string; year?: num
 /** Average ★ per decade. Zero-based on purpose: an axis cropped to the spread
  *  would turn a 0.7★ drift into a cliff. The numbers carry the detail. */
 function RatingBars({ rows }: { rows: { decade: number; avg: number; films: number }[] }) {
+    const { language } = useLanguage();
     return (
         <div className="space-y-1.5">
             {rows.map((r) => (
@@ -86,7 +95,7 @@ function RatingBars({ rows }: { rows: { decade: number; avg: number; films: numb
                     <span className="relative h-[7px] flex-1 border border-border-2 bg-bg-3">
                         <i className="absolute inset-y-0 left-0 bg-primary" style={{ width: `${(r.avg / 5) * 100}%` }} />
                     </span>
-                    <b className="w-8 text-right font-display font-normal text-fg">{r.avg.toFixed(2)}</b>
+                    <b className="min-w-8 text-right font-display font-normal text-fg">{r.avg.toLocaleString(language, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b>
                 </div>
             ))}
         </div>
@@ -97,7 +106,9 @@ function RatingBars({ rows }: { rows: { decade: number; avg: number; films: numb
  *  puede dibujar honestamente con dos dimensiones ortogonales: un mapa, no
  *  cuatro barras — cuatro barras sugerirían que los cuadrantes suman el total,
  *  y dejan fuera la banda muerta del centro. */
-function MoodPlane({ mood, t }: { mood: StatsResponse["mood"]; t: (k: string) => string }) {
+function MoodPlane({ mood }: { mood: StatsResponse["mood"] }) {
+    const { t, language } = useLanguage();
+    const say = (n: number) => n.toLocaleString(language);
     const cells = Object.fromEntries(mood.quadrants.map((q) => [q.name, q.films]));
     const max = Math.max(...mood.quadrants.map((q) => q.films), 1);
     // 0-100 → porcentaje del lado. La humanidad va en X, la gravedad en Y invertida
@@ -108,7 +119,7 @@ function MoodPlane({ mood, t }: { mood: StatsResponse["mood"]; t: (k: string) =>
     const Cell = ({ q, cls }: { q: string; cls: string }) => (
         <div className={cn("flex flex-col justify-between p-2", cls)}>
             <span className="font-mono text-[10px] uppercase tracking-wide text-fg-3">{t(`mood.${q}`)}</span>
-            <span className="font-display text-lg text-fg">{cells[q] ?? 0}</span>
+            <span className="font-display text-lg text-fg">{say(cells[q] ?? 0)}</span>
         </div>
     );
 
@@ -126,18 +137,22 @@ function MoodPlane({ mood, t }: { mood: StatsResponse["mood"]; t: (k: string) =>
                     <span
                         className="absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rotate-45 bg-primary ring-2 ring-bg"
                         style={{ left: `${x}%`, top: `${y}%` }}
-                        title={`${t("stats.mood_centre")}: ${mood.gravedad} / ${mood.humanidad}`}
+                        title={`${t("stats.mood_centre")}: ${[mood.gravedad, mood.humanidad].flatMap((n) => (n === null ? [] : say(n))).join(" / ")}`}
                     />
                 )}
             </div>
             <div className="font-mono text-[11px] text-fg-3">
                 <div className="eyebrow mb-1">{t("stats.mood_centre")}</div>
-                <p>
-                    {t("stats.mood_gravedad")} <b className="font-display font-normal text-primary">{mood.gravedad ?? "—"}</b>
-                </p>
-                <p>
-                    {t("stats.mood_humanidad")} <b className="font-display font-normal text-primary">{mood.humanidad ?? "—"}</b>
-                </p>
+                {mood.gravedad !== null && (
+                    <p>
+                        {t("stats.mood_gravedad")} <b className="font-display font-normal text-primary">{say(mood.gravedad)}</b>
+                    </p>
+                )}
+                {mood.humanidad !== null && (
+                    <p>
+                        {t("stats.mood_humanidad")} <b className="font-display font-normal text-primary">{say(mood.humanidad)}</b>
+                    </p>
+                )}
                 <p className="tiny mt-2">
                     {max > 0 ? t("stats.mood_note") : ""}
                 </p>
@@ -193,11 +208,16 @@ export default function StatsPage() {
     const dow = new Intl.DateTimeFormat(language, { weekday: "short" });
     const languages = new Intl.DisplayNames(language, { type: "language" });
 
+    const say = (n: number) => n.toLocaleString(language);
+    // Your stars doubled minus IMDb's score: points out of 10, always signed.
+    const points = (n: number) => n.toLocaleString(language, { maximumFractionDigits: 2, signDisplay: "exceptZero" });
+
     const headline: [string, string][] = [
-        [`${data.films}`, t("stats.films")],
-        [`${data.runtime.total_hours}`, t("stats.hours")],
-        [`${data.runtime.avg_minutes}`, t("stats.avg_runtime")],
-        [`${data.rated_films}`, t("stats.rated")],
+        [say(data.films), t("stats.films")],
+        [say(data.runtime.total_hours), t("stats.hours")],
+        // 0 means no film has a known length.
+        ...(data.runtime.avg_minutes ? [[say(data.runtime.avg_minutes), t("stats.avg_runtime")] as [string, string]] : []),
+        [say(data.rated_films), t("stats.rated")],
     ];
 
     return (
@@ -224,32 +244,33 @@ export default function StatsPage() {
                     label={t("stats.vs_crowd")}
                     note={`${data.vs_crowd.films}/${data.films} ${t("stats.with_both")}`}
                 >
-                    <div className="grid grid-cols-1 gap-5 lg:grid-cols-[160px_1fr_1fr]">
+                    <p className="tiny mb-3">{t("stats.points_of_10")}</p>
+                    <div className="grid grid-cols-1 gap-5 lg:grid-cols-[160px_minmax(0,1fr)_minmax(0,1fr)]">
                         <div>
                             <span className="block font-display text-3xl text-primary">
-                                {data.vs_crowd.delta > 0 ? "+" : ""}{data.vs_crowd.delta}
+                                {points(data.vs_crowd.delta)}
                             </span>
                             <p className="tiny mt-1">
                                 {data.vs_crowd.delta >= 0 ? t("stats.kinder") : t("stats.harsher")}
                             </p>
                         </div>
-                        <div>
-                            <div className="eyebrow mb-1.5">{t("stats.you_higher")}</div>
-                            <FilmRows
-                                rows={data.vs_crowd.above.map((f) => ({ ...f, value: `+${f.delta}` }))}
-                            />
-                        </div>
-                        <div>
-                            <div className="eyebrow mb-1.5">{t("stats.crowd_higher")}</div>
-                            <FilmRows rows={data.vs_crowd.below.map((f) => ({ ...f, value: `${f.delta}` }))} />
-                        </div>
+                        {/* Whoever rates everything high has none in the second list: its lowest gaps still favour them. */}
+                        {([["stats.you_higher", data.vs_crowd.above.filter((f) => f.delta > 0)], ["stats.crowd_higher", data.vs_crowd.below.filter((f) => f.delta < 0)]] as const).map(
+                            ([label, films]) =>
+                                films.length > 0 && (
+                                    <div key={label}>
+                                        <div className="eyebrow mb-1.5">{t(label)}</div>
+                                        <FilmRows rows={films.map((f) => ({ ...f, value: points(f.delta) }))} />
+                                    </div>
+                                ),
+                        )}
                     </div>
                 </Panel>
             )}
 
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                 <Panel label={t("stats.ratings")} note={`${data.rated_films}/${data.films}`}>
-                    <Columns rows={data.rating_histogram.map((r) => ({ label: `${r.stars}`, films: r.films }))} />
+                    <Columns rows={data.rating_histogram.map((r) => ({ label: say(r.stars), films: r.films }))} />
                 </Panel>
 
                 {/* Two things are missing here, and the note names both: films with
@@ -267,7 +288,7 @@ export default function StatsPage() {
                     fuera la banda muerta y las pelis sin ejes. */}
                 <Panel label={t("stats.mood")} note={`${data.mood.films}/${data.films}`}>
                     {data.mood.gravedad !== null ? (
-                        <MoodPlane mood={data.mood} t={t} />
+                        <MoodPlane mood={data.mood} />
                     ) : (
                         <p className="tiny">{t("stats.not_enough")}</p>
                     )}
@@ -309,7 +330,7 @@ export default function StatsPage() {
                             </div>
                             <div>
                                 <span className="block font-display text-2xl text-primary">
-                                    {Math.round((data.obscurity.obscure_share ?? 0) * 100)}%
+                                    {(data.obscurity.obscure_share ?? 0).toLocaleString(language, { style: "percent" })}
                                 </span>
                                 <p className="tiny mt-1">{t("stats.obscure_share")}</p>
                             </div>

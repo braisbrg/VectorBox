@@ -22,7 +22,6 @@ import {
     getFilteredFeed,
     USER_SESSION_KEY,
 } from "@/lib/api";
-import { useInspectorActions } from "@/hooks/useInspectorActions";
 import { useVectorboxLogout } from "@/hooks/useVectorboxLogout";
 import { cn } from "@/lib/utils";
 import { useLanguage } from "@/components/language-provider";
@@ -31,9 +30,8 @@ import { scheduleFeedInvalidation, cancelPendingFeedInvalidation } from "@/lib/f
 import { Sidebar } from "@/components/sidebar";
 import { ShellTopbar } from "@/components/shell/topbar";
 import { MobileTabBar } from "@/components/shell/mobile-tab-bar";
-import { RightConsole } from "@/components/right-console";
 import { MagicBoxModal } from "@/components/magic-box-modal";
-import { MobileInspector } from "@/components/shell/mobile-inspector";
+import { QuickLook, feedItemToQuickLook, type QuickLookFilm } from "@/components/quick-look";
 import { FeedFilterSheet } from "@/components/shell/feed-filter-sheet";
 import { ShellProvider } from "@/components/shell/shell-context";
 import { useSliderFilters } from "@/hooks/useSliderFilters";
@@ -74,13 +72,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             localStorage.setItem("vb_sidebar_collapsed", String(next));
             return next;
         });
-    const [inspectedMovie, setInspectedMovie] = useState<{ movie: FeedItem; sectionId?: string } | null>(null);
-    // Rail: persistent filter console on /feed; on /watch it's inspector-only —
-    // shown when a card's info is pressed, hidden on close (the watchlist owns its
-    // own filters, so the SYS_CONSOLE filter panel is redundant there).
-    const showRail = pathname === "/feed" || (pathname === "/watch" && !!inspectedMovie);
+    const [inspected, setInspected] = useState<QuickLookFilm | null>(null);
+    const [filtersOpen, setFiltersOpen] = useState(false);
+    // Rows and grids of posters use the whole width; forms and prose keep the container.
+    const isWide = pathname === "/feed" || pathname === "/watch";
     const isImport = pathname === "/import";
-    // F8: the rail now returns a SECTIONED filtered feed, not a flat item list.
     const [filteredResults, setFilteredResults] = useState<FeedResponse | null>(null);
     const [isFiltering, setIsFiltering] = useState(false);
     const [filterRetry, setFilterRetry] = useState<FilterSearchParams | null>(null);
@@ -90,12 +86,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     const filteredCount = filteredResults
         ? filteredResults.feed.reduce((n, s) => n + s.items.length, 0)
         : null;
-    const {
-        loading: inspectorActionLoading,
-        handleMarkWatched: handleInspectorMarkWatched,
-        handleWatchlist: handleInspectorWatchlist,
-        handleReject: handleInspectorReject,
-    } = useInspectorActions(useCallback(() => setInspectedMovie(null), []));
+    const activeFilterCount = sliders.activeCount + streamingProviders.length + (scope === "watchlist" ? 1 : 0);
 
     // ?onboarding_complete=true → welcome refresh (read from location to avoid a
     // useSearchParams Suspense boundary around the whole shell).
@@ -264,8 +255,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         [filterRetry, handleFilterSearch]
     );
 
-    const inspect = useCallback((movie: FeedItem, sectionId?: string) => setInspectedMovie({ movie, sectionId }), []);
-    const closeInspector = useCallback(() => setInspectedMovie(null), []);
+    const inspect = useCallback((movie: FeedItem, sectionId?: string) => setInspected(feedItemToQuickLook(movie, sectionId)), []);
+    const closeInspector = useCallback(() => setInspected(null), []);
+    const openFilters = useCallback(() => {
+        // Both live on the right edge: the panel would cover the drawer.
+        setInspected(null);
+        setFiltersOpen(true);
+    }, []);
+    const closeFilters = useCallback(() => setFiltersOpen(false), []);
+    // The browser's back button changes the page underneath: neither overlay belongs to the next one.
+    useEffect(() => {
+        setInspected(null);
+        setFiltersOpen(false);
+    }, [pathname]);
 
     const shellValue = useMemo(() => {
         if (!currentUserSession) return null;
@@ -278,8 +280,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             setCountryCode: handleCountryChange,
             toggleProvider,
             inspect,
-            inspected: inspectedMovie,
-            closeInspector,
+            look: setInspected,
+            openFilters,
+            activeFilterCount,
             filteredResults,
             isFiltering,
             retryFilter,
@@ -294,8 +297,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         handleCountryChange,
         toggleProvider,
         inspect,
-        inspectedMovie,
-        closeInspector,
+        openFilters,
+        activeFilterCount,
         filteredResults,
         isFiltering,
         retryFilter,
@@ -374,41 +377,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <div
                     className={cn(
                         "flex min-h-screen flex-col transition-[padding] duration-200 ease-out",
-                        !isImport && (sidebarCollapsed ? "lg:pl-[56px]" : "lg:pl-[184px]"),
-                        showRail && "lg:pr-80"
+                        !isImport && (sidebarCollapsed ? "lg:pl-[56px]" : "lg:pl-[184px]")
                     )}
                 >
                     <ShellTopbar />
-                    <main id="main-content" tabIndex={-1} className="container mx-auto px-4 pb-24 focus:outline-none lg:pb-12">{children}</main>
+                    <main id="main-content" tabIndex={-1} className={cn("px-4 pb-24 focus:outline-none lg:pb-12", isWide ? "w-full" : "container mx-auto")}>{children}</main>
                 </div>
-
-                {showRail && (
-                    <RightConsole
-                        sliders={sliders}
-                        selectedMovie={inspectedMovie?.movie ?? null}
-                        selectedSectionId={inspectedMovie?.sectionId}
-                        onCloseInspector={() => setInspectedMovie(null)}
-                        scope={scope}
-                        onScopeChange={setScope}
-                        countryCode={countryCode}
-                        onCountryChange={handleCountryChange}
-                        streamingProviders={streamingProviders}
-                        onToggleProvider={toggleProvider}
-                        onClearFilters={clearFilters}
-                        onFilterSearch={handleFilterSearch}
-                        onMarkWatched={handleInspectorMarkWatched}
-                        onWatchlist={handleInspectorWatchlist}
-                        onReject={handleInspectorReject}
-                        inspectorActionLoading={inspectorActionLoading}
-                        filteredCount={filteredCount}
-                    />
-                )}
 
                 <MagicBoxModal />
 
-                {/* Mobile filters FAB + sheet — feed only (watchlist owns its own sheet). */}
+                {/* Feed only: the watchlist owns its own filters. */}
                 {pathname === "/feed" && (
                     <FeedFilterSheet
+                        open={filtersOpen}
+                        onOpen={openFilters}
+                        onClose={closeFilters}
+                        activeCount={activeFilterCount}
                         sliders={sliders}
                         scope={scope}
                         onScopeChange={setScope}
@@ -422,18 +406,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     />
                 )}
 
-                {/* Feed uses the inline accordion inspector (handoff 1C); the sheet stays elsewhere. */}
-                {pathname !== "/feed" && (
-                    <MobileInspector
-                        movie={inspectedMovie?.movie ?? null}
-                        sectionId={inspectedMovie?.sectionId}
-                        onClose={() => setInspectedMovie(null)}
-                        onMarkWatched={handleInspectorMarkWatched}
-                        onWatchlist={handleInspectorWatchlist}
-                        onReject={handleInspectorReject}
-                        actionLoading={inspectorActionLoading}
-                    />
-                )}
+                <QuickLook film={inspected} onClose={closeInspector} />
 
                 <MobileTabBar />
             </div>

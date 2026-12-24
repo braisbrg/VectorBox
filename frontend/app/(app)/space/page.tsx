@@ -3,19 +3,20 @@
 // Vector space — full-bleed interactive taste map (handoff: mobile-app.js
 // initSpace/drawSpaceM, adapted to real PCA coords from /api/recommendations/space).
 // Entrance ripple from the centroid, ambient breath/twinkle, pan / pinch / wheel
-// zoom, tap → quick-look ('space' context), cluster chips filter + fly-to,
+// zoom, tap → quick-look, cluster chips filter + fly-to,
 // "nearest to your centroid" drawer. All motion gated on prefers-reduced-motion.
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import Image from "next/image";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { AcidError } from "@/components/ui/acid-error";
-import { getSpace, SpacePoint } from "@/lib/api";
-import { QuickLook, QuickLookFilm } from "@/components/quick-look";
+import { getSpace, getTMDBImageUrl, SpacePoint } from "@/lib/api";
+import { useShell } from "@/components/shell/shell-context";
 import { YouHubTabs } from "@/components/you-hub-tabs";
 import { resolveAccent, resolveDisplayFont } from "@/lib/accent";
 import { useLanguage, useLocalFields } from "@/components/language-provider";
-import { cn } from "@/lib/utils";
+import { cn, roundedQ } from "@/lib/utils";
 import { buildModel, clamp01, drawSpaceFrame, easeOutCubic, type Model, type SpaceView, type WorldPoint } from "@/lib/space-canvas";
 
 function zoomViewAt(V: SpaceView, ax: number, ay: number, targetK: number) {
@@ -27,7 +28,8 @@ function zoomViewAt(V: SpaceView, ax: number, ay: number, targetK: number) {
 }
 
 export default function SpacePage() {
-    const { t } = useLanguage();
+    const { t, language } = useLanguage();
+    const { look } = useShell();
     const localFields = useLocalFields();
     const { data, isLoading, isError, refetch } = useQuery({ queryKey: ["space"], queryFn: getSpace, select: localFields, staleTime: 10 * 60 * 1000 });
 
@@ -39,9 +41,11 @@ export default function SpacePage() {
     const focusRef = useRef<number | null>(null);
     const hoverRef = useRef<WorldPoint | null>(null);
     const drawNowRef = useRef<(() => void) | null>(null);
+    const enteredRef = useRef(false);
+    const youRef = useRef("");
+    youRef.current = t("space2.you").toUpperCase();
 
     const [focusCluster, setFocusCluster] = useState<number | null>(null);
-    const [quickLook, setQuickLook] = useState<QuickLookFilm | null>(null);
     focusRef.current = focusCluster;
 
     // Projected 2-D distance to the YOU marker — what the canvas actually
@@ -50,28 +54,31 @@ export default function SpacePage() {
     const projD = (p: SpacePoint) =>
         Math.hypot(p.x - (data?.centroid?.x ?? 0.5), p.y - (data?.centroid?.y ?? 0.5));
 
-    const nearest = useMemo(() => {
-        if (!data) return [];
-        // Unseen only: "nearest to your centroid" is a watch-next surface,
-        // not a list of films you've already rated.
-        let list = data.points.filter((p) => !p.seen);
-        if (focusCluster != null) list = list.filter((p) => p.cluster_id === focusCluster);
-        return list
-            .map((p) => ({ ...p, d2: projD(p) }))
-            .sort((a, b) => a.d2 - b.d2)
-            .slice(0, 12);
+    // Unseen only: "nearest to your centroid" is a watch-next surface,
+    // not a list of films you've already rated.
+    const ranked = useMemo(
+        () => (data?.points ?? []).filter((p) => !p.seen).map((p) => ({ ...p, d2: projD(p) })).sort((a, b) => a.d2 - b.d2),
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [data, focusCluster]);
+        [data],
+    );
+    const nearest = useMemo(
+        () => (focusCluster == null ? ranked : ranked.filter((p) => p.cluster_id === focusCluster)).slice(0, 12),
+        [ranked, focusCluster],
+    );
 
+    // An unseen point is always a film on the reader's list (space_queries in explain_service.py).
     const openPoint = (p: SpacePoint) => {
         selRef.current = p.tmdb_id;
-        setQuickLook({
+        drawNowRef.current?.();
+        // Closest of the whole map, whatever cluster is in focus.
+        const close = ranked.slice(0, 12).some((n) => n.tmdb_id === p.tmdb_id);
+        look({
             tmdb_id: p.tmdb_id,
             title: p.title,
             year: p.year,
             poster_url: p.poster_url,
             q: p.q,
-            contextLine: `d ${projD(p).toFixed(2)} ${t("space2.from_centroid")}${p.seen ? ` · ${t("space2.seen")}` : ""}`,
+            reason: p.seen ? undefined : { key: close ? "reason.map" : "reason.list" },
         });
     };
 
@@ -94,7 +101,7 @@ export default function SpacePage() {
 
     useEffect(() => {
         drawNowRef.current?.();
-    }, [focusCluster, quickLook]);
+    }, [focusCluster]);
 
     // canvas lifecycle: build model, wire gestures, draw entrance on rAF and redraw on interaction (zero idle 60fps spin)
     useEffect(() => {
@@ -105,20 +112,29 @@ export default function SpacePage() {
         const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
         const ctx = cv.getContext("2d")!;
         const dpr = window.devicePixelRatio || 1;
-        const w = wrap.clientWidth;
-        const h = wrap.clientHeight;
-        cv.width = w * dpr;
-        cv.height = h * dpr;
-        const M = buildModel(data.points, data.centroid, data.clusters, w, h);
-        modelRef.current = M;
-        viewRef.current = { x: 0, y: 0, k: 1 };
+        let w = 0;
+        let h = 0;
+        let M: Model;
+        const fit = () => {
+            w = wrap.clientWidth;
+            h = wrap.clientHeight;
+            cv.width = w * dpr;
+            cv.height = h * dpr;
+            M = buildModel(data.points, data.centroid, data.clusters, w, h);
+            modelRef.current = M;
+        };
+        fit();
+        // Saving or rejecting a film reloads the data: the reader keeps their place, and the entrance plays once.
+        const firstTime = !enteredRef.current;
+        enteredRef.current = true;
+        if (firstTime) viewRef.current = { x: 0, y: 0, k: 1 };
 
         const P = resolveAccent();
         const DISPLAY_FONT = resolveDisplayFont();
         const desktopFX = window.matchMedia("(min-width: 1024px)").matches;
         let mouse: { mx: number; my: number } | null = null;
-        const start = performance.now();
         const ENTER = desktopFX ? 1300 : 1200;
+        const start = performance.now() - (firstTime ? 0 : ENTER);
         let raf = 0;
 
         function render(now: number) {
@@ -128,7 +144,7 @@ export default function SpacePage() {
             const t = entering ? clamp01(elapsed / ENTER) : 1;
             drawSpaceFrame({
                 ctx, model: M, view: viewRef.current, dpr, t: easeOutCubic(t), elapsed,
-                accent: P, displayFont: DISPLAY_FONT, desktopFX, reduceMotion,
+                you: youRef.current, accent: P, displayFont: DISPLAY_FONT, desktopFX, reduceMotion,
                 focusCluster: focusRef.current, selectedId: selRef.current,
                 hover: hoverRef.current, mouse,
             });
@@ -143,6 +159,18 @@ export default function SpacePage() {
         };
         drawNowRef.current = scheduleDraw;
         scheduleDraw();
+
+        // The side panel narrows the page: without a refit the drawing is squeezed and taps miss.
+        const resize = new ResizeObserver(() => {
+            const nw = wrap.clientWidth;
+            const nh = wrap.clientHeight;
+            if (!nw || !nh || (nw === w && nh === h)) return;
+            viewRef.current.x *= nw / w;
+            viewRef.current.y *= nh / h;
+            fit();
+            scheduleDraw();
+        });
+        resize.observe(wrap);
 
         // ---- gestures: pan / pinch / wheel-zoom / tap / hover ----
         const pts = new Map<number, { x: number; y: number }>();
@@ -254,6 +282,7 @@ export default function SpacePage() {
 
         return () => {
             cancelAnimationFrame(raf);
+            resize.disconnect();
             cv.removeEventListener("pointerdown", onDown);
             cv.removeEventListener("pointermove", onMove);
             cv.removeEventListener("pointerup", onUp);
@@ -318,10 +347,10 @@ export default function SpacePage() {
             >
                 <canvas ref={canvasRef} role="img" aria-label={t("aria.space_canvas")} className="size-full" />
                 {/* HUD */}
-                <div className="pointer-events-none absolute left-3 top-3">
+                <div className="pointer-events-none absolute left-3 right-14 top-3">
                     <h1 className="font-display text-sm uppercase tracking-tight text-fg">{t("space2.title")}</h1>
                     <div className="mt-0.5 font-mono text-[10px] uppercase tracking-[0.15em] text-fg-3">
-                        {data.total} · {data.clusters.length} · {t("space2.hud")}
+                        {t("space2.hud").replace("{n}", data.total.toLocaleString(language)).replace("{m}", String(data.clusters.length))}
                     </div>
                 </div>
                 {/* zoom */}
@@ -403,25 +432,31 @@ export default function SpacePage() {
                             key={p.tmdb_id}
                             onClick={() => openPoint(p)}
                             className={cn(
-                                "flex w-full items-center gap-3 py-2 text-left transition-colors hover:bg-bg-2",
+                                "group flex w-full items-center gap-3 py-2 text-left transition-colors hover:bg-bg-2",
                                 i > 0 && "border-t border-dashed border-border"
                             )}
                         >
                             <div className="poster-art relative h-[42px] w-7 shrink-0 border border-border-2">
-                                {p.q != null && (
-                                    <span className="absolute inset-x-0 bottom-0 bg-black/85 text-center font-display text-[10px] text-primary">
-                                        Q{Math.round(p.q)}
+                                {p.poster_url && (
+                                    <Image src={getTMDBImageUrl(p.poster_url, "w154")} alt="" fill sizes="28px" className="object-cover" />
+                                )}
+                                {roundedQ(p.q) !== null && (
+                                    <span
+                                        className={cn(
+                                            "absolute inset-x-0 bottom-0 bg-black/85 text-center font-display text-[10px]",
+                                            roundedQ(p.q)! >= 90 ? "text-primary" : "text-fg",
+                                        )}
+                                    >
+                                        Q{roundedQ(p.q)}
                                     </span>
                                 )}
                             </div>
                             <div className="min-w-0 flex-1">
-                                <div className="truncate font-mono text-[11px] text-fg">{p.title}</div>
+                                <div className="truncate font-mono text-[11px] text-fg group-hover:text-primary">{p.title}</div>
                                 <div className="font-mono text-[10px] text-fg-3">
-                                    {p.year}
-                                    {p.cluster_id != null ? ` · #${p.cluster_id}` : ""}
+                                    {[p.year, p.cluster_id != null ? `#${p.cluster_id}` : null, t("film.saved")].filter(Boolean).join(" · ")}
                                 </div>
                             </div>
-                            <span className="font-display text-[10px] text-fg-2">d {p.d2.toFixed(2)}</span>
                         </button>
                     ))}
                     {nearest.length === 0 && (
@@ -448,8 +483,6 @@ export default function SpacePage() {
                     </Link>
                 </div>
             </div>
-
-            <QuickLook film={quickLook} context="space" onClose={() => setQuickLook(null)} />
             </div>
         </div>
     );

@@ -95,6 +95,14 @@
 :root[data-theme="bone"]    { --primary: oklch(0.92 0.02 80);  --primary-ink: oklch(0.05 0 0); } /* #ece3d6 */
 :root[data-theme="blood"]   { --primary: oklch(0.63 0.25 25);  --primary-ink: oklch(0.05 0 0); } /* WCAG AA >=4.9:1 on black */
 
+/* `lg` for layouts that need the whole width: QuickLook's panel takes 420px of it. */
+@custom-variant wide {
+  @media (width >= 64rem) {
+    body:not(:has(.quick-look)) & { @slot; }
+  }
+  @media (width >= 90rem) { @slot; }
+}
+
 @theme {
   /* ----- Tailwind utilities mapped onto the raw tokens -----
      var() references, so runtime [data-theme] switching propagates to every
@@ -260,18 +268,24 @@
   .hue-rail { background: linear-gradient(to right, #f00 0%, #ff0 17%, #0f0 33%,
     #0ff 50%, #00f 67%, #f0f 83%, #f00 100%); }
 
-  /* poster-art — the fallback surface behind every poster slot, plus its
-     scanline. 20 uses. The hatch derives from --primary so it follows the
+  /* poster-art — the fallback surface behind every poster slot. The hatch marks
+     an empty one: over a real poster it only dirtied it. It derives from --primary so it follows the
      theme; it used to be a hardcoded lime that stayed lime on the other five. */
   .poster-art {
     background: linear-gradient(135deg, var(--bg-3) 0%, var(--bg-2) 100%);
     border: 1px solid var(--border-2);
     position: relative; overflow: hidden;
   }
-  .poster-art::after {
+  .poster-art:not(:has(img))::after {
     content: ''; position: absolute; inset: 0;
     background: repeating-linear-gradient(45deg, transparent 0 6px,
       color-mix(in oklch, var(--primary) 3%, transparent) 6px 7px);
+  }
+
+  /* On a wide screen QuickLook sits beside the page, not over it. */
+  @media (width >= 64rem) {
+    body:has(.quick-look) { padding-right: 420px; }
+    body:has(.quick-look) .modal-layer { right: 420px; }
   }
 
   /* trident-mark — the three-bar engine glyph, middle bar in the accent.

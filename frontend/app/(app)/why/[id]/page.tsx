@@ -10,17 +10,17 @@ import { useQuery } from "@tanstack/react-query";
 import { getWhy } from "@/lib/api";
 import { useContextualBack } from "@/lib/use-back";
 import { SubScreenHeader } from "@/components/shell/sub-screen-header";
+import { useShell } from "@/components/shell/shell-context";
 import { useLanguage, useLocalFields } from "@/components/language-provider";
 import { TridentBar, auteurNote, AnchorList, NeighborList, ClusterCard } from "@/components/why-breakdown";
-import { cn } from "@/lib/utils";
-
-const fmtDur = (m?: number) => (m ? `${m}min` : "");
+import { cn, fmtRuntime, fmtScore, roundedQ } from "@/lib/utils";
 
 export default function WhyPage({ params }: { params: Promise<{ id: string }> }) {
     const { id } = use(params);
     const tmdbId = Number(id);
     const goBack = useContextualBack();
-    const { t } = useLanguage();
+    const { language, t } = useLanguage();
+    const { look } = useShell();
 
     const localFields = useLocalFields();
     const { data: why, isLoading, error, refetch } = useQuery({
@@ -51,16 +51,19 @@ export default function WhyPage({ params }: { params: Promise<{ id: string }> })
         );
     }
 
-    const q = why.q ?? 0;
+    const q = roundedQ(why.q);
     const qb = why.quality_breakdown;
+    const warning = why.anti_vector_warning;
+    const vibeActive = why.signals_present?.vibe ?? why.trident.vibe > 0;
+    const crowdActive = why.signals_present?.crowd ?? why.trident.crowd > 0;
     const rows = [
         {
             k: "vibe",
             cls: "border-l-primary",
             text: "text-primary",
             v: why.trident.vibe,
-            active: why.signals_present?.vibe ?? why.trident.vibe > 0,
-            label: t("why2.vibe_row"),
+            active: vibeActive,
+            label: t(vibeActive ? "why2.vibe_row" : "why2.no_vibe"),
         },
         {
             k: "auteur",
@@ -75,10 +78,20 @@ export default function WhyPage({ params }: { params: Promise<{ id: string }> })
             cls: "border-l-fg-2",
             text: "text-fg-2",
             v: why.trident.crowd,
-            active: why.signals_present?.crowd ?? why.trident.crowd > 0,
-            label: (why.signals_present?.crowd ?? why.trident.crowd > 0) ? t("why2.crowd_row") : t("why2.no_crowd"),
+            active: crowdActive,
+            label: t(crowdActive ? "why2.crowd_row" : "why2.no_crowd"),
         },
     ];
+    const sources = qb
+        ? (
+              [
+                  ["Letterboxd", qb.sources.letterboxd, 5],
+                  ["IMDb", qb.sources.imdb, 10],
+                  ["Metacritic", qb.sources.metacritic, 100],
+                  ["TMDB", qb.sources.tmdb, 10],
+              ] as const
+          ).filter(([, source]) => source.rating)
+        : [];
 
     return (
         <div className="space-y-6 pb-10 pt-4">
@@ -91,39 +104,50 @@ export default function WhyPage({ params }: { params: Promise<{ id: string }> })
             </button>
 
             <div className="flex flex-wrap items-end justify-between gap-4 border-b-2 border-primary pb-4">
-                <div>
+                <div className="min-w-0">
                     <div className="font-display text-[10px] uppercase tracking-[0.2em] text-primary">{t("why2.breakdown")}</div>
-                    <h1 className="mt-1.5 font-display text-4xl uppercase tracking-[-0.02em] text-fg md:text-5xl">{why.title}</h1>
+                    <h1 className="mt-1.5 break-words font-display text-4xl uppercase tracking-[-0.02em] text-fg md:text-5xl">
+                        <Link href={`/movie/${tmdbId}`} className="transition-colors hover:text-primary hover:underline">
+                            {why.title}
+                        </Link>
+                    </h1>
                     <div className="mt-1 font-mono text-[11px] text-fg-3">
-                        {[why.director, why.year, fmtDur(why.runtime)].filter(Boolean).join(" · ")}
+                        {[why.director, why.year, fmtRuntime(why.runtime)].filter(Boolean).join(" · ")}
                     </div>
                 </div>
                 <div className="text-right">
-                    <div className="font-display text-5xl font-bold leading-none tracking-[-0.04em] text-primary md:text-6xl">
-                        Q{q ? Math.round(q) : "—"}
-                    </div>
+                    {q != null && (
+                        <div className="font-display text-5xl font-bold leading-none tracking-[-0.04em] text-primary md:text-6xl">
+                            Q{q}
+                        </div>
+                    )}
                     {why.rank != null && why.rank_pool != null && (
                         <div className="mt-1 font-mono text-[11px] tracking-[0.1em] text-fg-3">
-                            RANK {why.rank}/{why.rank_pool}
+                            {t("why2.rank").replace("{n}", String(why.rank)).replace("{m}", String(why.rank_pool))}
                         </div>
                     )}
                 </div>
             </div>
 
-            {why.anti_vector_warning && (
+            {warning && (
                 <div className="border border-danger/60 bg-danger/10 px-4 py-3 font-mono text-[11px] text-danger">
                     {t("why2.anti_vector_warn")}{" "}
-                    <Link href={`/movie/${why.anti_vector_warning.closest_tmdb_id}`} className="underline hover:text-fg">
-                        {why.anti_vector_warning.closest_title}
-                    </Link>{" "}
-                    (cos {why.anti_vector_warning.cosine.toFixed(2)}).
+                    <button
+                        type="button"
+                        aria-haspopup="dialog"
+                        onClick={() => look({ tmdb_id: warning.closest_tmdb_id, title: warning.closest_title })}
+                        className="underline hover:text-fg"
+                    >
+                        {warning.closest_title}
+                    </button>{" "}
+                    (cos {warning.cosine.toFixed(2)}).
                 </div>
             )}
 
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-                <div>
-                    <h2 className="mb-2.5 font-display text-[11px] uppercase tracking-[0.2em] text-fg-3">{t("why2.s1")}</h2>
-                    <TridentBar trident={why.trident} height={16} showLabels={false} />
+                <div className="min-w-0">
+                    <h2 className="mb-2.5 font-display text-[11px] uppercase tracking-[0.2em] text-fg-3">{t("why2.s1_weighed")}</h2>
+                    <TridentBar trident={why.trident} />
                     <div className="mt-3.5 flex flex-col gap-2">
                         {rows.map((r) => (
                             <div key={r.k} className={cn("border-l-[3px] bg-bg-2 px-3 py-2.5", r.cls)}>
@@ -144,7 +168,7 @@ export default function WhyPage({ params }: { params: Promise<{ id: string }> })
                     <AnchorList anchors={why.anchors} posterW={36} />
                 </div>
 
-                <div>
+                <div className="min-w-0">
                     <h2 className="mb-2.5 font-display text-[11px] uppercase tracking-[0.2em] text-fg-3">{t("why2.s3")}</h2>
                     {why.cluster ? (
                         <ClusterCard cluster={why.cluster} />
@@ -172,22 +196,12 @@ export default function WhyPage({ params }: { params: Promise<{ id: string }> })
                                     </span>
                                 </div>
                                 <div className="grid grid-cols-2 gap-2 text-[11px] text-fg-2">
-                                    <div>
-                                        Letterboxd ({Math.round(qb.sources.letterboxd.weight * 100)}%):{" "}
-                                        <b className="text-fg">{qb.sources.letterboxd.rating != null ? `${qb.sources.letterboxd.rating.toFixed(2)}★` : "—"}</b>
-                                    </div>
-                                    <div>
-                                        IMDb ({Math.round(qb.sources.imdb.weight * 100)}%):{" "}
-                                        <b className="text-fg">{qb.sources.imdb.rating != null ? qb.sources.imdb.rating.toFixed(1) : "—"}</b>
-                                    </div>
-                                    <div>
-                                        Metacritic ({Math.round(qb.sources.metacritic.weight * 100)}%):{" "}
-                                        <b className="text-fg">{qb.sources.metacritic.rating != null ? qb.sources.metacritic.rating : "—"}</b>
-                                    </div>
-                                    <div>
-                                        TMDB ({Math.round(qb.sources.tmdb.weight * 100)}%):{" "}
-                                        <b className="text-fg">{qb.sources.tmdb.rating != null ? qb.sources.tmdb.rating.toFixed(1) : "—"}</b>
-                                    </div>
+                                    {sources.map(([name, source, base]) => (
+                                        <div key={name}>
+                                            {name} ({Math.round(source.weight * 100)}%):{" "}
+                                            <b className="text-fg">{fmtScore(source.rating!, base, language)}</b>
+                                        </div>
+                                    ))}
                                 </div>
                             </div>
                         </>

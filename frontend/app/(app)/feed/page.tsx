@@ -13,8 +13,8 @@ export default function FeedPage() {
         countryCode,
         streamingProviders,
         inspect,
-        inspected,
-        closeInspector,
+        openFilters,
+        activeFilterCount,
         filteredResults,
         isFiltering,
         retryFilter,
@@ -32,8 +32,8 @@ export default function FeedPage() {
                 initialData={null}
                 registeredUsers={users}
                 onInspect={inspect}
-                inspected={inspected}
-                onCloseInspect={closeInspector}
+                onOpenFilters={openFilters}
+                activeFilterCount={activeFilterCount}
                 filteredResults={filteredResults}
                 isFiltering={isFiltering}
                 onRetryFilter={retryFilter}

@@ -19,8 +19,9 @@ from models.database import Movie, User, UserRating
 from models.schemas import FeedItem, FeedSection
 from services.cache_service import acquire_lock, release_lock
 from services.clustering_service import ClusteringService, guarded_rewatch_bonus
+from services.movie_factory import upcoming_release
 from services.movie_service import MovieService
-from services.provider_service import ProviderService
+from services.provider_service import ProviderService, provider_names
 from services.qdrant_service import QdrantService
 from services.tmdb_client import TMDBClient
 from services.user_library import get_excluded_movie_ids, id_not_in, library_rows
@@ -123,26 +124,29 @@ def _build_feed_item(
     movie: Movie,
     providers: List[str],
     contributors: List[dict],
-    *,
-    full_metadata: bool = False,
+    country: str,
 ) -> FeedItem:
+    release = upcoming_release(movie, country)
     return FeedItem(
         id=movie.tmdb_id,
         title=movie.title,
         poster_url=movie.poster_path,
         match_score=None,
-        streaming_providers=list(set(providers)) if full_metadata else providers,
+        streaming_providers=providers,
         year=movie.year,
         runtime=movie.runtime,
-        letterboxd_uri=movie.letterboxd_uri if full_metadata else None,
-        rating=movie.vote_average if full_metadata else None,
+        letterboxd_uri=movie.letterboxd_uri,
+        rating=movie.vote_average,
         overview=movie.overview,
-        contributors=contributors,
+        contributors=contributors + [release] if release else contributors,
         vectorbox_score=movie.vectorbox_score,
-        imdb_rating=movie.imdb_rating if full_metadata else None,
-        metacritic_rating=movie.metacritic_rating if full_metadata else None,
-        title_es=movie.title_es if full_metadata else None,
-        overview_es=movie.overview_es if full_metadata else None,
+        imdb_rating=movie.imdb_rating,
+        metacritic_rating=movie.metacritic_rating,
+        title_es=movie.title_es,
+        overview_es=movie.overview_es,
+        letterboxd_rating=movie.letterboxd_rating,
+        genres=movie.genres or [],
+        directors=movie.directors or [],
         backdrop_url=movie.backdrop_path,
     )
 
@@ -665,9 +669,9 @@ class RecommendationService:
         return [
             _build_feed_item(
                 item["movie"],
-                [p["provider_name"] for p in providers_map.get(item["movie"].id, [])],
+                provider_names(providers_map.get(item["movie"].id)),
                 build_contributors(item["movie"].id),
-                full_metadata=True,
+                country,
             )
             for item in final_list
         ]
@@ -690,9 +694,9 @@ class RecommendationService:
         for m, name in movies_with_names:
             items.append(_build_feed_item(
                 m,
-                [p["provider_name"] for p in providers_map.get(m.id, [])],
+                provider_names(providers_map.get(m.id)),
                 [{"type": contrib_type, "label": f"{label_prefix}: {name}", contrib_key: name}],
-                full_metadata=True,
+                country,
             ))
             seen_ids.add(m.tmdb_id)
         return items

@@ -1,208 +1,284 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import Image from "next/image";
 import Link from "next/link";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { m, AnimatePresence } from "framer-motion";
-import { X, Check } from "lucide-react";
-import { AxiosError } from "axios";
-import { getLetterboxdUrl, getMovieDetail, setWatchlist } from "@/lib/api";
-import { InspectorPoster } from "@/components/inspector-parts";
+import { Check, Loader2, X } from "lucide-react";
+import { getLetterboxdUrl, getMovieDetail, getTMDBImageUrl, markWatched, rejectMovie, type FeedItem } from "@/lib/api";
+import type { Contributor } from "@/types/feed";
+import { Providers, QBadge, Ratings, type Line } from "@/components/film-parts";
+import { FilmReason } from "@/components/film-reason";
+import { useShellCountry } from "@/components/shell/shell-context";
 import { useLanguage } from "@/components/language-provider";
 import { useDialogA11y } from "@/hooks/useDialogA11y";
-import { cn, fmtRuntime, genreLabel, localizedOverview, localizedTitle } from "@/lib/utils";
+import { useIsDesktop } from "@/hooks/useIsDesktop";
+import { useWatchlist } from "@/hooks/useWatchlist";
+import { invalidateFilm, scheduleFeedInvalidation } from "@/lib/feed-invalidation";
+import { cn, fmtRuntime, genreLabel, isUnreleased, joinNames, localizedOverview, localizedTitle, regionName, releaseText } from "@/lib/utils";
 
+/** What the screen already knows of the film: it shows at once, and the rest arrives with the detail. */
 export interface QuickLookFilm {
     tmdb_id: number;
     title: string;
-    year?: number;
-    runtime?: number;
-    overview?: string;
+    title_es?: string | null;
+    year?: number | null;
+    runtime?: number | null;
+    overview?: string | null;
+    overview_es?: string | null;
     poster_url?: string | null;
+    backdrop_url?: string | null;
+    genres?: string[];
+    directors?: string[];
     q?: number | null;
-    contextLine?: string;
+    letterboxd_rating?: number | null;
+    imdb_rating?: number | null;
+    metacritic_rating?: number | null;
+    /** Feed row or list it was opened from. */
+    sectionId?: string;
+    contributors?: Contributor[];
+    /** Why the screen it was opened from shows it, when that is not a feed row. */
+    reason?: Line;
 }
 
-interface QuickLookProps {
-    film: QuickLookFilm | null;
-    context: "mlt" | "grp" | "magic" | "space";
-    onClose: () => void;
-}
+export const feedItemToQuickLook = (item: FeedItem, sectionId = "feed"): QuickLookFilm => ({
+    ...item,
+    tmdb_id: item.id,
+    q: item.vectorbox_score,
+    sectionId,
+});
 
-const CONTEXT_LABEL: Record<QuickLookProps["context"], string> = {
-    mlt: "similars",
-    grp: "group rec",
-    magic: "magic box",
-    space: "vector space",
-};
+const BTN =
+    "flex min-h-[40px] items-center justify-center gap-2 border border-border-2 px-3 py-2 text-center font-mono text-[11px] uppercase tracking-[0.05em] transition-colors disabled:opacity-50";
 
-export function QuickLook({ film, context, onClose }: QuickLookProps) {
+function Film({ film, titleId, onClose }: { film: QuickLookFilm; titleId: string; onClose: () => void }) {
     const { language, t } = useLanguage();
-    const [onWatchlist, setOnWatchlist] = useState(false);
-    const [saving, setSaving] = useState(false);
-    const [needsAuth, setNeedsAuth] = useState(false);
-    const [saveFailed, setSaveFailed] = useState(false);
-    const dialogRef = useRef<HTMLDivElement>(null);
+    const country = useShellCountry();
+    const queryClient = useQueryClient();
+    const { canSave, ready, saved, toggle, failedId } = useWatchlist();
+    const [sending, setSending] = useState<"watched" | "rejected" | null>(null);
+    const [sendFailed, setSendFailed] = useState(false);
+    const alive = useRef(true);
+    useEffect(() => {
+        alive.current = true;
+        return () => { alive.current = false; };
+    }, []);
 
-    const { data: detail } = useQuery({
-        queryKey: ["movie", film?.tmdb_id],
-        queryFn: () => getMovieDetail(film!.tmdb_id),
-        enabled: !!film,
+    const id = film.tmdb_id;
+    const { data: detail, isLoading } = useQuery({
+        queryKey: ["movie", id, country],
+        queryFn: () => getMovieDetail(id, country),
         staleTime: 10 * 60 * 1000,
     });
 
-    useEffect(() => {
-        setNeedsAuth(false);
-        setSaveFailed(false);
-        setOnWatchlist(Boolean(detail?.user_state?.is_watchlist));
-    }, [film?.tmdb_id, detail?.user_state?.is_watchlist]);
-
-    useDialogA11y({ open: !!film, onClose, containerRef: dialogRef });
-
-    const addWatchlist = async () => {
-        if (!film || saving) return;
-        setSaving(true);
-        setSaveFailed(false);
+    const decide = async (kind: "watched" | "rejected") => {
+        if (sending) return;
+        setSending(kind);
+        setSendFailed(false);
         try {
-            await setWatchlist(film.tmdb_id, !onWatchlist);
-            setOnWatchlist((v) => !v);
+            await (kind === "watched" ? markWatched(id) : rejectMovie(id));
+            scheduleFeedInvalidation(queryClient);
+            invalidateFilm(queryClient, id);
+            // Another film may be open by now: closing would take that one away.
+            if (alive.current) onClose();
         } catch (e) {
-            if ((e as AxiosError).response?.status === 401) setNeedsAuth(true);
-            else {
-                console.error("watchlist toggle failed", e);
-                setSaveFailed(true);
+            console.error(`${kind} failed`, e);
+            if (alive.current) {
+                setSendFailed(true);
+                setSending(null);
             }
-        } finally {
-            setSaving(false);
         }
     };
 
-    const director = detail?.directors?.[0];
-    const genres = detail?.genres ?? [];
-    const displayTitle = film ? localizedTitle({ title: film.title, title_es: detail?.title_es }, language) : "";
-    const displayOverview = film
-        ? localizedOverview({ overview: film.overview ?? detail?.overview, overview_es: detail?.overview_es }, language)
-        : undefined;
-    const runtimeStr = fmtRuntime(film?.runtime);
+    const title = localizedTitle({ title: film.title, title_es: film.title_es ?? detail?.title_es }, language);
+    const overview = localizedOverview(
+        { overview: film.overview ?? detail?.overview, overview_es: film.overview_es ?? detail?.overview_es },
+        language,
+    );
+    const directors = film.directors?.length ? film.directors : (detail?.directors ?? []);
+    const genres = film.genres?.length ? film.genres : (detail?.genres ?? []);
+    const meta = [film.year ?? detail?.year, fmtRuntime(film.runtime || detail?.runtime), genres.slice(0, 2).map((g) => genreLabel(g, t)).join(", ")].filter(Boolean);
+    const backdrop = film.backdrop_url ?? detail?.backdrop_path;
+    const poster = film.poster_url ?? detail?.poster_url;
+    const release = film.contributors?.find((c) => c.type === "upcoming") ?? detail?.release;
+    const leaving = film.contributors?.find((c) => c.type === "leaving_soon");
+    const unreleased = isUnreleased(release);
+    const q = unreleased ? null : (film.q ?? detail?.vectorbox_score);
+    const state = detail?.user_state;
+    const onList = saved.has(id);
+    // A visitor has no profile to teach; in the feed even a guest does.
+    const canDecide = (!!state || !!film.sectionId) && !unreleased && !state?.is_watched;
+
+    return (
+        <>
+            {/* Only this scrolls: the actions stay in reach however long the film's data is. */}
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+                <div className="relative h-[150px] bg-bg-3 lg:h-[190px]">
+                    {backdrop && <Image src={getTMDBImageUrl(backdrop, "w780")} alt="" fill className="object-cover" sizes="(min-width: 1024px) 420px, 100vw" />}
+                    <div aria-hidden className="absolute inset-0 bg-gradient-to-t from-bg-2 to-transparent" />
+                    <button
+                        onClick={onClose}
+                        aria-label={t("ui.close")}
+                        className="absolute right-3 top-3 flex size-9 items-center justify-center border border-border-2 bg-bg text-fg transition-colors hover:border-primary hover:text-primary"
+                    >
+                        <X size={16} />
+                    </button>
+                </div>
+
+                <div className="relative -mt-12 grid gap-3.5 px-4 pb-4 text-xs leading-relaxed text-fg-2">
+                    <div className="flex items-end gap-3.5">
+                        <div className="poster-art relative aspect-[2/3] w-24 shrink-0">
+                            {poster && <Image src={getTMDBImageUrl(poster)} alt="" fill className="object-cover" sizes="96px" />}
+                            <QBadge score={q} />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                            <h2 id={titleId} className="text-balance break-words font-display text-lg uppercase leading-tight tracking-tight text-fg">{title}</h2>
+                            {meta.length > 0 && <p className="mt-1">{meta.join(" · ")}</p>}
+                            {directors.length > 0 && <Directed names={directors} />}
+                            {state?.is_watched && (
+                                <p className="mt-1 inline-flex items-center gap-1 text-primary">
+                                    <Check size={12} /> {t("film.seen")}
+                                    {state.rating != null ? ` · ${state.rating.toLocaleString(language)}★` : ""}
+                                </p>
+                            )}
+                        </div>
+                    </div>
+
+                    {release && (
+                        <p className="border border-border-2 bg-bg-3 px-3 py-2.5 text-accent-purple">{releaseText(release, t, language, country)?.note}</p>
+                    )}
+                    {!unreleased && (
+                        <Ratings
+                            q={q}
+                            letterboxd={film.letterboxd_rating ?? detail?.letterboxd_rating}
+                            imdb={film.imdb_rating ?? detail?.imdb_rating}
+                            metacritic={film.metacritic_rating ?? detail?.metacritic_rating}
+                        />
+                    )}
+
+                    {isLoading ? (
+                        <div aria-hidden className="h-6 w-40 animate-pulse bg-bg-3" />
+                    ) : detail?.streaming_providers?.length ? (
+                        <Providers names={detail.streaming_providers} />
+                    ) : (
+                        detail?.streaming_providers && !release && <p className="text-fg-3">{t("film.nowhere").replace("{x}", regionName(country, language))}</p>
+                    )}
+                    {leaving && <p className="text-warn">{releaseText(leaving, t, language, country)?.note}</p>}
+
+                    {(film.sectionId || film.reason) && (
+                        <p className="border border-border-2 bg-bg-3 px-3 py-2.5 text-fg-2">
+                            <FilmReason tmdbId={id} contributors={film.contributors} sectionId={film.sectionId} line={film.reason} />
+                            {canSave && (
+                                <>
+                                    {" "}
+                                    <Link href={`/why/${id}`} onClick={onClose} className="whitespace-nowrap text-primary underline underline-offset-2 hover:no-underline">
+                                        {t("film.breakdown")}
+                                    </Link>
+                                </>
+                            )}
+                        </p>
+                    )}
+
+                    {overview && <p>{overview}</p>}
+                    {!!detail?.cast?.length && (
+                        <p className="text-fg-3">{t("film.with").replace("{x}", joinNames(detail.cast.slice(0, 3), language))}</p>
+                    )}
+                    {state?.review?.trim() && (
+                        <div className="border border-border-2 bg-bg-3 px-3 py-2.5">
+                            <p className="mb-1 text-[11px] text-primary">{t("ql.your_review")}</p>
+                            <p className="line-clamp-4">{state.review.trim()}</p>
+                        </div>
+                    )}
+                </div>
+            </div>
+
+            <div className="grid shrink-0 grid-cols-2 gap-2 border-t border-border-2 p-4 pb-[calc(env(safe-area-inset-bottom)+16px)] lg:pb-4">
+                {(sendFailed || failedId === id) && <p role="alert" className="col-span-2 font-mono text-[11px] text-danger">{t("ui.action_failed")}</p>}
+                {canSave ? (
+                    <button
+                        onClick={() => void toggle(id)}
+                        disabled={!ready}
+                        className={cn(
+                            BTN,
+                            "col-span-2 border-primary font-bold",
+                            onList ? "text-primary hover:border-danger hover:text-danger" : "bg-primary text-primary-ink hover:bg-transparent hover:text-primary",
+                        )}
+                    >
+                        {onList && <Check size={12} />}
+                        {t(onList ? "film.unsave" : "film.save")}
+                    </button>
+                ) : (
+                    <Link href="/register" onClick={onClose} className={cn(BTN, "col-span-2 border-primary bg-primary font-bold text-primary-ink")}>
+                        {t("film.sign_up")}
+                    </Link>
+                )}
+                {canDecide && (
+                    <>
+                        <button onClick={() => decide("watched")} disabled={!!sending} className={cn(BTN, "text-fg hover:border-primary hover:text-primary")}>
+                            {sending === "watched" ? <Loader2 size={12} className="animate-spin" /> : <Check size={12} />}
+                            {t("film.mark_watched")}
+                        </button>
+                        <button onClick={() => decide("rejected")} disabled={!!sending} className={cn(BTN, "text-fg hover:border-danger hover:text-danger")}>
+                            {sending === "rejected" ? <Loader2 size={12} className="animate-spin" /> : <X size={12} />}
+                            {t("film.reject")}
+                        </button>
+                    </>
+                )}
+                <div className="col-span-2 flex justify-between gap-4 pt-1 font-mono text-[11px] text-fg-2">
+                    {/* The film's page asks for an account: a visitor would land on the sign-in screen. */}
+                    {canSave && (
+                        <Link href={`/movie/${id}`} onClick={onClose} className="py-1 transition-colors hover:text-primary">{t("film.page")}</Link>
+                    )}
+                    <a href={getLetterboxdUrl(id)} target="_blank" rel="noopener noreferrer" className="py-1 transition-colors hover:text-primary">letterboxd ↗</a>
+                </div>
+            </div>
+        </>
+    );
+}
+
+/** "de Joel Coen y Ethan Coen". */
+export function Directed({ names }: { names: string[] }) {
+    const { t, language } = useLanguage();
+    const [before, after] = t("film.by").split("{x}");
+    return <p>{before}<b className="font-semibold text-fg">{joinNames(names, language)}</b>{after}</p>;
+}
+
+/** One film, without leaving the page: a panel beside it on a wide screen, a sheet over it on a phone. */
+export function QuickLook({ film, onClose }: { film: QuickLookFilm | null; onClose: () => void }) {
+    const panelRef = useRef<HTMLDivElement>(null);
+    // Two can be open at once: the page's and the Magic Box's.
+    const titleId = useId();
+    const isDesktop = useIsDesktop();
+    useDialogA11y({ open: !!film, onClose, containerRef: panelRef, modal: !isDesktop, contentKey: film?.tmdb_id });
 
     if (typeof document === "undefined") return null;
 
+    const away = isDesktop ? { opacity: 0, x: 24 } : { opacity: 0, y: 24 };
     return createPortal(
         <AnimatePresence>
             {film && (
                 <>
-                    <m.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose} className="fixed inset-0 z-[80] bg-black/70" />
+                    {!isDesktop && (
+                        <m.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose} className="fixed inset-0 z-[80] bg-black/70" />
+                    )}
                     <m.div
-                        ref={dialogRef}
-                        initial={{ opacity: 0, y: 24 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, y: 24 }}
+                        ref={panelRef}
+                        initial={away}
+                        animate={{ opacity: 1, x: 0, y: 0 }}
+                        exit={away}
                         transition={{ duration: 0.18 }}
                         role="dialog"
-                        aria-modal="true"
-                        aria-labelledby="quick-look-title"
-                        className={cn(
-                            "fixed z-[80] border border-border-2 bg-bg-2 font-mono shadow-acid",
-                            "inset-x-0 bottom-0 max-h-[85vh] overflow-y-auto",
-                            "lg:inset-auto lg:left-1/2 lg:top-1/2 lg:w-[560px] lg:max-w-[92vw] lg:-translate-x-1/2 lg:-translate-y-1/2"
-                        )}
+                        aria-modal={!isDesktop}
+                        aria-labelledby={titleId}
+                        className="quick-look fixed inset-x-0 bottom-0 z-[80] flex max-h-[85dvh] flex-col border-t border-border-2 bg-bg-2 font-mono lg:left-auto lg:top-0 lg:max-h-none lg:w-[420px] lg:border-l lg:border-t-0"
                     >
-                        <div className="flex items-center justify-between border-b border-border-2 px-4 py-3">
-                            <span className="font-display text-[11px] uppercase tracking-[0.2em] text-fg-3">
-                                quick-look · <span className="text-primary">{CONTEXT_LABEL[context]}</span>
-                            </span>
-                            <button onClick={onClose} aria-label={t("ui.close")} className="-m-1 flex size-7 items-center justify-center text-fg-3 transition-colors hover:text-primary">
-                                <X size={16} />
-                            </button>
-                        </div>
-
-                        <div className="flex gap-4 p-4">
-                            <InspectorPoster tmdbId={film.tmdb_id} title={displayTitle} posterUrl={film.poster_url} vectorboxScore={film.q} sizes="128px" className="w-28 shrink-0 sm:w-32" />
-                            <div className="min-w-0 flex-1">
-                                <h2 id="quick-look-title" className="font-display text-xl uppercase leading-tight tracking-tight text-fg">{displayTitle}</h2>
-                                <div className="mt-1 font-mono text-[11px] text-fg-3">
-                                    {film.year || "????"}{runtimeStr ? ` · ${runtimeStr}` : ""}
-                                </div>
-                                {(director || detail?.imdb_rating != null || detail?.user_state?.is_watched) && (
-                                    <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] text-fg-2">
-                                        {director && <span>dir. {director}</span>}
-                                        {detail?.imdb_rating != null && <span className="text-fg-3">IMDb {detail.imdb_rating}</span>}
-                                        {detail?.metacritic_rating != null && <span className="text-fg-3">Meta {detail.metacritic_rating}</span>}
-                                        {detail?.user_state?.is_watched && (
-                                            <span className="inline-flex items-center gap-1 border border-border-2 px-1.5 py-0.5 text-[10px] uppercase text-primary">
-                                                <Check size={10} /> {t("ql.already_seen")}
-                                                {detail.user_state.rating != null ? ` · ${detail.user_state.rating}★` : ""}
-                                            </span>
-                                        )}
-                                    </div>
-                                )}
-                                {genres.length > 0 && (
-                                    <div className="mt-2 flex flex-wrap gap-1">
-                                        {genres.slice(0, 4).map((g) => (
-                                            <span key={g} className="border border-border-2 px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-fg-3">{genreLabel(g, t)}</span>
-                                        ))}
-                                    </div>
-                                )}
-                                {detail?.streaming_providers && detail.streaming_providers.length > 0 && (
-                                    <div className="mt-2 flex flex-wrap items-center gap-1">
-                                        <span className="font-mono text-[10px] uppercase tracking-widest text-fg-3">{t("ql.on")}</span>
-                                        {detail.streaming_providers.slice(0, 4).map((p) => (
-                                            <span key={p} className="border border-primary bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] lowercase text-primary">{p}</span>
-                                        ))}
-                                    </div>
-                                )}
-                                {film.contextLine && (
-                                    <div className="mt-2 border border-dashed border-border-2 bg-bg-3 px-2 py-1.5 font-mono text-[11px] text-primary">
-                                        {film.contextLine}
-                                    </div>
-                                )}
-                                {displayOverview && (
-                                    <p className="mt-3 line-clamp-4 font-mono text-[11px] leading-relaxed text-fg-2">{displayOverview}</p>
-                                )}
-                                {detail?.user_state?.review?.trim() && (
-                                    <div className="mt-2.5 border-l-2 border-primary bg-bg-3 px-2.5 py-2">
-                                        <div className="mb-1 font-mono text-[10px] uppercase tracking-widest text-primary">
-                                            {t("ql.your_review")}
-                                        </div>
-                                        <p className="line-clamp-3 font-mono text-[11px] leading-relaxed text-fg-2">
-                                            {detail.user_state.review.trim()}
-                                        </p>
-                                    </div>
-                                )}
-                                {detail?.tagline && <p className="mt-2 font-mono text-[11px] text-primary">“{detail.tagline}”</p>}
-                            </div>
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-2 border-t border-border-2 p-4">
-                            {saveFailed && <p role="alert" className="col-span-2 font-mono text-[11px] text-danger">{t("ui.action_failed")}</p>}
-                            {needsAuth ? (
-                                <Link href="/register" onClick={onClose} className="flex min-h-[40px] items-center justify-center border border-primary bg-primary px-3 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.05em] text-primary-ink">
-                                    {t("ql.sign_up")}
-                                </Link>
-                            ) : (
-                                <button
-                                    onClick={addWatchlist}
-                                    disabled={saving}
-                                    className={cn(
-                                        "flex min-h-[40px] items-center justify-center gap-2 border px-3 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.05em] transition-colors disabled:opacity-50",
-                                        onWatchlist ? "border-primary bg-transparent text-primary" : "border-primary bg-primary text-primary-ink hover:bg-transparent hover:text-primary"
-                                    )}
-                                >
-                                    {onWatchlist ? <><Check size={12} /> {t("ql.on_watchlist")}</> : t("ql.add_watchlist")}
-                                </button>
-                            )}
-                            <a href={getLetterboxdUrl(film.tmdb_id)} target="_blank" rel="noopener noreferrer" className="flex min-h-[40px] items-center justify-center border border-border-2 px-3 py-2 font-mono text-[11px] uppercase tracking-[0.05em] text-fg transition-colors hover:border-primary hover:text-primary">
-                                letterboxd ↗
-                            </a>
-                            <Link href={`/movie/${film.tmdb_id}`} onClick={onClose} className="col-span-2 flex min-h-[40px] items-center justify-center border border-border-2 px-3 py-2 font-mono text-[11px] uppercase tracking-[0.1em] text-fg-2 transition-colors hover:border-primary hover:text-primary">
-                                {t("ql.full_page")}
-                            </Link>
-                        </div>
+                        <Film key={film.tmdb_id} film={film} titleId={titleId} onClose={onClose} />
                     </m.div>
                 </>
             )}
         </AnimatePresence>,
-        document.body
+        document.body,
     );
 }

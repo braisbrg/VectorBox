@@ -125,6 +125,8 @@ class FeedItem(BaseModel):
     overview_es: Optional[str] = None
     letterboxd_rating: Optional[float] = None
     backdrop_url: Optional[str] = None  # wide art for the feed hero
+    genres: List[str] = []
+    directors: List[str] = []
 
 
 class FeedSection(BaseModel):

@@ -1,4 +1,5 @@
 import logging
+from types import SimpleNamespace
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, confloat, constr
 from typing import Optional
@@ -15,6 +16,7 @@ from dependencies import get_tmdb_client, get_current_user, get_optional_current
 from services.tmdb_client import TMDBClient, extract_extended_tmdb_metadata, pick_primary_trailer_key
 from utils.countries import normalize_country_code
 from services.cache_service import consume_ingest_budget
+from services.movie_factory import extract_release_dates_map, upcoming_release
 from services.movie_service import MovieService
 from services.onboarding_service import maybe_complete_onboarding
 from models.schemas import TokenResponse
@@ -99,6 +101,7 @@ def _serialize_movie_detail(
     budget: Optional[int] = None, revenue: Optional[int] = None,
     videos: list | None = None,
     streaming_providers: list | None = None, user_state: Optional[dict] = None,
+    release: Optional[dict] = None,
 ) -> dict:
     curated_videos = videos or []
     return {
@@ -132,8 +135,9 @@ def _serialize_movie_detail(
         "letterboxd_vote_count": letterboxd_vote_count,
         "title_es": title_es,
         "overview_es": overview_es,
-        "streaming_providers": streaming_providers or [],
+        "streaming_providers": streaming_providers,
         "user_state": user_state,
+        "release": release,
     }
 
 
@@ -153,11 +157,11 @@ async def get_movie_details(
         country = normalize_country_code(country)
         movie = (await db.execute(select(Movie).where(Movie.tmdb_id == tmdb_id))).scalars().first()
         if movie:
-            streaming_providers: list[str] = []
+            streaming_providers: list[str] | None = None
             try:
-                from services.provider_service import ProviderService
-                p_data = await ProviderService(db, tmdb).get_providers(movie.id, country)
-                streaming_providers = [p["provider_name"] for p in p_data]
+                from services.provider_service import ProviderService, provider_names
+                found = await ProviderService(db, tmdb).get_providers(movie.id, country)
+                streaming_providers = None if found is None else provider_names(found)
             except Exception:
                 logger.warning(f"Provider lookup failed for movie {tmdb_id}", exc_info=True)
             return _serialize_movie_detail(
@@ -176,6 +180,7 @@ async def get_movie_details(
                 cinematographers=movie.cinematographers or [],
                 budget=movie.budget, revenue=movie.revenue, videos=movie.videos or [],
                 streaming_providers=streaming_providers,
+                release=upcoming_release(movie, country),
                 user_state=await _user_state(db, movie.id, current_user.user_id if current_user else None),
             )
 
@@ -201,6 +206,9 @@ async def get_movie_details(
             tagline=details.get("tagline"), title_es=details.get("title_es"),
             overview_es=details.get("overview_es"),
             vote_average=details.get("vote_average"), vote_count=details.get("vote_count"),
+            release=upcoming_release(SimpleNamespace(
+                release_dates=extract_release_dates_map(details), is_upcoming=details.get("status") not in (None, "Released"),
+            ), country),
         )
     except (HTTPException, DataError):
         raise

@@ -1,13 +1,14 @@
 "use client";
 
-// Movie dossier (handoff V2 surface): backdrop hero + poster/meta + actions +
-// synopsis + why-this D2 panel + full-width more-like-this bottom row (posters
-// navigate to each film's own dossier).
+// Movie dossier (handoff V2 surface): backdrop hero + poster/ratings/actions +
+// synopsis + why-this panel + full-width more-like-this bottom row (each card
+// opens QuickLook).
 
-import { use, useRef, useState } from "react";
+import { Fragment, use, useRef, useState } from "react";
 import { isAxiosError } from "axios";
 import { AcidError } from "@/components/ui/acid-error";
 import Image from "next/image";
+import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, X, Loader2, ChevronLeft, ChevronRight } from "lucide-react";
 import {
@@ -16,7 +17,6 @@ import {
     getSimilarMovies,
     getTMDBImageUrl,
     getLetterboxdUrl,
-    setWatchlist,
     markWatched,
     rejectMovie,
     SimilarMovie,
@@ -25,21 +25,22 @@ import { useLanguage, useLocalFields } from "@/components/language-provider";
 import { useShell } from "@/components/shell/shell-context";
 import { useContextualBack } from "@/lib/use-back";
 import { SubScreenHeader } from "@/components/shell/sub-screen-header";
-import { scheduleFeedInvalidation } from "@/lib/feed-invalidation";
-import Link from "next/link";
-import { TridentBar, ContributionCards, AnchorList, NeighborStrip, ClusterCard, BreakdownCta } from "@/components/why-breakdown";
-import { fmtRuntime, genreLabel, localizedOverview, localizedTitle } from "@/lib/utils";
-
-const fmtVotos = (n: number) =>
-    n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1_000 ? `${Math.round(n / 1_000)}k` : `${n}`;
+import { invalidateFilm, scheduleFeedInvalidation } from "@/lib/feed-invalidation";
+import { AnchorList, BreakdownCta } from "@/components/why-breakdown";
+import { Providers, QBadge, Ratings } from "@/components/film-parts";
+import { FilmReason, whyReason } from "@/components/film-reason";
+import { MovieCard } from "@/components/ui/movie-card";
+import { useWatchlist } from "@/hooks/useWatchlist";
+import { cn, fmtPct, fmtRuntime, genreLabel, isUnreleased, localizedOverview, localizedTitle, regionName, releaseText } from "@/lib/utils";
 
 export default function MovieDossierPage({ params }: { params: Promise<{ id: string }> }) {
     const { id } = use(params);
     const tmdbId = Number(id);
     const goBack = useContextualBack();
     const { language, t } = useLanguage();
-    const { countryCode } = useShell();
+    const { countryCode, look } = useShell();
     const queryClient = useQueryClient();
+    const { canSave, ready, saved, toggle, failedId } = useWatchlist();
 
     const { data: movie, isLoading, error, refetch } = useQuery({
         queryKey: ["movie", tmdbId, countryCode],
@@ -60,15 +61,9 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
         staleTime: 10 * 60 * 1000,
     });
 
-    // `null` = lo que diga el servidor; `true` = añadida en ESTA sesión, para que el
-    // botón cambie sin esperar refetch. Antes era `useState(false)` y no leía
-    // `user_state.is_watchlist` nunca: una película que YA estaba en la watchlist
-    // enseñaba el botón relleno de "+ watchlist" ofreciendo añadir lo ya añadido —
-    // el mismo error que seen/pass tenía en esta ficha.
-    const [justWatchlisted, setJustWatchlisted] = useState<boolean | null>(null);
     // Decisión tomada en ESTA sesión, para que el botón desaparezca al instante.
     const [justDecided, setJustDecided] = useState<"watched" | "rejected" | null>(null);
-    const [action, setAction] = useState<"watchlist" | "watched" | "rejected" | null>(null);
+    const [action, setAction] = useState<"watched" | "rejected" | null>(null);
     const [actionError, setActionError] = useState(false);
     // more-like-this row scroller (same arrow pattern as MovieCarousel)
     const similarRef = useRef<HTMLDivElement>(null);
@@ -90,9 +85,9 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
     if (!movie) {
         return (
             <div className="py-32 text-center font-mono text-xs uppercase tracking-widest text-fg-3">
-                FILM_NOT_FOUND ·{" "}
+                {t("dossier.not_found")} ·{" "}
                 <button onClick={goBack} className="text-primary hover:underline">
-                    [ back ]
+                    {t("ui.back")}
                 </button>
             </div>
         );
@@ -100,36 +95,43 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
 
     const title = localizedTitle(movie, language);
     const overview = localizedOverview(movie, language);
-    const q = movie.vectorbox_score;
     const userState = movie.user_state ?? null;
     const decided =
         justDecided ??
         (userState?.is_watched ? "watched" : userState?.is_rejected ? "rejected" : null);
-    const onWatchlist = justWatchlisted ?? !!userState?.is_watchlist;
+    const rating = userState?.rating != null ? `${userState.rating.toLocaleString(language)}★` : null;
+    const onList = saved.has(tmdbId);
+    const release = releaseText(movie.release, t, language, countryCode);
+    const unreleased = isUnreleased(movie.release);
 
-    const act = async (kind: "watchlist" | "watched" | "rejected") => {
+    const directors = movie.directors ?? [];
+    const facts = [
+        directors.length > 0 &&
+            new Intl.ListFormat(language).formatToParts(directors).map((part, i) =>
+                part.type === "element" ? (
+                    <Link key={i} href={`/director/${encodeURIComponent(part.value)}`} className="text-fg hover:text-primary hover:underline">
+                        {part.value}
+                    </Link>
+                ) : (
+                    part.value
+                ),
+            ),
+        movie.year,
+        fmtRuntime(movie.runtime),
+        movie.genres.length > 0 && (
+            <span className="text-fg-3">{movie.genres.slice(0, 3).map((g) => genreLabel(g, t)).join(" / ").toLowerCase()}</span>
+        ),
+    ].filter(Boolean);
+
+    const act = async (kind: "watched" | "rejected") => {
         if (action) return;
         setAction(kind);
         setActionError(false);
         try {
-            if (kind === "watchlist") {
-                await setWatchlist(tmdbId, true);
-                setJustWatchlisted(true);
-            } else if (kind === "watched") {
-                await markWatched(tmdbId);
-                setJustDecided("watched");
-                scheduleFeedInvalidation(queryClient);
-            } else {
-                await rejectMovie(tmdbId);
-                setJustDecided("rejected");
-                scheduleFeedInvalidation(queryClient);
-            }
-            queryClient.invalidateQueries({ queryKey: ["movie", tmdbId] });
-            queryClient.invalidateQueries({ queryKey: ["watchlist"] });
-            queryClient.invalidateQueries({ queryKey: ["profile"] });
-            queryClient.invalidateQueries({ queryKey: ["stats"] });
-            queryClient.invalidateQueries({ queryKey: ["space"] });
-            queryClient.invalidateQueries({ queryKey: ["feed"] });
+            await (kind === "watched" ? markWatched(tmdbId) : rejectMovie(tmdbId));
+            setJustDecided(kind);
+            scheduleFeedInvalidation(queryClient);
+            invalidateFilm(queryClient, tmdbId);
         } catch (e) {
             console.error(`${kind} failed`, e);
             setActionError(true);
@@ -137,6 +139,22 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
             setAction(null);
         }
     };
+
+    const openSimilar = (s: SimilarMovie) =>
+        look({
+            tmdb_id: s.movie_id,
+            title: s.title,
+            title_es: s.title_es,
+            year: s.year,
+            poster_url: s.poster_path,
+            q: s.vectorbox_score,
+            overview: s.overview,
+            overview_es: s.overview_es,
+            reason:
+                s.similarity_score != null
+                    ? { key: "reason.similar", vars: { n: fmtPct(s.similarity_score, language), x: title } }
+                    : undefined,
+        });
 
     return (
         <div className="space-y-8 pb-8 pt-4">
@@ -167,30 +185,16 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                     <div className="poster-art size-full" />
                 )}
                 <div className="absolute inset-0 bg-gradient-to-t from-bg via-bg/40 to-transparent" />
-                <div className="absolute bottom-4 left-4 right-4 flex items-end justify-between gap-4">
-                    <div className="min-w-0">
-                        <h1 className="truncate font-display text-3xl uppercase leading-none tracking-tight text-fg md:text-5xl">{title}</h1>
-                        <div className="mt-2 font-mono text-[11px] text-fg-2">
-                            {movie.directors?.[0] && (
-                                <Link
-                                    href={`/director/${encodeURIComponent(movie.directors[0])}`}
-                                    className="text-fg hover:text-primary hover:underline"
-                                >
-                                    {movie.directors[0]}
-                                </Link>
-                            )}
-                            {movie.directors?.[0] && " · "}
-                            {movie.year} · {fmtRuntime(movie.runtime, true) || "—"}
-                            {movie.genres.length > 0 && <span className="text-fg-3"> · {movie.genres.slice(0, 3).map((g) => genreLabel(g, t)).join(" / ").toLowerCase()}</span>}
-                        </div>
+                <div className="absolute bottom-4 left-4 right-4">
+                    <h1 className="line-clamp-2 text-balance break-words font-display text-2xl uppercase leading-tight tracking-tight text-fg md:text-5xl">{title}</h1>
+                    <div className="mt-2 font-mono text-[11px] text-fg-2">
+                        {facts.map((fact, i) => (
+                            <Fragment key={i}>
+                                {i > 0 && " · "}
+                                {fact}
+                            </Fragment>
+                        ))}
                     </div>
-                    {q != null && (
-                        <div className="shrink-0 text-right">
-                            <div className="font-display text-4xl font-bold leading-none tracking-[-0.04em] text-primary md:text-5xl">
-                                Q{Math.round(q)}
-                            </div>
-                        </div>
-                    )}
                 </div>
             </div>
 
@@ -199,50 +203,35 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                 <div className="space-y-4">
                     <div className="poster-art relative mx-auto aspect-[2/3] w-48 border border-border-2 lg:w-full">
                         {movie.poster_url && (
-                            <Image src={getTMDBImageUrl(movie.poster_url, "w500")} alt={title} fill sizes="240px" className="object-cover" />
+                            <Image src={getTMDBImageUrl(movie.poster_url, "w500")} alt="" fill sizes="240px" className="object-cover" />
                         )}
+                        {!unreleased && <QBadge score={movie.vectorbox_score} />}
                     </div>
 
-                    {/* Each rating keeps its native scale; Q blends them via Bayesian shrinkage. */}
-                    <div className="grid grid-cols-3 divide-x divide-border border border-border-2 bg-bg-2 text-center">
-                        {[
-                            { l: "IMDb", v: movie.imdb_rating, max: "10", n: movie.imdb_vote_count },
-                            { l: "META", v: movie.metacritic_rating, max: "100", n: null },
-                            { l: "TMDB", v: movie.vote_average ? Number(movie.vote_average.toFixed(1)) : null, max: "10", n: movie.vote_count },
-                        ].map((s) => (
-                            <div key={s.l} className="py-2.5">
-                                <div className="font-display text-lg leading-none text-fg">
-                                    {s.v != null ? s.v : <span className="text-fg-3">—</span>}
-                                    {s.v != null && <span className="text-[10px] text-fg-3">/{s.max}</span>}
-                                </div>
-                                <div className="mt-1 font-mono text-[10px] uppercase tracking-[0.15em] text-fg-3">{s.l}</div>
-                                {s.n != null && s.n > 0 && (
-                                    <div className="font-mono text-[10px] text-fg-3">{fmtVotos(s.n)}</div>
-                                )}
-                            </div>
-                        ))}
-                    </div>
+                    {release && (
+                        <p className="border border-border-2 bg-bg-2 px-3 py-2.5 font-mono text-[11px] text-accent-purple">{release.note}</p>
+                    )}
+                    {!unreleased && (
+                        <Ratings
+                            q={movie.vectorbox_score}
+                            letterboxd={movie.letterboxd_rating}
+                            imdb={movie.imdb_rating}
+                            metacritic={movie.metacritic_rating}
+                        />
+                    )}
 
                     <div className="space-y-2">
-                        {/* Ya en la watchlist: se enseña el estado, no se vuelve a
-                            ofrecer la acción — igual que vista/descartada justo abajo.
-                            Añadir lo ya añadido no es una acción, y el botón relleno
-                            en primario lo pedía como si lo fuera.
-                            Quitarla de la watchlist se hace desde la watchlist o desde
-                            el inspector, que es donde se está mirando la lista. */}
-                        {onWatchlist ? (
-                            <div className="flex min-h-[42px] w-full items-center justify-center gap-2 border border-border-2 bg-bg-2 px-3 py-2 font-mono text-[11px] uppercase tracking-[0.05em] text-fg-3">
-                                <Check size={12} className="text-primary" />
-                                {t("dossier.already_watchlisted")}
-                            </div>
-                        ) : (
+                        {canSave && (
                             <button
-                                onClick={() => act("watchlist")}
-                                disabled={action !== null}
-                                className="flex min-h-[42px] w-full items-center justify-center gap-2 border border-primary bg-primary px-3 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.05em] text-primary-ink transition-colors hover:bg-transparent hover:text-primary disabled:opacity-50"
+                                onClick={() => void toggle(tmdbId)}
+                                disabled={!ready}
+                                className={cn(
+                                    "flex min-h-[42px] w-full items-center justify-center gap-2 border border-primary px-3 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.05em] transition-colors disabled:opacity-50",
+                                    onList ? "text-primary hover:border-danger hover:text-danger" : "bg-primary text-primary-ink hover:bg-transparent hover:text-primary",
+                                )}
                             >
-                                {action === "watchlist" ? <Loader2 size={12} className="animate-spin" /> : null}
-                                + watchlist
+                                {onList && <Check size={12} />}
+                                {t(onList ? "film.unsave" : "film.save")}
                             </button>
                         )}
                         <a
@@ -255,36 +244,36 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                         </a>
                         {/* Vista o descartada: se enseña la decisión, no se vuelve a
                             pedir. Marcar como vista algo ya visto no es una acción, y
-                            "pass" sobre una vista es una contradicción. El estado
+                            descartar una vista es una contradicción. El estado
                             local `decided` cubre el clic recién hecho, para que el
                             botón desaparezca sin esperar a refetch. */}
-                        {decided === "watched" || decided === "rejected" ? (
+                        {decided ? (
                             <div className="flex min-h-[36px] items-center justify-center gap-1.5 border border-border-2 bg-bg-2 px-2 py-1.5 font-mono text-[11px] uppercase tracking-[0.05em] text-fg-3">
                                 {decided === "watched" ? <Check size={10} className="text-primary" /> : <X size={10} />}
                                 {decided === "watched" ? t("dossier.already_seen") : t("dossier.already_passed")}
-                                {userState?.rating != null && (
-                                    <b className="font-display font-normal text-primary">{userState.rating}★</b>
-                                )}
+                                {rating && <b className="font-display font-normal text-primary">{rating}</b>}
                             </div>
                         ) : (
-                            <div className="grid grid-cols-2 gap-2">
-                                <button
-                                    onClick={() => act("rejected")}
-                                    disabled={action !== null}
-                                    className="flex min-h-[36px] items-center justify-center gap-1 border border-dashed border-border-2 px-2 py-1.5 font-mono text-[11px] uppercase tracking-[0.05em] text-fg-2 transition-colors hover:border-danger hover:text-danger disabled:opacity-50"
-                                >
-                                    {action === "rejected" ? <Loader2 size={10} className="animate-spin" /> : <X size={10} />} {t("dossier.pass")}
-                                </button>
-                                <button
-                                    onClick={() => act("watched")}
-                                    disabled={action !== null}
-                                    className="flex min-h-[36px] items-center justify-center gap-1 border border-dashed border-border-2 px-2 py-1.5 font-mono text-[11px] uppercase tracking-[0.05em] text-fg-2 transition-colors hover:border-primary hover:text-primary disabled:opacity-50"
-                                >
-                                    {action === "watched" ? <Loader2 size={10} className="animate-spin" /> : <Check size={10} />} {t("dossier.seen")}
-                                </button>
-                            </div>
+                            !unreleased && (
+                                <div className="grid grid-cols-2 gap-2">
+                                    <button
+                                        onClick={() => act("watched")}
+                                        disabled={action !== null}
+                                        className="flex min-h-[36px] items-center justify-center gap-1 border border-dashed border-border-2 px-2 py-1.5 font-mono text-[11px] uppercase tracking-[0.05em] text-fg-2 transition-colors hover:border-primary hover:text-primary disabled:opacity-50"
+                                    >
+                                        {action === "watched" ? <Loader2 size={10} className="animate-spin" /> : <Check size={10} />} {t("film.mark_watched")}
+                                    </button>
+                                    <button
+                                        onClick={() => act("rejected")}
+                                        disabled={action !== null}
+                                        className="flex min-h-[36px] items-center justify-center gap-1 border border-dashed border-border-2 px-2 py-1.5 font-mono text-[11px] uppercase tracking-[0.05em] text-fg-2 transition-colors hover:border-danger hover:text-danger disabled:opacity-50"
+                                    >
+                                        {action === "rejected" ? <Loader2 size={10} className="animate-spin" /> : <X size={10} />} {t("film.reject")}
+                                    </button>
+                                </div>
+                            )
                         )}
-                        {actionError && (
+                        {(actionError || failedId === tmdbId) && (
                             <p role="status" aria-live="polite" className="border border-danger/50 bg-danger/10 px-2.5 py-2 font-mono text-[11px] text-danger">
                                 {t("ui.action_failed")}
                             </p>
@@ -292,22 +281,16 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                     </div>
 
                     {/* availability (prototype dossier "availability · {CC}") */}
-                    <div className="border border-border-2 bg-bg-2 p-3">
-                        <div className="eyebrow mb-2">{t("dossier.availability")} · {countryCode.toLowerCase()}</div>
-                        {movie.streaming_providers && movie.streaming_providers.length > 0 ? (
-                            <div className="flex flex-wrap gap-1.5">
-                                {movie.streaming_providers.map((p) => (
-                                    <span key={p} className="border border-primary bg-primary/10 px-2 py-0.5 font-mono text-[11px] lowercase text-primary">
-                                        {p}
-                                    </span>
-                                ))}
-                            </div>
-                        ) : (
-                            <p className="font-mono text-[11px] text-fg-3">{t("dossier.not_streaming")}</p>
-                        )}
-                        {/* TMDB API ToS: JustWatch credit wherever provider data renders */}
-                        <p className="mt-2 font-mono text-[10px] text-fg-3">{t("insp.justwatch")}</p>
-                    </div>
+                    {movie.streaming_providers && (movie.streaming_providers.length > 0 || !movie.release) && (
+                        <div className="border border-border-2 bg-bg-2 p-3">
+                            <div className="eyebrow mb-2">{t("dossier.availability")} · {countryCode.toLowerCase()}</div>
+                            {movie.streaming_providers.length ? (
+                                <Providers names={movie.streaming_providers} max={99} />
+                            ) : (
+                                <p className="font-mono text-[11px] text-fg-3">{t("film.nowhere").replace("{x}", regionName(countryCode, language))}</p>
+                            )}
+                        </div>
+                    )}
 
                     {/* cast */}
                     {movie.cast && movie.cast.length > 0 && (
@@ -322,8 +305,8 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                     )}
                 </div>
 
-                {/* right: synopsis + why D2 */}
-                <div className="space-y-6">
+                {/* right: synopsis + why */}
+                <div className="min-w-0 space-y-6">
                     {movie.tagline && <p className="font-mono text-sm text-primary">“{movie.tagline}”</p>}
                     {overview && (
                         <div>
@@ -337,9 +320,7 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                         <div className="border-l-2 border-primary bg-bg-2 p-4">
                             <div className="mb-2 flex items-center justify-between gap-2">
                                 <span className="eyebrow text-primary">{t("dossier.your_review")}</span>
-                                {userState.rating != null && (
-                                    <span className="font-mono text-[11px] font-bold text-primary">★ {userState.rating}</span>
-                                )}
+                                {rating && <span className="font-mono text-[11px] font-bold text-primary">{rating}</span>}
                             </div>
                             <p className="max-w-3xl whitespace-pre-line font-mono text-[12px] leading-relaxed text-fg-2">
                                 {userState.review.trim()}
@@ -347,50 +328,33 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                         </div>
                     )}
 
-                    {/* WHY-THIS · DENSITY 2 — detail panel (full column width — no rail on /movie) */}
                     {why && (
                         <div className="border border-border-2 bg-bg-2 p-5">
-                            <div className="mb-3.5 flex items-baseline justify-between">
-                                <div className="font-display text-lg uppercase tracking-[-0.01em] text-fg">{t("dossier.why_title")}</div>
-                                {why.rank != null && why.rank_pool != null && (
-                                    <div className="font-mono text-[11px] uppercase tracking-[0.1em] text-fg-3">
-                                        {t("dossier.rank")} {why.rank} {t("dossier.of")} {why.rank_pool}
-                                    </div>
-                                )}
-                            </div>
-                            <div className="mb-4">
-                                <TridentBar trident={why.trident} height={12} />
-                            </div>
-                            <div className="mb-4">
-                                <ContributionCards why={why} />
-                            </div>
+                            <h2 className="mb-3.5 font-display text-lg uppercase tracking-[-0.01em] text-fg">{t("dossier.why_title")}</h2>
+                            {/* With no fact to tell, FilmReason's generic line says "not seen yet", on any film. */}
+                            {whyReason(why, language) && (
+                                <p className="mb-4 font-mono text-[12px] leading-relaxed text-fg-2">
+                                    <FilmReason tmdbId={tmdbId} />
+                                </p>
+                            )}
                             <div className="mb-4">
                                 <div className="eyebrow mb-2">{t("dossier.matched_on")}</div>
                                 <AnchorList anchors={why.anchors} />
                             </div>
-                            <div className="mb-4">
-                                <div className="eyebrow mb-2">{t("dossier.nearest_embed")}</div>
-                                {/* Shared strip (same component as the rail mini-row) — posters
-                                    navigate to each film's own dossier. */}
-                                <NeighborStrip neighbors={why.neighbors} />
-                            </div>
-                            {why.cluster && <ClusterCard cluster={why.cluster} />}
-                            <BreakdownCta tmdbId={tmdbId} className="mt-4" />
+                            <BreakdownCta tmdbId={tmdbId} />
                         </div>
                     )}
-
                 </div>
             </div>
 
             {/* MORE LIKE THIS — full-width bottom row, anchored on THIS film (user 2026-07-10).
-                Same /similar/{id} data the page already fetches; posters navigate to their
-                own dossiers. Feed-row sizing so it reads like a proper section. */}
+                Same /similar/{id} data the page already fetches. */}
             {similar && similar.length > 0 && (
                 <div className="border-t border-border-2 pt-6">
-                    <div className="mb-3 flex items-center justify-between">
+                    <div className="mb-3 flex items-center justify-between gap-3">
                         <div className="eyebrow">{t("dossier.more_like_this")}</div>
-                        <div className="flex items-center gap-3">
-                            <span className="font-mono text-[11px] text-fg-3">{title.toLowerCase()} · {similar.length}</span>
+                        <div className="flex min-w-0 items-center gap-3">
+                            <span className="truncate font-mono text-[11px] text-fg-3">{title.toLowerCase()} · {similar.length}</span>
                             {/* arrows — desktop only (mobile swipes natively); MovieCarousel pattern */}
                             <div className="hidden gap-2 md:flex">
                                 <button
@@ -410,31 +374,25 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                             </div>
                         </div>
                     </div>
+                    {/* A failure on this film is already told beside the main button. */}
+                    {failedId != null && failedId !== tmdbId && (
+                        <p role="alert" className="mb-2 font-mono text-[11px] text-danger">{t("ui.action_failed")}</p>
+                    )}
                     <div ref={similarRef} className="flex gap-2.5 overflow-x-auto pb-2 scrollbar-hide md:gap-3">
-                        {similar.map((s: SimilarMovie) => (
-                            <Link
+                        {similar.map((s) => (
+                            <MovieCard
                                 key={s.movie_id}
-                                href={`/movie/${s.movie_id}`}
-                                className="group w-[118px] shrink-0 text-left md:w-[150px]"
-                            >
-                                <div className="poster-art relative aspect-[2/3] w-full border border-border-2 transition-colors group-hover:border-primary">
-                                    {s.poster_path && (
-                                        <Image src={getTMDBImageUrl(s.poster_path, "w342")} alt={s.title} fill sizes="(max-width: 768px) 118px, 150px" className="object-cover" />
-                                    )}
-                                    {s.vectorbox_score != null && (
-                                        <span className="absolute right-0 top-0 bg-primary px-1.5 py-0.5 font-display text-[10px] font-bold text-primary-ink">
-                                            Q{Math.round(s.vectorbox_score)}
-                                        </span>
-                                    )}
-                                    {s.similarity_score != null && (
-                                        <span className="absolute bottom-0 left-0 bg-black/85 px-1.5 py-0.5 font-display text-[10px] text-primary">
-                                            {s.similarity_score}%
-                                        </span>
-                                    )}
-                                </div>
-                                <div className="mt-1 line-clamp-2 font-mono text-[11px] leading-tight text-fg transition-colors group-hover:text-primary">{s.title}</div>
-                                <div className="font-mono text-[10px] text-fg-3">{s.year}</div>
-                            </Link>
+                                id={s.movie_id}
+                                title={s.title}
+                                title_es={s.title_es}
+                                posterPath={s.poster_path}
+                                year={s.year}
+                                vectorbox_score={s.vectorbox_score}
+                                onInspect={() => openSimilar(s)}
+                                onToggleSave={canSave && ready ? toggle : undefined}
+                                isSaved={saved.has(s.movie_id)}
+                                className="w-[118px] shrink-0 md:w-[150px]"
+                            />
                         ))}
                     </div>
                 </div>

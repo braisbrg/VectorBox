@@ -25,6 +25,12 @@ def es_ruido(nombre: str | None) -> bool:
     return "amazon channel" in n or "with ads" in n
 
 
+def provider_names(providers: Optional[List[Dict]]) -> List[str]:
+    """Names to show, in TMDB's order: noise out, and no "Movistar Plus+ Ficción Total" beside "Movistar Plus+"."""
+    names = list(dict.fromkeys(p["provider_name"] for p in providers or [] if p.get("provider_name") and not es_ruido(p["provider_name"])))
+    return [n for n in names if not any(n.startswith(f"{other} ") for other in names)]
+
+
 class ProviderService:
     CACHE_DURATION_DAYS = 7
 
@@ -116,8 +122,8 @@ class ProviderService:
                 pass
         return fetched
 
-    async def get_providers(self, movie_id: int, country_code: str = "ES") -> List[Dict]:
-        """Return streaming providers for one movie (with stale-while-revalidate refresh)."""
+    async def get_providers(self, movie_id: int, country_code: str = "ES") -> Optional[List[Dict]]:
+        """Streaming providers for one movie (stale-while-revalidate). None is "could not find out", not "nowhere"."""
         country_code = normalize_country_code(country_code)
         avail = (await self.db.execute(
             select(MovieAvailability).where(
@@ -130,7 +136,7 @@ class ProviderService:
             if avail.last_updated is not None and avail.last_updated <= cutoff:
                 self._schedule_background_refresh([movie_id], country_code, self.tmdb)
             return avail.providers or []
-        return (await self._fetch_and_upsert_ids([movie_id], country_code)).get(movie_id, [])
+        return (await self._fetch_and_upsert_ids([movie_id], country_code)).get(movie_id)
 
     async def get_providers_batch(
         self, movie_ids: List[int], country_code: str = "ES", *, max_live_fetches: int = 20

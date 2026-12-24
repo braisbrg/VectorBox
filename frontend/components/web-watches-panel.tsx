@@ -8,18 +8,21 @@ import { useQuery } from "@tanstack/react-query";
 import { Download, ExternalLink, Loader2 } from "lucide-react";
 import { api, getLetterboxdUrl, getTMDBImageUrl } from "@/lib/api";
 import { useLanguage } from "@/components/language-provider";
+import { useShell } from "@/components/shell/shell-context";
+import { localizedTitle } from "@/lib/utils";
 
 interface WebWatch {
     tmdb_id: number;
     title: string;
+    title_es: string | null;
     year: number | null;
     letterboxd_uri: string | null;
     poster_path: string | null;
-    watched_date: string | null;
 }
 
 export function WebWatchesPanel() {
-    const { t } = useLanguage();
+    const { t, language } = useLanguage();
+    const { look } = useShell();
     const { data, isLoading, error } = useQuery<WebWatch[]>({
         queryKey: ["web-watches"],
         queryFn: async () => {
@@ -111,25 +114,28 @@ export function WebWatchesPanel() {
             <ul className="max-h-80 divide-y divide-border overflow-y-auto">
                 {data.map((film) => (
                     <li key={film.tmdb_id} className="flex items-center gap-3 py-2">
-                        {film.poster_path ? (
-                            <Image
-                                src={getTMDBImageUrl(film.poster_path, "w92")}
-                                alt={film.title}
-                                width={36}
-                                height={54}
-                                className="flex-shrink-0 border border-border"
-                            />
-                        ) : (
-                            <div className="poster-art h-[54px] w-9 flex-shrink-0 border border-border bg-bg-3" />
-                        )}
-                        <div className="min-w-0 flex-1">
-                            <p className="truncate text-xs text-fg">
-                                {film.title} {film.year ? `(${film.year})` : ""}
-                            </p>
-                            <p className="text-[11px] text-fg-3">
-                                {t("web_watches.marked")} {film.watched_date ?? "—"}
-                            </p>
-                        </div>
+                        <button
+                            type="button"
+                            aria-haspopup="dialog"
+                            onClick={() => look({ tmdb_id: film.tmdb_id, title: film.title, title_es: film.title_es, year: film.year, poster_url: film.poster_path })}
+                            className="group flex min-w-0 flex-1 items-center gap-3 text-left"
+                        >
+                            {film.poster_path ? (
+                                <Image
+                                    src={getTMDBImageUrl(film.poster_path, "w92")}
+                                    alt=""
+                                    width={36}
+                                    height={54}
+                                    className="flex-shrink-0 border border-border transition-colors group-hover:border-primary"
+                                />
+                            ) : (
+                                <span className="poster-art block h-[54px] w-9 flex-shrink-0 border border-border bg-bg-3 group-hover:border-primary" />
+                            )}
+                            <span className="block min-w-0 flex-1">
+                                <span className="block truncate text-xs text-fg transition-colors group-hover:text-primary">{localizedTitle(film, language)}</span>
+                                {film.year && <span className="block text-[11px] text-fg-3">{film.year}</span>}
+                            </span>
+                        </button>
                         {film.letterboxd_uri && (
                             <a
                                 href={film.letterboxd_uri.startsWith("https://") ? film.letterboxd_uri : getLetterboxdUrl(film.tmdb_id)}

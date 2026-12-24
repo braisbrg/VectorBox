@@ -1,8 +1,10 @@
 "use client";
 
 import Image from "next/image";
-import { getTMDBImageUrl } from "@/lib/api";
-import { cn, genreLabel, localizedTitle, roundedQ } from "@/lib/utils";
+import { QBadge } from "@/components/film-parts";
+import type { QuickLookFilm } from "@/components/quick-look";
+import { getTMDBImageUrl, type ShowcaseFilm } from "@/lib/api";
+import { cn, fmtRuntime, genreLabel, localizedTitle } from "@/lib/utils";
 
 export interface SearchResult {
     movie_id: number;
@@ -23,6 +25,8 @@ export interface SearchResult {
 export interface TitleResult {
     tmdb_id: number;
     title: string;
+    title_es?: string | null;
+    overview?: string;
     year: number | null;
     poster_path: string | null;
     director: string | null;
@@ -102,6 +106,23 @@ export function intentToChips(intent: SearchIntent): Chip[] {
     return chips;
 }
 
+/** What a search result already knows of its film, for QuickLook. */
+export function searchToQuickLook(r: Omit<ShowcaseFilm, "score">, searched?: string): QuickLookFilm {
+    return {
+        tmdb_id: r.movie_id,
+        title: r.title,
+        title_es: r.title_es,
+        year: r.year,
+        runtime: r.runtime,
+        overview: r.overview || undefined,
+        overview_es: r.overview_es,
+        genres: r.genres,
+        poster_url: r.poster_path,
+        q: r.vectorbox_score,
+        reason: searched ? { key: "reason.asked", vars: { x: searched } } : undefined,
+    };
+}
+
 export const SUGGESTION_KEYS = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => `mb.sug_${n}`);
 
 export function Kbd({ k }: { k: string }) {
@@ -119,6 +140,7 @@ export function MagicBoxTitleResults({
     searching,
     directorCard,
     results,
+    language,
     onSelectDirector,
     onSelectFilm,
     t,
@@ -127,13 +149,14 @@ export function MagicBoxTitleResults({
     searching: boolean;
     directorCard: { name: string; film_count: number; profile_path?: string | null } | null;
     results: TitleResult[];
-    onSelectDirector: (name: string) => void;
+    language: string;
+    onSelectDirector?: (name: string) => void;
     onSelectFilm: (r: TitleResult) => void;
     t: TFn;
 }) {
     return (
         <div className="max-h-[420px] overflow-y-auto px-4 py-3.5">
-            {directorCard && (
+            {directorCard && onSelectDirector && (
                 <button
                     onClick={() => onSelectDirector(directorCard.name)}
                     className="group mb-2 flex w-full items-center gap-3 border-2 border-primary bg-bg-2 px-3 py-2.5 text-left transition-colors hover:bg-bg-3"
@@ -161,7 +184,7 @@ export function MagicBoxTitleResults({
                             className="group relative flex items-center gap-3 border-b border-border px-1 py-2 text-left transition-colors last:border-b-0 hover:bg-bg-2"
                         >
                             <span className="relative block h-12 w-8 shrink-0 overflow-hidden border border-border-2 bg-bg-3">
-                                {r.poster_path && <Image src={getTMDBImageUrl(r.poster_path, "w92")} alt={r.title} fill sizes="32px" className="object-cover" />}
+                                {r.poster_path && <Image src={getTMDBImageUrl(r.poster_path, "w92")} alt="" fill sizes="32px" className="object-cover" />}
                             </span>
                             <div className="min-w-0 flex-1">
                                 <button
@@ -169,9 +192,10 @@ export function MagicBoxTitleResults({
                                     onClick={() => onSelectFilm(r)}
                                     className="block w-full truncate text-left font-mono text-[13px] text-fg transition-colors after:absolute after:inset-0 after:z-10 hover:text-primary focus-visible:text-primary"
                                 >
-                                    {r.title}
+                                    {localizedTitle(r, language)}
                                 </button>
-                                {r.director && (
+                                {r.director && !onSelectDirector && <span className="block truncate font-mono text-[11px] text-fg-3">{r.director}</span>}
+                                {r.director && onSelectDirector && (
                                     <button
                                         type="button"
                                         onClick={() => onSelectDirector(r.director!)}
@@ -262,44 +286,40 @@ export function MagicBoxVibeResults({
                         <div className="p-8 text-center font-mono text-xs uppercase tracking-widest text-fg-3">{t("mb.no_results")}</div>
                     )
                 )}
-                {results.map((r, i) => {
-                    const qBadge = roundedQ(r.vectorbox_score);
-                    return (
-                        <div key={r.movie_id} className="contents">
-                            {r.outside_filters && !results[i - 1]?.outside_filters && (
-                                <div className="sticky top-0 z-10 -mx-1 mb-1 mt-3 border-y border-primary bg-bg-3 px-2 py-1.5 font-mono text-[11px] leading-snug text-primary">
-                                    {t(`mb.relaxed_${relaxedFilter ?? r.outside_filters}`)}
-                                </div>
+                {results.map((r, i) => (
+                    <div key={r.movie_id} className="contents">
+                        {r.outside_filters && !results[i - 1]?.outside_filters && (
+                            <div className="sticky top-0 z-10 -mx-1 mb-1 mt-3 border-y border-primary bg-bg-3 px-2 py-1.5 font-mono text-[11px] leading-snug text-primary">
+                                {t(`mb.relaxed_${relaxedFilter ?? r.outside_filters}`)}
+                            </div>
+                        )}
+                        <button
+                            onClick={() => onSelectResult(r)}
+                            onMouseEnter={() => onHoverResult(i)}
+                            className={cn(
+                                "flex w-full items-center gap-3 border-b border-border-2 px-4 py-2.5 text-left transition-colors",
+                                i === active ? "border-l-[3px] border-l-primary bg-bg-2" : "border-l-[3px] border-l-transparent"
                             )}
-                            <button
-                                onClick={() => onSelectResult(r)}
-                                onMouseEnter={() => onHoverResult(i)}
-                                className={cn(
-                                    "flex w-full items-center gap-3 border-b border-border-2 px-4 py-2.5 text-left transition-colors",
-                                    i === active ? "border-l-[3px] border-l-primary bg-bg-2" : "border-l-[3px] border-l-transparent"
-                                )}
-                            >
-                                <span className="w-5 font-display text-[11px] text-fg-3">{String(i + 1).padStart(2, "0")}</span>
-                                <div className="poster-art relative h-[54px] w-9 shrink-0 border border-border-2">
-                                    {r.poster_path && <Image src={getTMDBImageUrl(r.poster_path, "w154")} alt={r.title} fill sizes="36px" className="object-cover" />}
+                        >
+                            <span className="w-5 font-display text-[11px] text-fg-3">{String(i + 1).padStart(2, "0")}</span>
+                            <div className="poster-art relative h-[54px] w-9 shrink-0 border border-border-2">
+                                {r.poster_path && <Image src={getTMDBImageUrl(r.poster_path, "w154")} alt="" fill sizes="36px" className="object-cover" />}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                                <div className="truncate font-mono text-[13px] text-fg">
+                                    {localizedTitle(r, language)} <span className="text-fg-3">{[r.year, fmtRuntime(r.runtime)].filter(Boolean).map((v) => ` · ${v}`).join("")}</span>
                                 </div>
-                                <div className="min-w-0 flex-1">
-                                    <div className="truncate font-mono text-[13px] text-fg">
-                                        {localizedTitle(r, language)} <span className="text-fg-3">· {r.year}{r.runtime ? ` · ${r.runtime}m` : ""}</span>
-                                    </div>
-                                    <div className="mt-0.5 truncate font-mono text-[11px] text-fg-3">
-                                        {r.outside_filters && <span className="mr-1.5 text-primary">{t(`mb.outside_${r.outside_filters}`)}</span>}
-                                        {r.ai_reason || (r.genres || []).slice(0, 3).map((g) => genreLabel(g, t)).join(" · ").toLowerCase()}
-                                    </div>
+                                <div className="mt-0.5 truncate font-mono text-[11px] text-fg-3">
+                                    {r.outside_filters && <span className="mr-1.5 text-primary">{t(`mb.outside_${r.outside_filters}`)}</span>}
+                                    {/* The model writes its reason in English whatever the app's language. */}
+                                    {(language === "en" && r.ai_reason) || (r.genres || []).slice(0, 3).map((g) => genreLabel(g, t)).join(" · ").toLowerCase()}
                                 </div>
-                                <div className="text-right">
-                                    <div className="font-display text-[13px] font-bold text-primary">{qBadge != null ? `Q${qBadge}` : "—"}</div>
-                                </div>
-                                {i === active && <Kbd k="↵" />}
-                            </button>
-                        </div>
-                    );
-                })}
+                            </div>
+                            <QBadge score={r.vectorbox_score} inline />
+                            {i === active && <Kbd k="↵" />}
+                        </button>
+                    </div>
+                ))}
             </div>
         </>
     );

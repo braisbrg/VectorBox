@@ -9,12 +9,10 @@ import { useDialogA11y } from "@/hooks/useDialogA11y";
 const MagicBox = dynamic(() => import("@/components/magic-box").then((mod) => mod.MagicBox));
 
 const OPEN_EVENT = "vb:magic-box";
-export const openMagicBox = (mode?: "vibe" | "title") =>
-    window.dispatchEvent(new CustomEvent(OPEN_EVENT, { detail: mode ? { mode } : undefined }));
+export const openMagicBox = () => window.dispatchEvent(new Event(OPEN_EVENT));
 
 export function MagicBoxModal() {
     const [open, setOpen] = useState(false);
-    const [requestedMode, setRequestedMode] = useState<"vibe" | "title" | undefined>();
     const modalRef = useRef<HTMLDivElement>(null);
     const { t } = useLanguage();
     const close = useCallback(() => setOpen(false), []);
@@ -25,10 +23,7 @@ export function MagicBoxModal() {
         const onKey = (e: KeyboardEvent) => {
             if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setOpen((o) => !o); }
         };
-        const onOpen = (e: Event) => {
-            setRequestedMode((e as CustomEvent).detail?.mode);
-            setOpen(true);
-        };
+        const onOpen = () => setOpen(true);
         window.addEventListener("keydown", onKey);
         window.addEventListener(OPEN_EVENT, onOpen);
         return () => {
@@ -39,7 +34,7 @@ export function MagicBoxModal() {
 
     if (!open) return null;
     return (
-        <div className="fixed inset-0 z-[70] flex items-start justify-center bg-bg p-0 lg:bg-black/60 lg:p-4 lg:pt-[12vh]" onClick={close}>
+        <div className="modal-layer fixed inset-0 z-[70] flex items-start justify-center bg-bg p-0 lg:bg-black/60 lg:p-4 lg:pt-[12vh]" onClick={close}>
             <div
                 ref={modalRef}
                 role="dialog"
@@ -48,7 +43,7 @@ export function MagicBoxModal() {
                 className="h-full w-full overflow-y-auto pt-[max(env(safe-area-inset-top),12px)] lg:h-auto lg:max-w-[680px] lg:pt-0"
                 onClick={(e) => e.stopPropagation()}
             >
-                <MagicBox onClose={close} initialMode={requestedMode} />
+                <MagicBox onClose={close} />
             </div>
         </div>
     );

@@ -14,14 +14,14 @@ import {
 } from "@/components/share-cards";
 import { resolveDisplayFont } from "@/lib/accent";
 import { useLanguage } from "@/components/language-provider";
-import { cn, genreLabel } from "@/lib/utils";
+import { cn, genreLabel, localizedTitle } from "@/lib/utils";
 
 // Defining films for the card — prefer the loved-films list (≥4★/liked), fall back
 // to recently rated. Posters need the FULL TMDB URL (poster_url is a bare path).
-function definingFilmsFor(profile: ProfileAggregates): { title: string; poster: string | null }[] {
+function definingFilmsFor(profile: ProfileAggregates, language: string): DefFilm[] {
     const src = (profile.defining_films?.length ? profile.defining_films : profile.recently_rated) ?? [];
     return src.slice(0, 5).map((f) => ({
-        title: f.title,
+        title: localizedTitle(f, language),
         poster: f.poster_url ? getTMDBImageUrl(f.poster_url, "w342") : null,
     }));
 }
@@ -160,7 +160,7 @@ function drawDefiningStrip(ctx: CanvasRenderingContext2D, cx: number, y: number,
 
 function drawTasteCard(
     cv: HTMLCanvasElement, profile: ProfileAggregates, fmt: Fmt, accent: string,
-    badges: string[], defining: DefFilm[], images: ImageMap,
+    badges: string[], defining: DefFilm[], images: ImageMap, language: string,
 ) {
     const { w: W, h: H } = FORMATS[fmt];
     cv.width = W;
@@ -180,8 +180,8 @@ function drawTasteCard(
     const stats: [string, string][] = [
         [`${profile.stats.films}`, "FILMS"],
         [`${profile.stats.clusters}`, "CLUSTERS"],
-        [profile.stats.avg_rating != null ? `${profile.stats.avg_rating}` : "—", "AVG ★"],
     ];
+    if (profile.stats.avg_rating != null) stats.push([profile.stats.avg_rating.toLocaleString(language), "AVG ★"]);
 
     const drawStatsRow = (sy: number) => {
         const cellW = (W - pad * 2) / stats.length;
@@ -291,11 +291,11 @@ const BADGE_TOGGLES: { k: BadgeSource; label: string }[] = [
 ];
 
 export function TasteCardModal({ profile, onClose }: { profile: ProfileAggregates | null; onClose: () => void }) {
-    const { t } = useLanguage();
+    const { t, language } = useLanguage();
     const [sources, setSources] = useState<Record<BadgeSource, boolean>>({
         clusters: true, auteur: false, genres: false,
     });
-    const defining = useMemo(() => (profile ? definingFilmsFor(profile) : []), [profile]);
+    const defining = useMemo(() => (profile ? definingFilmsFor(profile, language) : []), [profile, language]);
     if (!profile) return null;
 
     const available: Record<BadgeSource, boolean> = {
@@ -310,7 +310,7 @@ export function TasteCardModal({ profile, onClose }: { profile: ProfileAggregate
             title={t("ui.taste_card")}
             filename={`vectorbox-taste-${profile.username ?? "card"}`}
             posterUrls={defining.map((f) => f.poster)}
-            draw={(cv, fmt, accent, images) => drawTasteCard(cv, profile, fmt, accent, badges, defining, images)}
+            draw={(cv, fmt, accent, images) => drawTasteCard(cv, profile, fmt, accent, badges, defining, images, language)}
             onClose={onClose}
             subHeader={
                 <div className="flex flex-wrap items-center gap-1.5 border-b border-border-2 px-4 py-2.5">

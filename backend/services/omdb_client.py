@@ -130,8 +130,9 @@ class OMDbClient:
             return cls.STRETCH_CEIL
         return 90.0 + ((raw - p90) / (p99 - p90)) * 8.0
 
+    @classmethod
     def calculate_vectorbox_score(
-        self,
+        cls,
         omdb_data: Optional[OMDbResponse],
         tmdb_vote_average: float,
         tmdb_vote_count: Optional[int] = None,
@@ -148,29 +149,32 @@ class OMDbClient:
             except (ValueError, TypeError):
                 return
             raw_scores[name] = val
-            shrunk = self._bayesian_shrink(float(val), votes, m, C) if (m is not None and C is not None) else float(val)
-            scores[name] = self._stretch(shrunk, p05, p90, p99)
+            shrunk = cls._bayesian_shrink(float(val), votes, m, C) if (m is not None and C is not None) else float(val)
+            scores[name] = cls._stretch(shrunk, p05, p90, p99)
             weights[name] = weight
 
         if letterboxd_rating is not None and (letterboxd_vote_count is None or letterboxd_vote_count >= 10):
-            _add("letterboxd", letterboxd_rating, 0.40, self.LB_P05, self.LB_P90, self.LB_P99, letterboxd_vote_count, self.LB_PRIOR_M, self.LB_PRIOR_C)
+            _add("letterboxd", letterboxd_rating, 0.40, cls.LB_P05, cls.LB_P90, cls.LB_P99, letterboxd_vote_count, cls.LB_PRIOR_M, cls.LB_PRIOR_C)
         if omdb_data and omdb_data.imdbRating and omdb_data.imdbRating != "N/A":
-            _add("imdb", omdb_data.imdbRating, 0.25, self.IMDB_P05, self.IMDB_P90, self.IMDB_P99, imdb_vote_count, self.IMDB_PRIOR_M, self.IMDB_PRIOR_C)
+            _add("imdb", omdb_data.imdbRating, 0.25, cls.IMDB_P05, cls.IMDB_P90, cls.IMDB_P99, imdb_vote_count, cls.IMDB_PRIOR_M, cls.IMDB_PRIOR_C)
         effective_votes = max(tmdb_vote_count or 0, imdb_vote_count or 0, letterboxd_vote_count or 0)
         if tmdb_vote_average is not None and effective_votes >= 10 and (tmdb_vote_count or 0) >= 1:
-            _add("tmdb", tmdb_vote_average, 0.15, self.TMDB_P05, self.TMDB_P90, self.TMDB_P99, tmdb_vote_count, self.TMDB_PRIOR_M, self.TMDB_PRIOR_C)
+            _add("tmdb", tmdb_vote_average, 0.15, cls.TMDB_P05, cls.TMDB_P90, cls.TMDB_P99, tmdb_vote_count, cls.TMDB_PRIOR_M, cls.TMDB_PRIOR_C)
         if omdb_data and omdb_data.Metascore and omdb_data.Metascore != "N/A":
-            _add("meta", omdb_data.Metascore, 0.20, self.META_P05, self.META_P90, self.META_P99, cast=int)
+            _add("meta", omdb_data.Metascore, 0.20, cls.META_P05, cls.META_P90, cls.META_P99, cast=int)
 
         breakdown = VectorBoxBreakdown(**{k: raw_scores.get(k) for k in ("imdb", "meta", "tmdb", "letterboxd")})
         total_weight = sum(weights.values())
         if total_weight == 0:
             return VectorBoxScore(score=None, breakdown=breakdown)
-        weighted_avg = sum(norm * (weights[src] / total_weight) for src, norm in scores.items())
-        crowd = sum(1 for src in scores if src in self.CROWD_SOURCES)
-        return VectorBoxScore(score=round(weighted_avg * (1.00 if crowd >= self.MIN_CROWD_SOURCES else 0.85), 1), breakdown=breakdown)
+        shares = {src: w / total_weight for src, w in weights.items()}
+        weighted_avg = sum(norm * shares[src] for src, norm in scores.items())
+        crowd = sum(1 for src in scores if src in cls.CROWD_SOURCES)
+        score = round(weighted_avg * (1.00 if crowd >= cls.MIN_CROWD_SOURCES else 0.85), 1)
+        return VectorBoxScore(score=score, breakdown=breakdown, weights=shares)
 
-    def score_row(self, movie) -> VectorBoxScore:
+    @classmethod
+    def score_row(cls, movie) -> VectorBoxScore:
         """Compute VBS from columns stored on a Movie row (canonical writer path)."""
         stored = OMDbResponse(
             Response="True",
@@ -178,7 +182,7 @@ class OMDbClient:
             Metascore=str(movie.metacritic_rating) if movie.metacritic_rating is not None else None,
             imdbVotes=str(movie.imdb_vote_count) if movie.imdb_vote_count else None,
         )
-        return self.calculate_vectorbox_score(
+        return cls.calculate_vectorbox_score(
             stored, movie.vote_average,
             tmdb_vote_count=movie.vote_count, imdb_vote_count=movie.imdb_vote_count,
             letterboxd_rating=getattr(movie, "letterboxd_rating", None),

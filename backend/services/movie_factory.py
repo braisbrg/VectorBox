@@ -33,6 +33,30 @@ def parse_iso_date(val: Any) -> Optional[date]:
         return None
 
 
+def upcoming_release(movie: Any, country: Optional[str], today: Optional[date] = None) -> Optional[Dict]:
+    """The "upcoming" contributor: where and when an unreleased film comes out, or None if it is out.
+
+    `region` is the country the date belongs to: the reader's own, else the US, else the first to open.
+    `out_in` is a country where it has already opened: the US, else the first (which may be a festival's).
+    """
+    cc, today = (country or "ES").upper(), today or date.today()
+    columns = {"ES": getattr(movie, "release_date_es", None), "US": getattr(movie, "release_date_us", None)}
+    known = {**(getattr(movie, "release_dates", None) or {}), **{c: d for c, d in columns.items() if d}}
+    dates = {c: d for c, v in sorted(known.items()) if (d := parse_iso_date(v))}
+    local = dates.get(cc)
+    # Already out abroad and with no date here: the reader may well have seen it, there is nothing to announce.
+    if (local and local <= today) or (not local and not getattr(movie, "is_upcoming", False)):
+        return None
+    out = {c: d for c, d in dates.items() if d <= today}
+    ahead = {c: d for c, d in dates.items() if d > today}
+    region = next((c for c in (cc, "US") if c in ahead), None) or min(ahead, key=ahead.get, default=cc if out else None)
+    day = ahead.get(region)
+    return {
+        "type": "upcoming", "region": region, "out_in": "US" if "US" in out else min(out, key=out.get, default=None),
+        "release_date": day.isoformat() if day else None,
+    }
+
+
 def extract_release_dates_map(details: Optional[Dict]) -> Dict[str, str]:
     """Extract ISO-country -> best release date (theatrical > digital > first) from TMDB details."""
     release_dates_map: Dict[str, str] = {}

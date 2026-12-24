@@ -4,16 +4,19 @@ import { useRef } from "react";
 import Image from "next/image";
 import { m, AnimatePresence } from "framer-motion";
 import { X } from "lucide-react";
+import { useLanguage } from "@/components/language-provider";
 import { getTMDBImageUrl } from "@/lib/api";
 import { useDialogA11y } from "@/hooks/useDialogA11y";
-import { cn, genreLabel } from "@/lib/utils";
+import { cn, genreLabel, localizedTitle } from "@/lib/utils";
 
 export interface OnboardingMovie {
     tmdb_id: number;
     title: string;
+    title_es?: string | null;
     year?: number;
     poster_path?: string;
     overview?: string;
+    overview_es?: string | null;
     genres?: string[];
     vote_average?: number;
     vote_count?: number;
@@ -62,6 +65,7 @@ export function OnboardingAside({
     progress: number;
     t: TFn;
 }) {
+    const { language } = useLanguage();
     return (
         <aside className="hidden space-y-4 lg:block lg:pt-1">
             <div className="eyebrow text-primary">{t("gonb.aside_title")}</div>
@@ -82,7 +86,7 @@ export function OnboardingAside({
                                     signal === "neutral" && "bg-fg-3"
                                 )}
                                 style={{ left: `${((id % 97) / 97) * 90 + 5}%`, top: `${((id % 53) / 53) * 80 + 10}%` }}
-                                title={movie.title}
+                                title={localizedTitle(movie, language)}
                             />
                         );
                     })}
@@ -186,6 +190,7 @@ export function OnboardingSearchModal({
     ratings,
     onClose,
     onRate,
+    onLook,
     t,
 }: {
     open: boolean;
@@ -196,8 +201,10 @@ export function OnboardingSearchModal({
     ratings: Record<number, Signal>;
     onClose: () => void;
     onRate: (movie: OnboardingMovie, signal: Signal) => void;
+    onLook: (movie: OnboardingMovie) => void;
     t: TFn;
 }) {
+    const { language } = useLanguage();
     const dialogRef = useRef<HTMLDivElement>(null);
     useDialogA11y({ open, onClose, containerRef: dialogRef });
 
@@ -209,7 +216,7 @@ export function OnboardingSearchModal({
                     animate={{ opacity: 1 }}
                     exit={{ opacity: 0 }}
                     transition={{ duration: 0.15 }}
-                    className="fixed inset-0 z-50 flex items-start justify-center bg-bg/90 px-4 pt-20"
+                    className="modal-layer fixed inset-0 z-50 flex items-start justify-center bg-bg/90 px-4 pt-20"
                     onClick={onClose}
                 >
                     <div
@@ -238,16 +245,17 @@ export function OnboardingSearchModal({
                             {loading && <div className="animate-pulse p-4 font-mono text-xs text-fg-3">{t("gonb.searching")}</div>}
                             {!loading && results.map((movie) => (
                                 <div key={movie.tmdb_id} className="flex gap-3 border-b border-border p-3 last:border-0">
-                                    {movie.poster_path && (
-                                        <Image src={getTMDBImageUrl(movie.poster_path, "w92")} alt={movie.title} width={40} height={56} className="h-14 w-10 flex-shrink-0 border border-border-2 object-cover" />
-                                    )}
-                                    <div className="min-w-0 flex-1">
-                                        <div className="truncate font-mono text-xs text-fg">{movie.title}</div>
-                                        <div className="font-mono text-[11px] text-fg-3">
-                                            {movie.year}
-                                            {movie.genres && movie.genres.length > 0 && <> · {movie.genres.slice(0, 2).map((g) => genreLabel(g, t)).join("/")}</>}
-                                        </div>
-                                    </div>
+                                    <button type="button" aria-haspopup="dialog" onClick={() => onLook(movie)} className="group flex min-w-0 flex-1 gap-3 text-left">
+                                        {movie.poster_path && (
+                                            <Image src={getTMDBImageUrl(movie.poster_path, "w92")} alt="" width={40} height={56} className="h-14 w-10 flex-shrink-0 border border-border-2 object-cover transition-colors group-hover:border-primary" />
+                                        )}
+                                        <span className="block min-w-0 flex-1">
+                                            <span className="block truncate font-mono text-xs text-fg transition-colors group-hover:text-primary">{localizedTitle(movie, language)}</span>
+                                            <span className="block font-mono text-[11px] text-fg-3">
+                                                {[movie.year, movie.genres?.slice(0, 2).map((g) => genreLabel(g, t)).join("/")].filter(Boolean).join(" · ")}
+                                            </span>
+                                        </span>
+                                    </button>
                                     <div className="flex flex-shrink-0 gap-1 self-center">
                                         {SIGNAL_BUTTONS.map(({ signal, icon, label, pillHover }) => {
                                             const active = ratings[movie.tmdb_id] === signal;

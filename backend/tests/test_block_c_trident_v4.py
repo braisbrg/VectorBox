@@ -59,6 +59,7 @@ def _movie(tmdb_id, *, title=None, directors=None, collection_id=None, vbs=80.0)
         overview="Synopsis",
         vectorbox_score=vbs,
         imdb_rating=7.9,
+        letterboxd_rating=4.0,
         metacritic_rating=75,
         title_es=None,
         overview_es=None,
@@ -224,10 +225,12 @@ async def test_remember_section_requires_three_historical_anchors_and_naive_cuto
         def __init__(self):
             self.calls = 0
 
-        async def execute(self, _query):
+        async def execute(self, query):
             self.calls += 1
             if self.calls == 1:
-                return SimpleNamespace(all=lambda: anchors)
+                # Only what was asked for. 2026-12-23: the row read `title_es` without selecting it and vanished for everyone.
+                asked = query.column_descriptions[1]["expr"].c.keys()
+                return SimpleNamespace(all=lambda: [(ur, SimpleNamespace(**{c: getattr(m, c) for c in asked})) for ur, m in anchors])
             return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: cands))
 
     qdrant_full = SimpleNamespace(

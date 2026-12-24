@@ -1,8 +1,7 @@
 "use client";
 
-// SYS_CONSOLE filter form (handoff provider-rail) — shared by the desktop
-// right rail and the mobile filter bottom sheet so the two can't drift.
-// All its state lives in the shell: both hosts unmount it while the feed stays filtered.
+// Feed filters, inside the panel that FeedFilterSheet opens. All its state lives
+// in the shell: closing the panel unmounts this while the feed stays filtered.
 
 import { useState, useCallback } from "react";
 import { COUNTRIES, GENRES, getProvidersForCountry } from "@/lib/constants";
@@ -21,8 +20,6 @@ export interface FilterFormProps {
     onFilterSearch?: (params: FilterSearchParams) => void;
     /** Count of active filter-search results (shows the "N films match" line). */
     filteredCount?: number | null;
-    /** Submit button label — mobile sheet overrides with "apply". */
-    submitLabel?: string;
     /** Feed source: the whole catalogue or only the user's watchlist. */
     scope?: "global" | "watchlist";
     onScopeChange?: (scope: "global" | "watchlist") => void;
@@ -75,7 +72,6 @@ export function FilterForm({
     onClearFilters,
     onFilterSearch,
     filteredCount,
-    submitLabel = "> EXECUTE_QUERY",
     scope = "global",
     onScopeChange,
 }: FilterFormProps) {
@@ -97,14 +93,7 @@ export function FilterForm({
     const toggleGenre = (g: string) =>
         sliders.update({ genres: genres.includes(g) ? genres.filter((x) => x !== g) : [...genres, g] });
 
-    const activeProvidersCount = streamingProviders.length;
-    const anyActive =
-        activeProvidersCount > 0 ||
-        yearMin > YEAR_MIN_FLOOR ||
-        yearMax < YEAR_MAX_CEIL ||
-        maxRuntime < RUNTIME_CEIL ||
-        minScore > 0 ||
-        genres.length > 0;
+    const anyActive = streamingProviders.length > 0 || sliders.activeCount > 0;
 
     // RESET clears everything: sliders, providers, country and the filtered view.
     const resetAll = () => {
@@ -251,7 +240,7 @@ export function FilterForm({
                     onClick={handleFilterSearch}
                     className="w-full border border-primary py-2 text-[11px] font-bold uppercase tracking-widest text-primary transition-colors hover:bg-primary hover:text-primary-ink"
                 >
-                    {submitLabel}
+                    {t("filters.apply")}
                 </button>
                 <button
                     onClick={sliders.toggleRemember}

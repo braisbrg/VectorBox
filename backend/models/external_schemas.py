@@ -1,5 +1,5 @@
 from pydantic import BaseModel, ConfigDict, Field
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 # --- OMDb Schemas ---
 
@@ -32,6 +32,7 @@ class VectorBoxBreakdown(BaseModel):
 class VectorBoxScore(BaseModel):
     score: Optional[float] = None
     breakdown: VectorBoxBreakdown = Field(default_factory=VectorBoxBreakdown)
+    weights: Dict[str, float] = Field(default_factory=dict)
 
 # --- Qdrant Schemas ---
 

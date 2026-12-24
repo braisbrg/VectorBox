@@ -12,8 +12,9 @@ import Image from "next/image";
 import { getTMDBImageUrl, api } from "@/lib/api";
 import { QuickLook, QuickLookFilm } from "@/components/quick-look";
 import { useLanguage } from "@/components/language-provider";
-import { cn } from "@/lib/utils";
+import { cn, fmtPct, joinNames, localizedTitle } from "@/lib/utils";
 import { AcidError } from "@/components/ui/acid-error";
+import { QBadge } from "@/components/film-parts";
 
 interface MoreLikeThisProps {
 }
@@ -21,6 +22,7 @@ interface MoreLikeThisProps {
 interface SearchedMovie {
     tmdb_id: number;
     title: string;
+    title_es?: string | null;
     poster_path?: string;
     year?: number;
     overview?: string;
@@ -172,18 +174,19 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                             </div>
                         );
                     }
+                    const title = localizedTitle(film, language);
                     return (
-                        <button key={slot} onClick={() => removeSeed(film.tmdb_id)} className="relative text-left" title={t("ui.remove_item").replace("{x}", film.title)}>
+                        <button key={slot} onClick={() => removeSeed(film.tmdb_id)} className="relative text-left" title={t("ui.remove_item").replace("{x}", title)}>
                             <div className="poster-art relative h-[120px] w-20 border border-border-2">
                                 {film.poster_path && (
-                                    <Image src={getTMDBImageUrl(film.poster_path, "w154")} alt={film.title} fill sizes="80px" className="object-cover" />
+                                    <Image src={getTMDBImageUrl(film.poster_path, "w154")} alt="" fill sizes="80px" className="object-cover" />
                                 )}
                                 <span className="absolute left-0 top-0 bg-primary px-[5px] py-[2px] font-display text-[11px] font-bold text-primary-ink">
                                     {slot + 1}
                                 </span>
                                 <span className="absolute right-0 top-0 bg-black/85 px-[5px] py-[2px] font-display text-[11px] text-fg">×</span>
                             </div>
-                            <div className="mt-1 w-20 truncate font-mono text-[11px] leading-tight text-fg-2">{film.title}</div>
+                            <div className="mt-1 w-20 truncate font-mono text-[11px] leading-tight text-fg-2">{title}</div>
                         </button>
                     );
                 })}
@@ -263,11 +266,11 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                                         >
                                             <div className="poster-art relative h-[54px] w-9 shrink-0 border border-border-2">
                                                 {movie.poster_path && (
-                                                    <Image src={getTMDBImageUrl(movie.poster_path, "w154")} alt={movie.title} fill sizes="36px" className="object-cover" />
+                                                    <Image src={getTMDBImageUrl(movie.poster_path, "w154")} alt="" fill sizes="36px" className="object-cover" />
                                                 )}
                                             </div>
                                             <div className="min-w-0 flex-1">
-                                                <div className={cn("truncate font-mono text-xs", isPicked ? "text-primary" : "text-fg")}>{movie.title}</div>
+                                                <div className={cn("truncate font-mono text-xs", isPicked ? "text-primary" : "text-fg")}>{localizedTitle(movie, language)}</div>
                                                 <div className="truncate font-mono text-[11px] text-fg-3">
                                                     {[movie.year, movie.director].filter(Boolean).join(" · ")}
                                                 </div>
@@ -291,7 +294,7 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                                         >
                                             <div className="poster-art relative aspect-[2/3] w-full border border-border-2">
                                                 {movie.poster_path && (
-                                                    <Image src={getTMDBImageUrl(movie.poster_path, "w342")} alt={movie.title} fill sizes="120px" className="object-cover" />
+                                                    <Image src={getTMDBImageUrl(movie.poster_path, "w342")} alt="" fill sizes="120px" className="object-cover" />
                                                 )}
                                                 {isPicked && (
                                                     <div className="absolute inset-0 flex items-start justify-end border-[3px] border-primary bg-primary/10 p-1.5">
@@ -300,7 +303,7 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                                                 )}
                                             </div>
                                             <div className={cn("mt-1 truncate font-mono text-[11px] leading-tight", isPicked ? "text-primary" : "text-fg-2")}>
-                                                {movie.title}
+                                                {localizedTitle(movie, language)}
                                             </div>
                                             <div className="truncate font-mono text-[10px] text-fg-3">
                                                 {[movie.year, movie.director].filter(Boolean).join(" · ")}
@@ -345,14 +348,22 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                                     onClick={() =>
                                         setQuickLook({
                                             tmdb_id: f.movie_id,
-                                            title: language === "es" && f.title_es ? f.title_es : f.title,
+                                            title: f.title,
+                                            title_es: f.title_es,
                                             year: f.year,
                                             overview: f.overview,
+                                            overview_es: f.overview_es,
                                             poster_url: f.poster_path,
                                             q: f.vectorbox_score,
-                                            contextLine:
-                                                f.similarity_score != null
-                                                    ? `${f.similarity_score}% ${t("mlt2.match_blend")}`
+                                            reason:
+                                                f.similarity_score != null && seeds.length > 0
+                                                    ? {
+                                                          key: seeds.length === 1 ? "reason.similar" : "reason.blend",
+                                                          vars: {
+                                                              n: fmtPct(f.similarity_score, language),
+                                                              x: joinNames(seeds.map((s) => localizedTitle(s, language)), language),
+                                                          },
+                                                      }
                                                     : undefined,
                                         })
                                     }
@@ -364,23 +375,21 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                                     <span className="w-5 font-display text-[11px] text-fg-3">{String(i + 1).padStart(2, "0")}</span>
                                     <div className="poster-art relative h-[60px] w-10 shrink-0 border border-border-2">
                                         {f.poster_path && (
-                                            <Image src={getTMDBImageUrl(f.poster_path, "w154")} alt={f.title} fill sizes="40px" className="object-cover" />
+                                            <Image src={getTMDBImageUrl(f.poster_path, "w154")} alt="" fill sizes="40px" className="object-cover" />
                                         )}
                                     </div>
                                     <div className="min-w-0 flex-1">
                                         <div className="truncate font-mono text-xs text-fg">
-                                            {language === "es" && f.title_es ? f.title_es : f.title}{" "}
-                                            <span className="text-fg-3">· {f.year}</span>
+                                            {localizedTitle(f, language)}
+                                            {f.year ? <span className="text-fg-3"> · {f.year}</span> : null}
                                         </div>
-                                        <div className="mt-px font-mono text-[11px] text-fg-3">
-                                            {f.similarity_score != null ? `${f.similarity_score}% ${t("mlt2.match_blend")}` : "—"}
-                                        </div>
+                                        {f.similarity_score != null && (
+                                            <div className="mt-px font-mono text-[11px] text-fg-3">
+                                                {fmtPct(f.similarity_score, language)} {t("mlt2.match_blend")}
+                                            </div>
+                                        )}
                                     </div>
-                                    <div className="text-right">
-                                        <div className="font-display text-[13px] font-bold text-primary">
-                                            {f.vectorbox_score != null ? `Q${Math.round(f.vectorbox_score)}` : "—"}
-                                        </div>
-                                    </div>
+                                    <QBadge score={f.vectorbox_score} inline />
                                 </button>
                             ))}
                         </div>
@@ -388,7 +397,7 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                 </div>
             </div>
 
-            <QuickLook film={quickLook} context="mlt" onClose={() => setQuickLook(null)} />
+            <QuickLook film={quickLook} onClose={() => setQuickLook(null)} />
         </div>
     );
 }

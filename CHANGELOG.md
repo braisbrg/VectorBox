@@ -11,6 +11,25 @@ not just what changed. Where a number appears, it was taken from the running sys
 ## [Unreleased]
 
 ### Changed & Fixed
+- **New app shell.** At 1280 px the feed's content is 1086 px wide (it was 830) and its first row starts at 331 px (it was 555).
+  - The right-hand console is gone. Filters open in a drawer from a button in the feed, and from the bottom on a phone.
+  - One film panel, Quick Look, replaces four. It says why the film is there and has watchlist, seen and not interested, always in reach. On desktop a poster opens it; it used to open Letterboxd in a new tab (Ctrl or ⌘ + click still does).
+  - The top bar is one wide search field.
+- **Every film is shown the same way on every screen.** The inventory is in `docs/FILM_INFO_MAP.md`.
+  - One card for the feed, watchlist, landing, director and "more like this" rows: Q (yellow from 90), year, length and a two-line title. On a mouse, save, seen and not interested sit in a bar at the foot of the poster.
+  - Quick Look is a side panel on desktop and the page behind stays usable: picking another poster changes the film. It has the same contents from every screen, and every poster now opens it.
+  - Outside ratings carry their base (`4.2/5`, `8.4/10`). A star is only ever your own rating.
+  - Release and leaving notices are written out: "3 days on filmin", "opens 25 Dec". A date from another country names it; the label "WW" carried the US date.
+- **The reason for a recommendation is a fact that can be checked.** It could name a film the reader had rated badly: 48 % and 52 % of the time in two accounts with few ratings. It now only names films they liked, and only says two films are alike when they are closer than unrelated ones get.
+- **Closeness is always the same percentage.** Group sync showed the raw cosine and "fits everyone" without checking. On the shareable card, every pair measured read 93–96 %; now they range from 55 to 96 %, lower the more films each has rated.
+- **Fixed along the way:**
+  - The map and the "why this film" page name the same cluster for 93 to 100 % of films, depending on the account; it was 81 to 100 %.
+  - Streaming services lost their order, and "not on any service" also appeared when that could not be found out.
+  - Films with two directors name both. Spanish titles reach search suggestions, the director page, onboarding, dismissed films and the share cards.
+  - A visitor without an account was sent to the sign-in screen by links to film, director and "why" pages; they are no longer offered.
+- **A film can be taken off the watchlist** from its card, Quick Look and its own page; before, it could only be added again.
+- **On a phone, touching the right edge of a poster dismissed the film or marked it as seen.** The hover buttons were invisible there but still took the tap, on 34 of the poster's 118 px.
+- **The welcome guide no longer opens by itself** over the screen two seconds after arriving; its button is highlighted until it is opened once.
 - **Browser tests rewritten** on Clerk's testing tools: a guest's ratings reach their account, filters survive opening a film, title search to watchlist, no sideways scroll at 375 px, and the sign-in form's language. The old suite drove a PIN form that no longer exists.
 - **"Popular on Letterboxd" survives a feed cache bump.** The list was stored under the feed's cache version, so raising it to v4 hid the row until the next daily scrape.
 - **Rating films quickly on the carousel** started one clustering per film, all at once: 14 collided in one run of 15 films. A burst now rebuilds the clusters once, after the last rating.

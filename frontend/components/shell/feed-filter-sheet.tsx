@@ -1,9 +1,8 @@
 "use client";
 
-// Mobile SYS_CONSOLE access on /feed (handoff: filters FAB → bottom sheet).
-// Same <FilterForm> as the desktop rail so the two can't drift.
+// Feed filters: FAB + bottom sheet on a phone, a button in the feed's own header +
+// side panel on desktop.
 
-import { useState } from "react";
 import { FilterSearchParams } from "@/lib/api";
 import { FilterFab } from "@/components/shell/filter-fab";
 import { BottomSheet } from "@/components/shell/bottom-sheet";
@@ -12,6 +11,10 @@ import type { SliderFiltersState } from "@/hooks/useSliderFilters";
 import { useLanguage } from "@/components/language-provider";
 
 interface FeedFilterSheetProps {
+    open: boolean;
+    onOpen: () => void;
+    onClose: () => void;
+    activeCount: number;
     sliders: SliderFiltersState;
     countryCode: string;
     onCountryChange: (code: string) => void;
@@ -25,6 +28,10 @@ interface FeedFilterSheetProps {
 }
 
 export function FeedFilterSheet({
+    open,
+    onOpen,
+    onClose,
+    activeCount,
     sliders,
     scope,
     onScopeChange,
@@ -36,16 +43,14 @@ export function FeedFilterSheet({
     onFilterSearch,
     filteredCount,
 }: FeedFilterSheetProps) {
-    const [open, setOpen] = useState(false);
     const { t } = useLanguage();
 
     return (
         <>
-            <FilterFab count={streamingProviders.length} onClick={() => setOpen(true)} aboveTabBar />
-            <BottomSheet open={open} onClose={() => setOpen(false)} ariaLabel={t("ui.filters")}>
-                <div className="flex items-center justify-between border-b border-border-2 px-5 pb-3">
-                    <span className="text-xs font-bold uppercase tracking-widest text-primary">SYS_CONSOLE</span>
-                    <div className="size-2 animate-pulse bg-primary" />
+            <FilterFab count={activeCount} onClick={onOpen} aboveTabBar />
+            <BottomSheet open={open} onClose={onClose} ariaLabel={t("ui.filters")}>
+                <div className="border-b border-border-2 px-5 pb-3 lg:pt-4">
+                    <span className="text-xs font-bold uppercase tracking-widest text-primary">{t("ui.filters")}</span>
                 </div>
                 <div className="overflow-y-auto px-5 py-5 pb-[calc(env(safe-area-inset-bottom)+24px)] text-xs">
                     <FilterForm
@@ -59,10 +64,9 @@ export function FeedFilterSheet({
                         onClearFilters={onClearFilters}
                         onFilterSearch={(params) => {
                             onFilterSearch(params);
-                            setOpen(false); // filtered view renders behind the sheet
+                            onClose(); // the filtered view renders behind the panel
                         }}
                         filteredCount={filteredCount}
-                        submitLabel={t("filters.apply")}
                     />
                 </div>
             </BottomSheet>

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useMutation } from "@tanstack/react-query";
 import { useUser } from "@clerk/nextjs";
 import { isAxiosError } from "axios";
@@ -9,12 +9,13 @@ import { Loader2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { QuickLook, QuickLookFilm } from "@/components/quick-look";
 import { useLanguage } from "@/components/language-provider";
-import { cn, genreLabel, localizedOverview, localizedTitle } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 import {
     intentToChips,
     Kbd,
     MagicBoxTitleResults,
     MagicBoxVibeResults,
+    searchToQuickLook,
     SUGGESTION_KEYS,
     type Chip,
     type SearchIntent,
@@ -26,10 +27,9 @@ const RECENTS_KEY = "vb_mb_recents";
 const MODE_KEY = "vb_mb_mode";
 const GUEST_MAX_QUERY = 140;
 
-export function MagicBox({ embedded = false, onClose, initialMode }: {
+export function MagicBox({ embedded = false, onClose }: {
     embedded?: boolean;
     onClose?: () => void;
-    initialMode?: "vibe" | "title";
 }) {
     const { isSignedIn } = useUser();
     const { language, t } = useLanguage();
@@ -60,11 +60,11 @@ export function MagicBox({ embedded = false, onClose, initialMode }: {
     useEffect(() => {
         try {
             setRecents(JSON.parse(localStorage.getItem(RECENTS_KEY) || "[]"));
-            const saved = initialMode ?? localStorage.getItem(MODE_KEY);
+            const saved = localStorage.getItem(MODE_KEY);
             if (saved === "title" || saved === "vibe") setModeState(saved);
         } catch {}
         inputRef.current?.focus();
-    }, [initialMode]);
+    }, []);
 
     useEffect(() => {
         if (mode !== "title") return;
@@ -104,7 +104,23 @@ export function MagicBox({ embedded = false, onClose, initialMode }: {
         onClose?.();
         router.push(href);
     }, [onClose, router]);
-    const openTitleResult = useCallback((r: TitleResult) => go(`/movie/${r.tmdb_id}`), [go]);
+    // QuickLook, not /movie/<id>: that page asks for an account.
+    const openTitleResult = useCallback((r: TitleResult) => setQuickLook({
+        tmdb_id: r.tmdb_id,
+        title: r.title,
+        title_es: r.title_es,
+        year: r.year,
+        overview: r.overview || undefined,
+        poster_url: r.poster_path,
+    }), []);
+    const closeQuickLook = useCallback(() => setQuickLook(null), []);
+
+    // QuickLook links to other pages, and the modal would stay on top of them.
+    const pathname = usePathname();
+    const openedOn = useRef(pathname);
+    useEffect(() => {
+        if (pathname !== openedOn.current) onClose?.();
+    }, [pathname, onClose]);
 
     const searchMutation = useMutation({
         mutationFn: async ({ text, cleared }: { text: string; cleared?: string[] }) => {
@@ -151,18 +167,12 @@ export function MagicBox({ embedded = false, onClose, initialMode }: {
         searchMutation.mutate({ text: query, cleared: nextCleared });
     };
 
-    const openResult = useCallback((r: SearchResult) => {
-        setQuickLook({
-            tmdb_id: r.movie_id,
-            title: localizedTitle(r, language),
-            year: r.year,
-            runtime: r.runtime,
-            overview: localizedOverview(r, language),
-            poster_url: r.poster_path,
-            q: r.vectorbox_score,
-            contextLine: r.ai_reason || (r.genres || []).slice(0, 3).map((g) => genreLabel(g, t)).join(" · ").toLowerCase() || undefined,
-        });
-    }, [language]);
+    // What was searched, not what is being typed now.
+    const searched = searchMutation.variables?.text ?? "";
+    const openResult = useCallback(
+        (r: SearchResult) => setQuickLook(searchToQuickLook(r, searched)),
+        [searched],
+    );
 
     useEffect(() => {
         if (quickLook) return;
@@ -260,7 +270,9 @@ export function MagicBox({ embedded = false, onClose, initialMode }: {
                     searching={titleSearching}
                     directorCard={directorCard}
                     results={titleResults}
-                    onSelectDirector={(name) => go(`/director/${encodeURIComponent(name)}`)}
+                    language={language}
+                    // The director's page asks for an account.
+                    onSelectDirector={isSignedIn ? (name) => go(`/director/${encodeURIComponent(name)}`) : undefined}
                     onSelectFilm={openTitleResult}
                     t={t}
                 />
@@ -319,7 +331,7 @@ export function MagicBox({ embedded = false, onClose, initialMode }: {
                 <span>{t("mb.powered")}</span>
             </div>
 
-            <QuickLook film={quickLook} context="magic" onClose={() => setQuickLook(null)} />
+            <QuickLook film={quickLook} onClose={closeQuickLook} />
         </div>
     );
 }

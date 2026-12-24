@@ -8,7 +8,7 @@ from models.database import User, Movie, UserRating
 from models.schemas import TokenResponse
 from services.import_reconcile import stale_movie_ids, untouched_rows
 from services.movie_service import MovieService
-from services.provider_service import ProviderService
+from services.provider_service import ProviderService, provider_names
 from services.rss_service import RSSService
 from services.scraper_service import ScraperService
 from services.tmdb_client import TMDBClient
@@ -611,8 +611,7 @@ async def get_group_recommendations(
         movie = movie_map.get(res["tmdb_id"])
         if not movie:
             return None
-        flat_providers = [p["provider_name"] for p in providers_map.get(movie.id, [])]
-        if wanted_providers and not any(p.lower() in wanted_providers for p in flat_providers):
+        if wanted_providers and not any(p["provider_name"].lower() in wanted_providers for p in providers_map.get(movie.id, [])):
             return None
         return {
             "movie": {
@@ -626,9 +625,10 @@ async def get_group_recommendations(
                 "vote_average": movie.vote_average,
                 "vectorbox_score": movie.vectorbox_score,
                 "title_es": movie.title_es,
+                "overview_es": movie.overview_es,
             },
             "similarity_score": res["score"],
-            "streaming_providers": flat_providers,
+            "streaming_providers": provider_names(providers_map.get(movie.id)),
             "watchlisted_by": watchlisted_by.get(res["tmdb_id"], []),
             "contributors": [
                 {"username": c["username"], "score": c["score"]}

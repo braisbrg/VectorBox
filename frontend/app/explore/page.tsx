@@ -1,19 +1,16 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import { Wordmark } from "@/components/ui/wordmark";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { FeedContainer } from "@/components/feed-container";
-import { api, type FeedItem } from "@/lib/api";
-import { useInspectorActions } from "@/hooks/useInspectorActions";
+import { api } from "@/lib/api";
 import { useQueryClient } from "@tanstack/react-query";
 import { scheduleFeedInvalidation } from "@/lib/feed-invalidation";
 import { useLanguage } from "@/components/language-provider";
 import { LanguageToggle } from "@/components/language-toggle";
-import { RightConsole } from "@/components/right-console";
-import { useSliderFilters } from "@/hooks/useSliderFilters";
-import { cn } from "@/lib/utils";
+import { QuickLook, feedItemToQuickLook, type QuickLookFilm } from "@/components/quick-look";
 
 function ExplorePageInner() {
     const { push } = useRouter();
@@ -22,12 +19,9 @@ function ExplorePageInner() {
     const queryClient = useQueryClient();
     const [userId, setUserId] = useState<number | null>(null);
     const [isReady, setIsReady] = useState(false);
-    const sliders = useSliderFilters();
 
-    // Inspector-only rail (like the watchlist): the DATA_INSPECTOR appears when a
-    // card's info is pressed and hides on close — no persistent filter console.
-    const [inspected, setInspected] = useState<{ movie: FeedItem; sectionId?: string } | null>(null);
-    const { loading: actionLoading, handleMarkWatched, handleReject } = useInspectorActions(() => setInspected(null));
+    const [inspected, setInspected] = useState<QuickLookFilm | null>(null);
+    const closeInspector = useCallback(() => setInspected(null), []);
 
     useEffect(() => {
         const initSession = async () => {
@@ -115,7 +109,7 @@ function ExplorePageInner() {
                 </div>
             </div>
 
-            <main className={cn("mx-auto w-full max-w-[1600px] flex-1 px-4 py-4", inspected && "lg:pr-80")}>
+            <main className="mx-auto w-full max-w-[1600px] flex-1 px-4 py-4">
                 <h1 className="sr-only">{t("explore.guest_feed")}</h1>
                 {!isReady ? (
                     <div className="flex items-center justify-center py-20">
@@ -128,9 +122,7 @@ function ExplorePageInner() {
                     <FeedContainer
                         userId={userId}
                         scope="global"
-                        onInspect={(movie, sectionId) => setInspected({ movie, sectionId })}
-                        inspected={inspected}
-                        onCloseInspect={() => setInspected(null)}
+                        onInspect={(movie, sectionId) => setInspected(feedItemToQuickLook(movie, sectionId))}
                     />
                 ) : (
                     <div className="space-y-4 py-20 text-center">
@@ -140,27 +132,7 @@ function ExplorePageInner() {
                 )}
             </main>
 
-            {/* Inspector-only rail (desktop, fixed) — shown only when a card is
-                inspected; the FeedContainer renders the inline inspector on mobile. */}
-            {inspected && (
-                <RightConsole
-                    sliders={sliders}
-                    selectedMovie={inspected.movie}
-                    selectedSectionId={inspected.sectionId}
-                    onCloseInspector={() => setInspected(null)}
-                    scope="global"
-                    onScopeChange={() => {}}
-                    countryCode="ES"
-                    onCountryChange={() => {}}
-                    streamingProviders={[]}
-                    onToggleProvider={() => {}}
-                    onClearFilters={() => {}}
-                    onMarkWatched={handleMarkWatched}
-                    onReject={handleReject}
-                    inspectorActionLoading={actionLoading}
-                    filteredCount={null}
-                />
-            )}
+            <QuickLook film={inspected} onClose={closeInspector} />
         </div>
     );
 }

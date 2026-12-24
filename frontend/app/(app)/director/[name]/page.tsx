@@ -10,21 +10,25 @@
 
 import { useState, use } from "react";
 import Image from "next/image";
-import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
 import { AcidError } from "@/components/ui/acid-error";
 import { Loader2 } from "lucide-react";
 import { useLanguage } from "@/components/language-provider";
-import { genreLabel } from "@/lib/utils";
+import { MovieCard } from "@/components/ui/movie-card";
+import { useShell } from "@/components/shell/shell-context";
+import { useWatchlist } from "@/hooks/useWatchlist";
+import { genreLabel, localizedTitle } from "@/lib/utils";
 
-import { getDirector, getTMDBImageUrl, DirectorSort } from "@/lib/api";
+import { getDirector, getTMDBImageUrl, DirectorFilm, DirectorSort } from "@/lib/api";
 
 export default function DirectorPage({ params }: { params: Promise<{ name: string }> }) {
     const { name } = use(params);
     const decoded = decodeURIComponent(name);
     const { t, language } = useLanguage();
     const [sort, setSort] = useState<DirectorSort>("popularity");
+    const { look } = useShell();
+    const { canSave, ready, saved, toggle, failedId } = useWatchlist();
 
     const { data, isLoading, error, refetch } = useQuery({
         // The bio is language-dependent, so the locale belongs in the key —
@@ -53,6 +57,18 @@ export default function DirectorPage({ params }: { params: Promise<{ name: strin
             </div>
         );
     }
+
+    const openFilm = (f: Omit<DirectorFilm, "genres" | "popularity"> & { genres?: string[] }) =>
+        look({
+            tmdb_id: f.tmdb_id,
+            title: f.title,
+            title_es: f.title_es,
+            year: f.year,
+            poster_url: f.poster_path,
+            q: f.vectorbox_score,
+            genres: f.genres,
+        });
+    const best = data.library?.best_unseen;
 
     return (
         <div className="mx-auto w-full max-w-6xl px-4 py-8">
@@ -99,7 +115,7 @@ export default function DirectorPage({ params }: { params: Promise<{ name: strin
                     {data.library.vs_your_avg !== null && (
                         <div className="font-mono text-[11px] text-fg-2">
                             <b className="font-display text-base font-normal text-primary">
-                                {data.library.vs_your_avg > 0 ? "+" : ""}{data.library.vs_your_avg}★
+                                {data.library.vs_your_avg > 0 ? "+" : ""}{data.library.vs_your_avg.toLocaleString(language)}★
                             </b>{" "}
                             {data.library.vs_your_avg >= 0 ? t("dir.above_you") : t("dir.below_you")}
                         </div>
@@ -111,17 +127,18 @@ export default function DirectorPage({ params }: { params: Promise<{ name: strin
                         </div>
                     )}
 
-                    {data.library.best_unseen && (
-                        <Link
-                            href={`/movie/${data.library.best_unseen.tmdb_id}`}
-                            className="group ml-auto flex items-baseline gap-2 font-mono text-[11px] text-fg-3 transition-colors hover:text-primary"
+                    {best && (
+                        <button
+                            type="button"
+                            onClick={() => openFilm(best)}
+                            className="group ml-auto flex flex-wrap items-baseline gap-2 text-left font-mono text-[11px] text-fg-3 transition-colors hover:text-primary"
                         >
                             <span className="eyebrow">{t("dir.next_up")}</span>
                             <b className="font-display font-normal text-fg group-hover:text-primary">
-                                {data.library.best_unseen.title}
+                                {localizedTitle(best, language)}
                             </b>
-                            {data.library.best_unseen.year && <span>{data.library.best_unseen.year}</span>}
-                        </Link>
+                            {best.year && <span>{best.year}</span>}
+                        </button>
                     )}
                 </div>
             )}
@@ -158,12 +175,14 @@ export default function DirectorPage({ params }: { params: Promise<{ name: strin
 
                 <div className="border border-border-2 bg-bg-2 p-3.5">
                     <div className="eyebrow mb-2">{t("dir.span")}</div>
-                    <span className="block font-display text-xl text-primary">
-                        {data.span ? `${data.span.from}–${data.span.to}` : "—"}
-                    </span>
+                    {data.span && (
+                        <span className="block font-display text-xl text-primary">
+                            {data.span.from}–{data.span.to}
+                        </span>
+                    )}
                     <p className="tiny mt-1">
                         {data.total} {t("dir.films_n")}
-                        {data.avg_score != null ? ` · ${data.avg_score} ${t("dir.avg_q")}` : ""}
+                        {data.avg_score != null ? ` · ${data.avg_score.toLocaleString(language)} ${t("dir.avg_q")}` : ""}
                     </p>
                 </div>
             </div>
@@ -186,38 +205,38 @@ export default function DirectorPage({ params }: { params: Promise<{ name: strin
                 ))}
             </div>
 
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
-                {data.films.map((f) => (
-                    <Link
-                        key={f.tmdb_id}
-                        href={`/movie/${f.tmdb_id}`}
-                        className="group flex flex-col gap-1.5"
-                    >
-                        <div className="relative aspect-[2/3] overflow-hidden border border-border-2 bg-bg-2">
-                            {f.poster_path ? (
-                                <Image
-                                    src={getTMDBImageUrl(f.poster_path, "w342") || ""}
-                                    alt={language === "es" && f.title_es ? f.title_es : f.title}
-                                    fill
-                                    sizes="(max-width:640px) 50vw, (max-width:1024px) 25vw, 16vw"
-                                    className="object-cover transition-[filter] duration-150 group-hover:brightness-110"
-                                />
-                            ) : (
-                                <div className="flex h-full items-center justify-center font-mono text-[11px] text-fg-3">
-                                    {f.title}
-                                </div>
-                            )}
+            {failedId !== null && (
+                <p role="alert" className="mb-3 font-mono text-[11px] text-danger">{t("ui.action_failed")}</p>
+            )}
+
+            {/* Columns follow the room there is: the side panel takes 420 px of a wide screen. */}
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-[repeat(auto-fill,minmax(140px,1fr))]">
+                {data.films.map((f) => {
+                    const state = data.library?.film_states?.[f.tmdb_id];
+                    return (
+                        <div key={f.tmdb_id} className="min-w-0">
+                            <MovieCard
+                                id={f.tmdb_id}
+                                title={f.title}
+                                title_es={f.title_es}
+                                posterPath={f.poster_path}
+                                year={f.year}
+                                vectorbox_score={f.vectorbox_score}
+                                onInspect={() => openFilm(f)}
+                                onToggleSave={canSave && ready ? toggle : undefined}
+                                isSaved={saved.has(f.tmdb_id)}
+                            />
+                            {state?.seen ? (
+                                <p className="font-mono text-[11px] text-primary">
+                                    {t("film.seen")}
+                                    {state.rating != null ? ` · ${state.rating.toLocaleString(language)}★` : ""}
+                                </p>
+                            ) : state?.is_watchlist ? (
+                                <p className="font-mono text-[11px] text-fg-3">{t("film.saved")}</p>
+                            ) : null}
                         </div>
-                        <div className="min-w-0">
-                            <p className="truncate font-mono text-[11px] text-fg">{language === "es" && f.title_es ? f.title_es : f.title}</p>
-                            <p className="font-mono text-[11px] text-fg-3">
-                                {[f.year, f.vectorbox_score != null ? `Q${Math.round(f.vectorbox_score)}` : null]
-                                    .filter(Boolean)
-                                    .join(" · ")}
-                            </p>
-                        </div>
-                    </Link>
-                ))}
+                    );
+                })}
             </div>
         </div>
     );

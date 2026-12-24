@@ -2,7 +2,8 @@
 
 // Pre-login landing: live showcase + /try search + /try/mlt handoff without personal data.
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useUser } from "@clerk/nextjs";
@@ -10,10 +11,14 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import { getShowcase, searchTry, TRY_MAX_QUERY, type ShowcaseFilm, type ShowcaseSlug } from "@/lib/api";
 import { MovieCard } from "@/components/ui/movie-card";
+import { searchToQuickLook } from "@/components/magic-box-results";
+import type { QuickLookFilm } from "@/components/quick-look";
 import { Wordmark } from "@/components/ui/wordmark";
 import { LanguageToggle } from "@/components/language-toggle";
 import { useLanguage } from "@/components/language-provider";
 import { cn } from "@/lib/utils";
+
+const QuickLook = dynamic(() => import("@/components/quick-look").then((mod) => mod.QuickLook), { ssr: false });
 
 // Each chip is a slug the backend already knows; a visitor cannot type one in.
 // That closed set is the whole security model of the showcase endpoint.
@@ -35,6 +40,9 @@ export function Landing() {
     const [own, setOwn] = useState<{ films: ShowcaseFilm[]; lowConf: boolean; degraded: boolean } | null>(null);
     const railRef = useRef<HTMLDivElement>(null);
     const [edges, setEdges] = useState({ left: false, right: false });
+    // Undefined until a film is first opened, so QuickLook is not downloaded before that.
+    const [look, setLook] = useState<QuickLookFilm | null>();
+    const closeLook = useCallback(() => setLook(null), []);
 
     useEffect(() => {
         if (isLoaded && isSignedIn) router.replace("/feed");
@@ -321,6 +329,7 @@ export function Landing() {
                                         year={f.year}
                                         runtime={f.runtime}
                                         vectorbox_score={f.vectorbox_score}
+                                        onInspect={() => setLook(searchToQuickLook(f, own ? search.variables : data?.query))}
                                     />
                                 </div>
                             ))}
@@ -387,6 +396,8 @@ export function Landing() {
                     </Link>
                 </nav>
             </footer>
+
+            {look !== undefined && <QuickLook film={look} onClose={closeLook} />}
         </main>
     );
 }

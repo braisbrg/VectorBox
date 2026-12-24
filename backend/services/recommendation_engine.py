@@ -20,9 +20,9 @@ from models.schemas import FeedSection, FeedItem
 from services.tmdb_client import TMDBClient
 from services.qdrant_service import QdrantService
 from services.clustering_service import ClusteringService, guarded_rewatch_bonus
-from services.provider_service import ProviderService
+from services.provider_service import ProviderService, provider_names
 from services.embedding_service import EmbeddingService
-from services.movie_factory import parse_iso_date
+from services.movie_factory import parse_iso_date, upcoming_release
 from services.movie_service import MovieService
 from services.trending_service import TrendingService
 from services.cache_service import get_shared_redis
@@ -301,7 +301,10 @@ class RecommendationEngine:
         filtered = [m for m in candidates if m.tmdb_id not in seen_ids and m.id not in excluded_ids][:10]
         if not filtered:
             return FeedSection(id="genre_fallback", title="Recommended for You", items=[])
-        items = await hydrate_feed_items(self, filtered, country, tmdb, provider_service=provider_service, seen_ids=seen_ids)
+        items = await hydrate_feed_items(
+            self, filtered, country, tmdb, provider_service=provider_service, seen_ids=seen_ids,
+            contributors_fn=lambda m: [{"type": "genre"}] if prefs else None,
+        )
         return FeedSection(id="genre_fallback", title="Recommended for You", items=items)
 
     async def create_feed_item(
@@ -313,30 +316,26 @@ class RecommendationEngine:
         if streaming_providers is None:
             streaming_providers = []
             if provider_service:
-                streaming_providers = [p["provider_name"] for p in await provider_service.get_providers(movie.id, country)]
+                streaming_providers = provider_names(await provider_service.get_providers(movie.id, country))
             elif providers_data := await tmdb.get_watch_providers(movie.tmdb_id, country):
-                streaming_providers = [p["provider_name"] for k in ("flatrate", "free") for p in providers_data.get(k) or ()]
+                streaming_providers = provider_names([p for k in ("flatrate", "free") for p in providers_data.get(k) or ()])
 
         final_score = None if score is None else normalize_film_similarity_score(score)
         contributors = list(contributors) if contributors else []
-        if not any(c.get("type") == "upcoming" for c in contributors):
-            raw_local = (movie.release_dates or {}).get(country.upper()) if country else None
-            local_date = parse_iso_date(raw_local) if raw_local else None
-            if local_date and local_date > date.today():
-                contributors.append({
-                    "type": "upcoming", "region": country.upper(), "release_date": local_date.isoformat(), "original_out": False,
-                })
+        if not any(c.get("type") == "upcoming" for c in contributors) and (release := upcoming_release(movie, country)):
+            contributors.append(release)
 
         return FeedItem(
             id=movie.tmdb_id, title=movie.title, poster_url=movie.poster_path,
             match_score=None if final_score is None else round(final_score, 0),
-            streaming_providers=list(set(streaming_providers)),
+            streaming_providers=streaming_providers,
             year=movie.year, runtime=movie.runtime, letterboxd_uri=movie.letterboxd_uri,
             rating=movie.vote_average, overview=movie.overview, contributors=contributors,
             vectorbox_score=movie.vectorbox_score, imdb_rating=movie.imdb_rating,
             metacritic_rating=movie.metacritic_rating, title_es=movie.title_es,
             overview_es=movie.overview_es, release_dates=movie.release_dates,
-            backdrop_url=movie.backdrop_path,
+            backdrop_url=movie.backdrop_path, letterboxd_rating=movie.letterboxd_rating,
+            genres=movie.genres or [], directors=movie.directors or [],
         )
 
     async def _rerank_with_mmr(
@@ -380,7 +379,7 @@ class RecommendationEngine:
         rows = (
             await db.execute(
                 library_rows(
-                    Movie.tmdb_id, Movie.title, Movie.year, Movie.genres,
+                    Movie.tmdb_id, Movie.title, Movie.title_es, Movie.year, Movie.genres,
                     Movie.overview, Movie.keywords, Movie.cinematic_description,
                 )
                 .where(
@@ -520,7 +519,7 @@ class RecommendationEngine:
                 score_by_id = {c["movie_id"]: c["score"] for c in mmr_results}
                 items = await hydrate_feed_items(
                     self, [c["movie"] for c in mmr_results], country, tmdb, provider_service=provider_service,
-                    contributors_fn=lambda m: [{"type": "anchor", "seed_title": anchor_movie.title, "seed_year": anchor_movie.year, "seed_rating": float(user_rating.rating or 0), "similarity": round(score_by_id[m.id], 3)}],
+                    contributors_fn=lambda m: [{"type": "anchor", "seed_title": anchor_movie.title, "seed_title_es": anchor_movie.title_es, "seed_year": anchor_movie.year, "seed_rating": float(user_rating.rating or 0), "similarity": round(score_by_id[m.id], 3)}],
                     seen_ids=seen_ids,
                 )
                 if items:
@@ -557,7 +556,7 @@ class RecommendationEngine:
         # UserRating.watched_date is TIMESTAMP WITHOUT TIME ZONE -> asyncpg requires naive UTC.
         cutoff = (now_utc - timedelta(days=REMEMBER_MIN_AGE_DAYS)).replace(tzinfo=None)
         rows = (await db.execute(
-            library_rows(Movie.tmdb_id, Movie.title, Movie.year, Movie.collection_id).where(
+            library_rows(Movie.tmdb_id, Movie.title, Movie.title_es, Movie.year, Movie.collection_id).where(
                 UserRating.user_id == user_id, UserRating.watched_date.is_not(None), UserRating.watched_date < cutoff,
                 or_(UserRating.rating >= 4.5, UserRating.is_liked.is_(True)),
                 or_(Movie.embedding_quality_score >= 0.25, Movie.embedding_quality_score.is_(None)),
@@ -659,7 +658,7 @@ class RecommendationEngine:
             return None
         items = await hydrate_feed_items(
             self, selected, country, tmdb, provider_service=provider_service, seen_ids=seen_ids,
-            contributors_fn=lambda m: [{"type": "anchor", "seed_title": contrib_meta[m.tmdb_id][1].title, "seed_year": contrib_meta[m.tmdb_id][1].year, "seed_rating": float(contrib_meta[m.tmdb_id][2].rating or 0), "similarity": round(contrib_meta[m.tmdb_id][0], 3)}],
+            contributors_fn=lambda m: [{"type": "anchor", "seed_title": contrib_meta[m.tmdb_id][1].title, "seed_title_es": contrib_meta[m.tmdb_id][1].title_es, "seed_year": contrib_meta[m.tmdb_id][1].year, "seed_rating": float(contrib_meta[m.tmdb_id][2].rating or 0), "similarity": round(contrib_meta[m.tmdb_id][0], 3)}],
         )
         return FeedSection(id="remember", title="From Your Vault", items=items) if items else None
 
@@ -868,7 +867,7 @@ class RecommendationEngine:
         providers_map = await ProviderService(db, tmdb).get_providers_batch(ids, country)
         names = {
             mid: available for mid in ids
-            if (available := [p["provider_name"] for p in providers_map.get(mid, []) if p["provider_id"] in streaming_providers])
+            if (available := provider_names([p for p in providers_map.get(mid, []) if p["provider_id"] in streaming_providers]))
         }
         chosen = list(names)[:20]
         movies = {m.id: m for m in (await db.execute(select(Movie).where(Movie.id.in_(chosen)))).scalars().all()} if chosen else {}
@@ -1079,20 +1078,8 @@ class RecommendationEngine:
                 tail = sorted(tail, key=lambda m: sims.get(m.tmdb_id, -1.0), reverse=True)
         candidates = [m for m in (headlines + tail)[:20] if m.tmdb_id not in seen_ids]
 
-        def _upcoming_contrib(movie):
-            local_date, us_date = _local_release(movie), movie.release_date_us
-            region, release_date, original_out = None, None, False
-            if local_date and local_date > today:
-                region, release_date = cc, local_date
-                original_out = cc != "US" and us_date is not None and us_date <= today
-            elif us_date and us_date > today:
-                region, release_date = "WW", us_date
-            elif us_date and not local_date:
-                region, original_out = cc, True
-            return [{
-                "type": "upcoming", "region": region, "original_out": original_out,
-                "release_date": release_date.isoformat() if release_date else None,
-            }]
-
-        items = await hydrate_feed_items(self, candidates, country, tmdb, provider_service=provider_service, contributors_fn=_upcoming_contrib, seen_ids=seen_ids)
+        items = await hydrate_feed_items(
+            self, candidates, country, tmdb, provider_service=provider_service, seen_ids=seen_ids,
+            contributors_fn=lambda m: [c for c in (upcoming_release(m, cc, today), {"type": "genre"} if user_genres else None) if c],
+        )
         return FeedSection(id="upcoming", title="On Your Radar", items=items) if items else FeedSection(id="upcoming", title="Coming Soon", items=[])

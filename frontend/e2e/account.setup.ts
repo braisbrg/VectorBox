@@ -49,7 +49,6 @@ setup("a guest's ratings follow them into their account", async ({ page }) => {
 
     const claimed = await (await claim).json();
     await page.waitForURL("**/feed**");
-    await page.getByRole("dialog").getByRole("button", { name: es.guide.got_it }).click();
     // Saved before any check, so the cleanup can run even if one fails.
     await page.context().storageState({ path: AUTH_FILE });
 

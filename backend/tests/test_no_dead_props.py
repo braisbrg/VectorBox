@@ -55,9 +55,17 @@ def _componentes():
 
 
 def test_hay_algo_que_analizar():
-    """Si el barrido no encuentra interfaces, el test de abajo pasa por vacío."""
-    total = sum(len(INTERFAZ.findall(p.read_text(encoding="utf-8"))) for p in _componentes())
-    assert total > 20, f"solo {total} interfaces *Props encontradas — ¿cambió la ruta?"
+    """Si el barrido no encuentra interfaces, el test de abajo pasa por vacío.
+
+    Hasta 2026-12-22 pedía «más de 20», y retirar cinco componentes lo puso en rojo con 19.
+    Ahora cada interfaz declarada tiene que haberse leído: también cae si la expresión
+    deja de reconocer alguna, que con el número pasaba en silencio.
+    """
+    fuentes = [p.read_text(encoding="utf-8") for p in _componentes()]
+    declaradas = [n for s in fuentes for n in re.findall(r"\binterface\s+(\w*Props)\b", s)]
+    leidas = [n for s in fuentes for n, _ in INTERFAZ.findall(s)]
+    assert "MovieCardProps" in leidas, "no aparece MovieCardProps — ¿cambió la ruta?"
+    assert leidas == declaradas, f"sin leer: {sorted(set(declaradas) - set(leidas))}"
 
 
 def test_ninguna_prop_declarada_se_queda_sin_leer():

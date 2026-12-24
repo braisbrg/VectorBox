@@ -29,7 +29,7 @@ MIN_FILMS_TO_COMPARE = 3
 
 # Split cache: public filmography/TMDB bio cached 6h (shared across users); personal `library` recomputed per user.
 DIRECTOR_CACHE_TTL = timedelta(hours=6)
-DIRECTOR_CACHE_VERSION = "v1"
+DIRECTOR_CACHE_VERSION = "v2"  # v2: by title means the title in the reader's language
 
 # Default to popularity so iconic films appear first.
 SORTS = {
@@ -124,7 +124,7 @@ def library_shape(rows: list, global_avg: Optional[float]) -> dict:
             else None
         ),
         "best_unseen": (
-            {"tmdb_id": best[0], "title": best[1], "year": best[2],
+            {"tmdb_id": best[0], "title": best[1], "title_es": best[16] if len(best) > 16 else None, "year": best[2],
              "poster_path": best[3], "vectorbox_score": best[4]}
             if best else None
         ),
@@ -193,11 +193,13 @@ async def _build_public(needle: str, sort: str, limit: int, offset: int,
         raise HTTPException(status_code=404, detail="Director not found")
 
     sort_key = sort if sort in SORTS else "popularity"
+    shown_title = lambda m: (m.title_es if lang == "es" else None) or m.title or ""
     attr_map = {
         "popularity": lambda m: (m.popularity is None, -(m.popularity or 0), m.title or ""),
         "year": lambda m: (m.year is None, -(m.year or 0), m.title or ""),
         "score": lambda m: (m.vectorbox_score is None, -(m.vectorbox_score or 0), m.title or ""),
-        "title": lambda m: (m.title or "",),
+        # Folded: "Él" and "¡Átame!" came after Z.
+        "title": lambda m: (_normalize_needle(shown_title(m)) or shown_title(m).casefold(), shown_title(m)),
     }
     sorted_movies = sorted(all_movies, key=attr_map[sort_key])
     rows = sorted_movies[offset:offset + limit]
@@ -257,7 +259,7 @@ async def _build_library(
                Movie.vectorbox_score, UserRating.rating, UserRating.is_watched,
                UserRating.is_watchlist, Movie.is_upcoming,
                Movie.release_date_es, Movie.release_date_us, Movie.release_date_ww,
-               Movie.vote_count, Movie.runtime, UserRating.is_liked, UserRating.is_rejected)
+               Movie.vote_count, Movie.runtime, UserRating.is_liked, UserRating.is_rejected, Movie.title_es)
         .outerjoin(UserRating, and_(
             UserRating.movie_id == Movie.id,
             UserRating.user_id == user_id,

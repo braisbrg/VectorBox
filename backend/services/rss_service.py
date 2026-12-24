@@ -19,6 +19,7 @@ from services.omdb_client import OMDbClient
 from services.embedding_service import EmbeddingService
 
 from services.movie_service import MovieService
+from utils.scoring import normalize_film_similarity_score
 
 logger = logging.getLogger(__name__)
 
@@ -542,11 +543,10 @@ class RSSService:
             return []
 
         fused = await self._fused_group_recommendations(
-            member_seeds, excluded_ids, watchlist_counts, user_data,
-            limit=limit, session_filters=session_filters, focus=focus,
+            member_seeds, excluded_ids, limit=limit, session_filters=session_filters, focus=focus,
         )
         if fused is not None:
-            return fused
+            return await self._with_member_match(fused, member_seeds)
 
         final_candidates = list(watchlist_candidates - excluded_ids)
         seen_cands = set(final_candidates)
@@ -578,17 +578,13 @@ class RSSService:
             if vnorm == 0:
                 continue
 
-            similarities = []
-            contributors = []
-            for u in user_data:
-                u_vec = u["vector"]
-                sim = float(np.dot(vec, u_vec) / (vnorm * (np.linalg.norm(u_vec) or 1.0)))
-                similarities.append(sim)
-                contributors.append({"username": u["username"], "score": max(0.0, sim)})
-
-            avg_sim = float(np.mean(similarities))
-            min_sim = float(np.min(similarities))
-            focus_sim = next((c["score"] for c in contributors if c["username"] == focus), None) if focus else None
+            by_member = {
+                u["username"]: float(np.dot(vec, u["vector"]) / (vnorm * (np.linalg.norm(u["vector"]) or 1.0)))
+                for u in user_data
+            }
+            avg_sim = float(np.mean(list(by_member.values())))
+            min_sim = min(by_member.values())
+            focus_sim = max(0.0, by_member[focus]) if focus in by_member else None
             final_score = focus_sim if focus_sim is not None else avg_sim
             wl_bonus = 0.03 if focus_sim is not None else 0.06
             if min_sim < 0.65:
@@ -596,26 +592,41 @@ class RSSService:
             if watchlist_counts.get(tmdb_id, 0) >= 2:
                 final_score += wl_bonus
 
-            scored_results.append({
-                "tmdb_id": tmdb_id,
-                "score": final_score,
-                "avg_sim": avg_sim,
-                "min_sim": min_sim,
-                "is_watchlist": tmdb_id in watchlist_candidates,
+            scored_results.append((final_score, tmdb_id))
+
+        scored_results.sort(key=lambda x: x[0], reverse=True)
+        return await self._with_member_match([tid for _, tid in scored_results[:limit]], member_seeds)
+
+    async def _with_member_match(self, ranked: List[int], member_seeds: List[Dict]) -> List[Dict]:
+        """How close each ranked film is to the closest film every member loved, 60..99 like "more like this".
+
+        Not to the member's average: random good films sit at 0.71 of it and the recommended ones at 0.73
+        (2026-12-23), so that figure said the same about any film.
+        """
+        loved = {m["username"]: m["loved"] for m in member_seeds if m.get("loved")}
+        vecs = await self._fetch_vectors_map(sorted(set(ranked).union(*loved.values())))
+        vecs = {tid: v / n for tid, v in vecs.items() if (n := float(np.linalg.norm(v))) > 0}
+        matrices = {name: np.asarray([vecs[t] for t in ids if t in vecs], dtype=np.float32) for name, ids in loved.items()}
+        results = []
+        for tid in ranked:
+            contributors = [
+                {"username": name, "score": round(normalize_film_similarity_score(float((mat @ vecs[tid]).max())))}
+                for name, mat in matrices.items() if tid in vecs and len(mat)
+            ]
+            results.append({
+                "tmdb_id": tid,
+                "score": round(sum(c["score"] for c in contributors) / len(contributors)) if contributors else None,
                 "contributors": contributors,
             })
-
-        scored_results.sort(key=lambda x: x["score"], reverse=True)
-        return scored_results[:limit]
+        return results
 
     ATTR_CAP = 30
 
     async def _fused_group_recommendations(
         self, member_seeds: List[Dict], excluded_ids: set,
-        watchlist_counts: Dict[int, int], user_data: Optional[List[Dict]] = None,
         limit: int = 50, session_filters: Optional[Dict] = None,
         focus: Optional[str] = None,
-    ) -> Optional[List[Dict]]:
+    ) -> Optional[List[int]]:
         """Fuse per-member ranked lists via Redis neighbour table (returns None to fall back to centroid)."""
         import json as _json
         import os as _os
@@ -732,52 +743,9 @@ class RSSService:
             logger.warning("[group-fusion] fusion produced nothing — falling back")
             return None
 
-        # The ORDER is the recommendation; `score` stays the real mean cosine so the
-        # UI keeps showing a similarity it can defend rather than a rank in disguise.
-        sims: Dict[int, List[tuple[str, float]]] = {}
-        vec_map = await self._fetch_vectors_map(ranked)
-        ranked_with_vec = [tid for tid in ranked if tid in vec_map]
-        if ranked_with_vec:
-            by_name = {u["username"]: u["vector"] for u in (user_data or [])}
-            centroid_entries: List[tuple[str, np.ndarray]] = []
-            for m in seeds:
-                c = by_name.get(m["username"])
-                if c is None:
-                    mv = await self._fetch_vectors(m["loved"][:50])
-                    if not mv:
-                        continue
-                    c = np.mean(mv, axis=0)
-                cnorm = float(np.linalg.norm(c))
-                if cnorm > 0:
-                    centroid_entries.append((m["username"], c / cnorm))
-            if centroid_entries:
-                c_mat = np.asarray([c for _, c in centroid_entries], dtype=np.float32)
-                v_mat = np.asarray([vec_map[tid] for tid in ranked_with_vec], dtype=np.float32)
-                v_norms = np.linalg.norm(v_mat, axis=1)
-                v_norms = np.where(v_norms > 0, v_norms, 1.0)
-                sim_mat = (v_mat / v_norms[:, None]) @ c_mat.T
-                names = [name for name, _ in centroid_entries]
-                for tid, row in zip(ranked_with_vec, sim_mat):
-                    sims[tid] = [(name, float(s)) for name, s in zip(names, row)]
-
         logger.info("[group-fusion] %d members, %d seeds, pool %d -> %d films",
                     len(seeds), len(wanted), len(pool), len(ranked))
-        results = []
-        for tid in ranked:
-            pairs = sims.get(tid) or []
-            member_sims = [s for _, s in pairs]
-            results.append({
-                "tmdb_id": tid,
-                "score": float(np.mean(member_sims)) if member_sims else 0.0,
-                "avg_sim": float(np.mean(member_sims)) if member_sims else 0.0,
-                "min_sim": float(np.min(member_sims)) if member_sims else 0.0,
-                "is_watchlist": watchlist_counts.get(tid, 0) > 0,
-                "contributors": [
-                    {"username": uname, "score": float(max(0.0, s))}
-                    for uname, s in pairs
-                ],
-            })
-        return results
+        return ranked
 
     async def _fetch_vectors_map(self, tmdb_ids: List[int]) -> Dict[int, np.ndarray]:
         """Fetch Qdrant dense vectors keyed by tmdb_id to preserve exact caller ordering."""

@@ -791,10 +791,10 @@ async def autocomplete_search(
     tmdb_rows = tmdb_rows[: (5 if director_rows else 8)]
 
     tmdb_ids = [m["id"] for m in tmdb_rows]
-    directors_by_id: dict = {}
+    known: dict = {}
     if tmdb_ids:
-        rows = await db.execute(select(Movie.tmdb_id, Movie.directors).where(Movie.tmdb_id.in_(tmdb_ids)))
-        directors_by_id = {tid: (d[0] if d else None) for tid, d in rows.all()}
+        rows = await db.execute(select(Movie.tmdb_id, Movie.directors, Movie.title_es).where(Movie.tmdb_id.in_(tmdb_ids)))
+        known = {tid: (d[0] if d else None, es) for tid, d, es in rows.all()}
 
     director_card = None
     if _names_one_director([mv.directors for mv in director_rows], lower) and director_rows:
@@ -813,10 +813,11 @@ async def autocomplete_search(
             logger.warning("TMDB person lookup failed for %r: %s", person_name, e)
         director_card = {"name": person_name, "film_count": total or 0, "profile_path": profile_path}
 
-    def _to_item(tmdb_id: int, title: str, year: Optional[int], poster_path: Optional[str], overview: str, director: Optional[str]) -> Dict:
+    def _to_item(tmdb_id: int, title: str, year: Optional[int], poster_path: Optional[str], overview: str, director: Optional[str], title_es: Optional[str]) -> Dict:
         return {
             "tmdb_id": tmdb_id,
             "title": title,
+            "title_es": title_es,
             "year": year,
             "poster_path": poster_path,
             "overview": overview,
@@ -829,7 +830,7 @@ async def autocomplete_search(
         tmdb_out.append(_to_item(
             m["id"], m["title"],
             int(m["release_date"][:4]) if m.get("release_date") else None,
-            m.get("poster_path"), m.get("overview", ""), directors_by_id.get(m["id"]),
+            m.get("poster_path"), m.get("overview", ""), *known.get(m["id"], (None, None)),
         ))
     for mv in director_rows:
         if mv.tmdb_id in seen or len(tmdb_out) + len(director_out) >= 12:
@@ -837,7 +838,7 @@ async def autocomplete_search(
         seen.add(mv.tmdb_id)
         director_out.append(_to_item(
             mv.tmdb_id, mv.title, mv.year, mv.poster_path, mv.overview or "",
-            mv.directors[0] if mv.directors else None,
+            mv.directors[0] if mv.directors else None, mv.title_es,
         ))
 
     films = (director_out + tmdb_out) if director_card else (tmdb_out + director_out)

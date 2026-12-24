@@ -6,11 +6,23 @@ export function cn(...inputs: ClassValue[]) {
     return twMerge(clsx(inputs));
 }
 
-export function fmtRuntime(m?: number | null, compact = false): string | null {
-    if (!m) return compact ? "TBA" : null;
-    if (compact) return m >= 60 ? `${Math.floor(m / 60)}H${String(m % 60).padStart(2, "0")}` : `${m}M`;
-    return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`;
+/** The one way a film's length is written. 0 means "not known", so it writes nothing. */
+export function fmtRuntime(m?: number | null): string | null {
+    if (!m) return null;
+    return [m >= 60 && `${Math.floor(m / 60)}h`, m % 60 > 0 && `${m % 60}m`].filter(Boolean).join(" ");
 }
+
+/** An outside rating always carries its base: a 4 beside an 8 reads as the same scale. */
+export function fmtScore(value: number, base: 5 | 10 | 100, language: string): string {
+    const digits = base === 100 ? 0 : 1;
+    return `${value.toLocaleString(language, { minimumFractionDigits: digits, maximumFractionDigits: digits })}/${base}`;
+}
+
+/** How close two films are, on the one scale the reader sees: "88 %". */
+export const fmtPct = (n: number, language: string) => (n / 100).toLocaleString(language, { style: "percent" });
+
+/** "Joel Coen y Ethan Coen": a film by two people names both. */
+export const joinNames = (names: string[], language: string) => new Intl.ListFormat(language).format(names);
 
 export function localizedTitle(item: { title: string; title_es?: string | null }, language: string): string {
     return language === "es" && item.title_es ? item.title_es : item.title;
@@ -25,22 +37,6 @@ export function localizedOverview(
 
 export function roundedQ(score?: number | null): number | null {
     return score != null && score > 0 ? Math.round(score) : null;
-}
-
-const CONTRIBUTOR_LABELS: Record<string, string> = {
-    "Semantic Match": "hero.label_semantic",
-    "Director/Actor You Follow": "hero.label_auteur",
-    "Crowd Signal": "hero.label_crowd",
-    "Critically acclaimed, under the radar": "hero.label_gems",
-    "In your watchlist": "hero.label_watchlist",
-    "Outside your comfort zone": "hero.label_wildcard",
-    "High quality discovery": "hero.label_quality",
-};
-
-/** The API labels its signals in English; a label with a name in it ("Leaving Netflix") passes through. */
-export function contributorLabel(label: string | undefined, t: (key: string) => string): string | undefined {
-    const key = label && CONTRIBUTOR_LABELS[label];
-    return key ? t(key) : label;
 }
 
 /** TMDB's genre name is the value the filters use; this is how it reads. */
@@ -60,19 +56,46 @@ export function localizeFields<T>(data: T, language: string): T {
     ) as T;
 }
 
-/** Poster badge and detail line of a film about to open or to leave a service. */
-export function releaseText(c: Contributor, t: (key: string) => string, language: string): { badge: string; note?: string } | undefined {
-    if (c.type !== "upcoming" && c.type !== "leaving_soon") return undefined;
-    const day = c.release_date
-        ? new Date(c.release_date).toLocaleDateString(language === "es" ? "es" : "en-GB", { day: "numeric", month: "short", timeZone: "UTC" })
-        : undefined;
+/** "Estados Unidos", or "EE. UU." on a badge: how a country code reads. */
+export const regionName = (code: string, language: string, style: "long" | "short" = "long") =>
+    new Intl.DisplayNames(language, { type: "region", style }).of(code) ?? code;
+
+/** Not out anywhere yet: it has no audience to score it, and nobody can have seen it. */
+export const isUnreleased = (c?: Contributor | null) => c?.type === "upcoming" && !c.out_in;
+
+/** Badge and sentence of a film about to open or to leave a service. `country` is the reader's own. */
+export function releaseText(
+    c: Contributor | null | undefined,
+    t: (key: string) => string,
+    language: string,
+    country: string,
+): { badge: string; note: string } | undefined {
+    if (c?.type !== "upcoming" && c?.type !== "leaving_soon") return undefined;
+    const date = c.release_date ? new Date(c.release_date) : null;
+    const write = (o: Intl.DateTimeFormatOptions) => date?.toLocaleDateString(language === "es" ? "es" : "en-GB", { ...o, timeZone: "UTC" }) ?? "";
+    const day = write({ day: "numeric", month: "long", ...(date?.getUTCFullYear() !== new Date().getUTCFullYear() && { year: "numeric" }) });
+    const say = (key: string, vars: Record<string, string>) => t(key).replace(/\{(\w+)\}/g, (_, k: string) => vars[k] ?? "");
+
     if (c.type === "leaving_soon") {
         const n = c.days_left ?? 0;
-        const when = n === 0 ? t("release.leaves_today") : n === 1 ? t("release.leaves_tomorrow") : t("release.days_left").replace("{n}", String(n));
-        return { badge: `${c.service} · ${n === 0 ? t("release.today") : `${n}D`}`, note: `${when} · ${day}` };
+        const vars = { x: (c.service ?? "").toLowerCase(), n: String(n), d: day };
+        return {
+            badge: say(n === 0 ? "release.badge_last_day" : n === 1 ? "release.badge_one_day" : "release.badge_days", vars),
+            note: say(n === 0 ? "release.leaves_today" : n === 1 ? "release.leaves_tomorrow" : "release.leaves_in", vars),
+        };
     }
-    const region = c.region ?? "";
-    if (day) return { badge: `${region} · ${day}`, note: c.original_out ? t("release.original_out") : undefined };
-    if (c.original_out) return { badge: t("release.no_date").replace("{x}", region), note: t("release.unconfirmed").replace("{x}", region) };
-    return { badge: t("release.soon") };
+
+    const region = c.region ?? country;
+    const out = c.out_in ? say("release.already_out", { x: regionName(c.out_in, language) }) : "";
+    const noDateHere = say("release.no_date", { x: regionName(country, language) });
+    if (!date) return out ? { badge: t("release.badge_no_date"), note: `${out} ${noDateHere}` } : { badge: t("release.soon"), note: t("release.undated") };
+    // "25 Dec" next to a film a year away would read as this one.
+    const far = date.getTime() - Date.now() > 300 * 24 * 60 * 60 * 1000;
+    const short = write(far ? { month: "short", year: "numeric" } : { day: "numeric", month: "short" });
+    const on = say("release.on", { d: day, x: regionName(region, language) });
+    const abroad = region !== country;
+    return {
+        badge: abroad ? `${regionName(region, language, "short")} ${short}` : say("release.badge_on", { d: short }),
+        note: [on, out, abroad && noDateHere].filter(Boolean).join(" "),
+    };
 }

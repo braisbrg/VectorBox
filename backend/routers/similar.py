@@ -17,7 +17,7 @@ from models.database import Movie
 from services.qdrant_service import QdrantService
 from services.tmdb_client import TMDBClient
 from services.embedding_service import EmbeddingService
-from services.provider_service import ProviderService
+from services.provider_service import ProviderService, provider_names
 from services.clustering_service import _unit_vec
 from services.recommendation_engine import movie_quality_gate
 from utils.scoring import normalize_film_similarity_score
@@ -267,7 +267,7 @@ async def get_similar_movies(
         for movie in recommendations:
             internal_id = tmdb_to_internal.get(movie["movie_id"])
             movie["streaming_providers"] = (
-                [p["provider_name"] for p in providers_map.get(internal_id, [])][:3]
+                provider_names(providers_map.get(internal_id))[:3]
                 if internal_id
                 else []
             )
@@ -419,7 +419,7 @@ async def get_similar_multi(
         raw_score = score_by_id.get(rid)
         norm_score = round(normalize_film_similarity_score(raw_score)) if raw_score is not None else None
         payload = _serialize_similar_movie(by_id[rid], norm_score)
-        payload["streaming_providers"] = [p["provider_name"] for p in providers_map.get(by_id[rid].id, [])][:3]
+        payload["streaming_providers"] = provider_names(providers_map.get(by_id[rid].id))[:3]
         recs.append(payload)
 
     return {

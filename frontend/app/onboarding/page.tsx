@@ -5,11 +5,13 @@ import { Wordmark } from "@/components/ui/wordmark";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@clerk/nextjs";
 import { m, AnimatePresence } from "framer-motion";
+import dynamic from "next/dynamic";
 import Image from "next/image";
 import Link from "next/link";
-import { Star } from "lucide-react";
 import { getTMDBImageUrl, api } from "@/lib/api";
-import { cn, fmtRuntime, genreLabel, roundedQ } from "@/lib/utils";
+import { cn, fmtRuntime, fmtScore, genreLabel, localizedOverview, localizedTitle } from "@/lib/utils";
+import { QBadge } from "@/components/film-parts";
+import type { QuickLookFilm } from "@/components/quick-look";
 import { useLanguage } from "@/components/language-provider";
 import { AcidError } from "@/components/ui/acid-error";
 import {
@@ -22,8 +24,10 @@ import {
     type Signal,
 } from "@/components/onboarding/onboarding-parts";
 
+const QuickLook = dynamic(() => import("@/components/quick-look").then((mod) => mod.QuickLook), { ssr: false });
+
 export default function OnboardingCarouselPage() {
-    const { t } = useLanguage();
+    const { t, language } = useLanguage();
     const router = useRouter();
     const { isSignedIn } = useAuth();
 
@@ -50,6 +54,13 @@ export default function OnboardingCarouselPage() {
     const [moreStopped, setMoreStopped] = useState(false);
     const [saveFailed, setSaveFailed] = useState(false);
     const [page, setPage] = useState(1);
+    // Undefined until a film is first opened, so QuickLook is not downloaded before that.
+    const [look, setLook] = useState<QuickLookFilm | null>();
+    const closeLook = useCallback(() => setLook(null), []);
+    const openLook = useCallback(
+        (movie: OnboardingMovie) => setLook({ ...movie, poster_url: movie.poster_path, q: movie.vectorbox_score }),
+        [],
+    );
     const isMounted = useRef(true);
 
     useEffect(() => {
@@ -216,15 +227,16 @@ export default function OnboardingCarouselPage() {
         };
     }, [searchQuery]);
 
-    const handlersRef = useRef({ handleRate, handleSkip, handleUndo, openSearch, closeSearch, searchOpen, showSelection });
+    const handlersRef = useRef({ handleRate, handleSkip, handleUndo, openSearch, closeSearch, searchOpen, showSelection, looking: !!look });
     useEffect(() => {
-        handlersRef.current = { handleRate, handleSkip, handleUndo, openSearch, closeSearch, searchOpen, showSelection };
+        handlersRef.current = { handleRate, handleSkip, handleUndo, openSearch, closeSearch, searchOpen, showSelection, looking: !!look };
     });
     useEffect(() => {
         const handler = (e: KeyboardEvent) => {
             const target = e.target;
             const h = handlersRef.current;
-            if (h.showSelection) return;
+            // The rating keys must not act on a card while another film is being read.
+            if (h.showSelection || h.looking) return;
             if (h.searchOpen) {
                 if (e.key === "Escape") { e.preventDefault(); h.closeSearch(); }
                 return;
@@ -315,7 +327,6 @@ export default function OnboardingCarouselPage() {
         );
     }
 
-    const qBadge = currentMovie ? roundedQ(currentMovie.vectorbox_score) : null;
     const runtimeStr = currentMovie ? fmtRuntime(currentMovie.runtime) : null;
 
     return (
@@ -366,7 +377,7 @@ export default function OnboardingCarouselPage() {
                 </div>
             </header>
 
-            <main className="relative z-10 mx-auto grid max-w-7xl grid-cols-1 gap-8 px-4 py-4 md:py-8 lg:grid-cols-[1fr_340px]">
+            <main className="relative z-10 mx-auto grid max-w-7xl grid-cols-1 gap-8 px-4 py-4 md:py-8 wide:grid-cols-[1fr_340px]">
                 <div>
                     <div className="mb-4 space-y-2.5 lg:hidden">
                         {coldStart && (
@@ -412,13 +423,19 @@ export default function OnboardingCarouselPage() {
                                             className="poster-art relative aspect-[2/3] w-full overflow-hidden border border-border-2"
                                         >
                                             {currentMovie.poster_path ? (
-                                                <Image src={getTMDBImageUrl(currentMovie.poster_path, "w500")} alt={currentMovie.title} fill sizes="(max-width: 768px) 104px, 180px" className="object-cover" priority />
+                                                <Image src={getTMDBImageUrl(currentMovie.poster_path, "w500")} alt="" fill sizes="(max-width: 768px) 104px, 180px" className="object-cover" priority />
                                             ) : (
                                                 <div className="flex size-full items-center justify-center font-display text-3xl tracking-[0.1em] text-fg/5">VBX</div>
                                             )}
-                                            {qBadge != null && (
-                                                <span className="absolute right-0 top-0 bg-primary px-[7px] py-[3px] font-display text-[11px] font-bold leading-none text-primary-ink">Q{qBadge}</span>
-                                            )}
+                                            <QBadge score={currentMovie.vectorbox_score} />
+                                            {/* The title is the keyboard's way in; this one is for the pointer. */}
+                                            <button
+                                                type="button"
+                                                tabIndex={-1}
+                                                aria-hidden
+                                                onClick={() => openLook(currentMovie)}
+                                                className="absolute inset-0 z-10 border-2 border-transparent transition-colors hover:border-primary"
+                                            />
                                         </m.div>
                                     </AnimatePresence>
                                 </div>
@@ -427,15 +444,16 @@ export default function OnboardingCarouselPage() {
                                     <AnimatePresence mode="wait">
                                         <m.div key={currentMovie.tmdb_id} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -10 }} transition={{ duration: 0.2 }} className="space-y-2 md:space-y-3.5">
                                             <div>
-                                                <h2 className="font-display text-lg uppercase leading-tight tracking-[-0.01em] text-fg md:text-3xl">{currentMovie.title}</h2>
+                                                <h2 className="font-display text-lg uppercase leading-tight tracking-[-0.01em] text-fg md:text-3xl">
+                                                    <button type="button" aria-haspopup="dialog" onClick={() => openLook(currentMovie)} className="text-left uppercase transition-colors hover:text-primary">
+                                                        {localizedTitle(currentMovie, language)}
+                                                    </button>
+                                                </h2>
                                                 <div className="mt-1.5 flex items-center gap-3 font-mono text-xs text-fg-3 md:mt-2">
                                                     {currentMovie.year && <span>{currentMovie.year}</span>}
                                                     {runtimeStr && <span>{runtimeStr}</span>}
-                                                    {currentMovie.vote_average && (
-                                                        <span className="flex items-center gap-1 text-fg-2">
-                                                            <Star className="size-3 fill-current" />
-                                                            {currentMovie.vote_average.toFixed(1)}
-                                                        </span>
+                                                    {!!currentMovie.vote_average && (
+                                                        <span className="text-fg-2">{fmtScore(currentMovie.vote_average, 10, language)} TMDB</span>
                                                     )}
                                                 </div>
                                             </div>
@@ -444,8 +462,8 @@ export default function OnboardingCarouselPage() {
                                                     {currentMovie.genres.map((g) => <span key={g} className="chip">{genreLabel(g, t)}</span>)}
                                                 </div>
                                             )}
-                                            {currentMovie.overview && (
-                                                <p className="line-clamp-2 font-mono text-xs leading-relaxed text-fg-2 md:line-clamp-4 md:text-sm">{currentMovie.overview}</p>
+                                            {localizedOverview(currentMovie, language) && (
+                                                <p className="line-clamp-2 font-mono text-xs leading-relaxed text-fg-2 md:line-clamp-4 md:text-sm">{localizedOverview(currentMovie, language)}</p>
                                             )}
                                         </m.div>
                                     </AnimatePresence>
@@ -567,8 +585,11 @@ export default function OnboardingCarouselPage() {
                 ratings={ratings}
                 onClose={closeSearch}
                 onRate={handleSearchRate}
+                onLook={openLook}
                 t={t}
             />
+
+            {look !== undefined && <QuickLook film={look} onClose={closeLook} />}
         </div>
     );
 }

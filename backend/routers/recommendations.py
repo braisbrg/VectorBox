@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, BackgroundTasks
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import case, desc, func, or_, select
-from typing import List, Optional, Dict
+from typing import List, Literal, Optional, Dict
 import random
 import logging
 
@@ -21,10 +21,11 @@ from services.explain_service import (
     why_library_query as _why_library_query,
 )
 from services.mood_axes import QUADRANTS
+from services.movie_factory import upcoming_release
 from services.tmdb_client import TMDBClient
 from services.qdrant_service import QdrantService
 from services.feed_service import FeedService
-from services.provider_service import ProviderService, es_ruido
+from services.provider_service import ProviderService, es_ruido, provider_names
 from services.recommendation_engine import runtime_at_most
 from services.cache_service import get_shared_redis, scan_and_delete
 from services.user_library import get_excluded_movie_ids, get_movie_by_tmdb_or_404, hydrate_feed_items
@@ -225,6 +226,20 @@ async def watchlist_roulette(
     return items[0]
 
 
+@router.get("/watchlist/ids", response_model=List[int])
+@limiter.limit("60/minute")
+async def get_watchlist_ids(
+    request: Request,
+    current_user: TokenResponse = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """TMDB ids of every saved film: tells each card whether it is already on the list."""
+    return list((await db.execute(
+        select(Movie.tmdb_id).join(UserRating, Movie.id == UserRating.movie_id)
+        .where(*_watchlist_where(current_user.user_id, include_watched=True))
+    )).scalars().all())
+
+
 @router.get("/watchlist/index")
 @limiter.limit("30/minute")
 async def get_watchlist_index(
@@ -244,13 +259,14 @@ async def get_watchlist_index(
     )).all()
     items = []
     for m, is_watched, provs in rows:
-        clean_provs = [p for p in (provs or []) if p.get("provider_name") and not es_ruido(p.get("provider_name"))]
+        clean_provs = [p for p in (provs or []) if not es_ruido(p.get("provider_name"))]
         items.append({
             "id": m.tmdb_id, "title": m.title, "title_es": m.title_es, "year": m.year, "runtime": m.runtime,
             "genres": m.genres or [], "directors": m.directors or [], "poster_url": m.poster_path,
-            "vectorbox_score": m.vectorbox_score, "streaming_providers": [p["provider_name"] for p in clean_provs],
+            "vectorbox_score": m.vectorbox_score, "streaming_providers": provider_names(clean_provs),
             "streaming_provider_ids": [p["provider_id"] for p in clean_provs if p.get("provider_id") is not None],
             "is_watched": bool(is_watched), "overview": m.overview, "overview_es": m.overview_es,
+            "contributors": [r] if (r := upcoming_release(m, country_code)) else [],
         })
     return {"items": items}
 
@@ -264,6 +280,7 @@ async def get_watchlist(
     limit: int = Query(20, ge=1, le=100),
     country_code: str = Query("ES", pattern=r"^[A-Za-z]{2}$"),
     sort_by: str = "date_added",
+    lang: Literal["en", "es"] = Query("en"),
     runtime_min: Optional[int] = None,
     runtime_max: Optional[int] = None,
     year_min: Optional[int] = None,
@@ -291,7 +308,8 @@ async def get_watchlist(
     if sort_by == "date_added":
         stmt = stmt.order_by(UserRating.watchlist_rank.asc().nulls_last(), Movie.id.desc())
     elif sort_by == "title":
-        stmt = stmt.order_by(Movie.title)
+        shown_title = func.coalesce(func.nullif(Movie.title_es, ""), Movie.title) if lang == "es" else Movie.title
+        stmt = stmt.order_by(func.lower(shown_title), Movie.id)
     elif sort_by == "rating":
         stmt = stmt.order_by(Movie.vectorbox_score.desc().nulls_last())
 
@@ -441,14 +459,14 @@ async def get_rejected_movies(
     """List all movies the user has marked as 'Not Interested'."""
     rows = (
         await db.execute(
-            select(Movie.tmdb_id, Movie.title, Movie.year, Movie.poster_path)
+            select(Movie.tmdb_id, Movie.title, Movie.title_es, Movie.year, Movie.poster_path)
             .join(UserRating, Movie.id == UserRating.movie_id)
             .where(UserRating.user_id == current_user.user_id, UserRating.is_rejected.is_(True))
             .order_by(UserRating.created_at.desc())
         )
     ).all()
     return [
-        {"tmdb_id": r.tmdb_id, "title": r.title, "year": r.year, "poster_path": r.poster_path}
+        {"tmdb_id": r.tmdb_id, "title": r.title, "title_es": r.title_es, "year": r.year, "poster_path": r.poster_path}
         for r in rows
     ]
 
@@ -511,9 +529,8 @@ def _web_watches_query(user_id: int, *, ascending: bool):
     order = UserRating.created_at.asc() if ascending else UserRating.created_at.desc()
     return (
         select(
-            Movie.tmdb_id, Movie.title, Movie.year,
+            Movie.tmdb_id, Movie.title, Movie.title_es, Movie.year,
             Movie.letterboxd_uri, Movie.poster_path,
-            UserRating.created_at,
         )
         .join(UserRating, Movie.id == UserRating.movie_id)
         .where(UserRating.user_id == user_id)
@@ -536,11 +553,10 @@ async def list_web_watches(
         {
             "tmdb_id": r.tmdb_id,
             "title": r.title,
+            "title_es": r.title_es,
             "year": r.year,
             "letterboxd_uri": r.letterboxd_uri,
             "poster_path": r.poster_path,
-            "watched_date": r.created_at.date().isoformat() if r.created_at else None,
-            "logged_at": r.created_at.date().isoformat() if r.created_at else None,
         }
         for r in rows
     ]

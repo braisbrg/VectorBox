@@ -1,14 +1,15 @@
 "use client";
 
 import { m, AnimatePresence } from "framer-motion";
-import { getLetterboxdUrl, getWildcardRecommendation, getHiddenGemsRecommendation, rejectMovie, markWatched, rerollCluster, type FeedItem } from "@/lib/api";
+import { getWildcardRecommendation, getHiddenGemsRecommendation, rejectMovie, markWatched, rerollCluster, type FeedItem } from "@/lib/api";
 import { RefreshCw, ChevronLeft, ChevronRight, ChevronDown } from "lucide-react";
 import { useRef, useState, useEffect, useCallback } from "react";
 import { MovieCard } from "@/components/ui/movie-card";
-import { cn } from "@/lib/utils";
+import { cn, isUnreleased } from "@/lib/utils";
 import { useLanguage } from "@/components/language-provider";
 import { useQueryClient } from "@tanstack/react-query";
-import { scheduleFeedInvalidation } from "@/lib/feed-invalidation";
+import { useWatchlist } from "@/hooks/useWatchlist";
+import { invalidateFilm, scheduleFeedInvalidation } from "@/lib/feed-invalidation";
 
 interface MovieCarouselProps {
     title: string;
@@ -24,23 +25,21 @@ interface MovieCarouselProps {
 }
 
 export function MovieCarousel({ title, items, sectionId, type, titlePrefix, priority = false, onInspect, onReject, heroId }: MovieCarouselProps) {
-    const isUpcomingRow = sectionId === "upcoming";
     const scrollContainerRef = useRef<HTMLDivElement>(null);
     const isMounted = useRef(true);
-    const [rerollFailed, setRerollFailed] = useState(false);
+    const [failed, setFailed] = useState(false);
     const [localItems, setLocalItems] = useState<FeedItem[]>(items);
-    const [localTitle, setLocalTitle] = useState<string>(title);
     const [isRerolling, setIsRerolling] = useState(false);
     const [collapsed, setCollapsed] = useState(false);
     const [rejectingIds, setRejectingIds] = useState<Set<number>>(new Set());
     const [watchedIds, setWatchedIds] = useState<Set<number>>(new Set());
     const { t } = useLanguage();
     const queryClient = useQueryClient();
+    const { canSave, ready, saved, toggle, failedId } = useWatchlist();
 
     useEffect(() => {
         setLocalItems(items);
-        setLocalTitle(title);
-    }, [items, title]);
+    }, [items]);
 
     useEffect(() => {
         isMounted.current = true;
@@ -63,8 +62,10 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
                 return prev.filter((item) => item.id !== tmdbId);
             });
             setPending((prev) => new Set(prev).add(tmdbId));
+            setFailed(false);
             try {
                 await apiCall(tmdbId);
+                invalidateFilm(queryClient, tmdbId);
                 // Coalesce rapid clicks into one /feed refetch via the shared 3s debounce.
                 if (isMounted.current) scheduleFeedInvalidation(queryClient);
                 onReject?.(tmdbId);
@@ -72,6 +73,7 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
                 console.error("Card action failed:", error);
                 // Put back only this film: others may have been dismissed meanwhile.
                 const back = removed;
+                if (isMounted.current) setFailed(true);
                 if (isMounted.current && back) {
                     setLocalItems((prev) => (prev.some((i) => i.id === tmdbId) ? prev : prev.toSpliced(back.index, 0, back.item)));
                 }
@@ -106,7 +108,7 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
     const handleReroll = async () => {
         if (isRerolling) return;
         setIsRerolling(true);
-        setRerollFailed(false);
+        setFailed(false);
         try {
             const fetcher = isWildcard
                 ? getWildcardRecommendation
@@ -114,11 +116,10 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
             const newSection = await fetcher();
             if (newSection && isMounted.current) {
                 setLocalItems(newSection.items);
-                setLocalTitle(newSection.title);
             }
         } catch (error) {
             console.error("Failed to reroll:", error);
-            if (isMounted.current) setRerollFailed(true);
+            if (isMounted.current) setFailed(true);
         } finally {
             if (isMounted.current) setIsRerolling(false);
         }
@@ -152,7 +153,7 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
                             <ChevronDown className={cn("size-4 transition-transform", collapsed && "-rotate-90")} />
                         </button>
                         {titlePrefix}
-                        <h2 className="font-display text-lg uppercase tracking-tight text-fg md:text-xl">{localTitle}</h2>
+                        <h2 className="font-display text-lg uppercase tracking-tight text-fg md:text-xl">{title}</h2>
                         {showReroll && (
                             <button
                                 onClick={handleReroll}
@@ -172,13 +173,13 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
                                 onClick={async () => {
                                     if (isRerolling) return;
                                     setIsRerolling(true);
-                                    setRerollFailed(false);
+                                    setFailed(false);
                                     try {
                                         await rerollCluster();
                                         await queryClient.invalidateQueries({ queryKey: ["feed"] });
                                     } catch (error) {
                                         console.error("Failed to reroll cluster:", error);
-                                        if (isMounted.current) setRerollFailed(true);
+                                        if (isMounted.current) setFailed(true);
                                     } finally {
                                         if (isMounted.current) setIsRerolling(false);
                                     }
@@ -193,7 +194,7 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
                                 [ REROLL ]
                             </button>
                         )}
-                        {rerollFailed && <span role="alert" className="font-mono text-[11px] text-danger">{t("ui.action_failed")}</span>}
+                        {(failed || localItems.some((i) => i.id === failedId)) && <span role="alert" className="font-mono text-[11px] text-danger">{t("ui.action_failed")}</span>}
                     </div>
                     {!collapsed && (
                         <div className="hidden gap-2 md:flex">
@@ -230,13 +231,13 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
                                     year={movie.year}
                                     runtime={movie.runtime}
                                     contributors={movie.contributors}
-                                    href={getLetterboxdUrl(movie.id)}
                                     priority={priority && idx < 4}
                                     vectorbox_score={movie.vectorbox_score}
-                                    hudRight={sectionId === "popular_letterboxd" && movie.letterboxd_rating != null ? `★ ${movie.letterboxd_rating.toFixed(1)}` : undefined}
                                     onInspect={inspectById}
-                                    onReject={isUpcomingRow ? undefined : handleReject}
-                                    onMarkWatched={isUpcomingRow ? undefined : handleMarkWatched}
+                                    onToggleSave={canSave && ready ? toggle : undefined}
+                                    isSaved={saved.has(movie.id)}
+                                    onReject={movie.contributors?.some(isUnreleased) ? undefined : handleReject}
+                                    onMarkWatched={movie.contributors?.some(isUnreleased) ? undefined : handleMarkWatched}
                                     isRejecting={rejectingIds.has(movie.id)}
                                     isMarkingWatched={watchedIds.has(movie.id)}
                                 />

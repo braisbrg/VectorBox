@@ -110,6 +110,8 @@ export interface FeedItem {
     letterboxd_rating?: number;
     release_dates?: Record<string, string>;
     backdrop_url?: string | null;
+    genres?: string[];
+    directors?: string[];
 }
 
 export interface FeedSection {
@@ -164,8 +166,10 @@ export interface GroupRecommendation {
         vote_average?: number;
         vectorbox_score?: number | null;
         title_es?: string;
+        overview_es?: string;
     };
-    similarity_score: number;
+    /** 60–99 on the film-to-film scale, like `contributors[].score`; null when nobody could be compared. */
+    similarity_score: number | null;
     streaming_providers: string[];
     /** DB members who already have this film watchlisted (agreement matrix). */
     watchlisted_by: string[];
@@ -284,6 +288,7 @@ export const getWatchlist = (
     countryCode: string = "ES",
     filters: {
         sort_by?: string;
+        lang?: string;
         runtime_min?: number;
         runtime_max?: number;
         year_min?: number;
@@ -307,6 +312,9 @@ export const getWatchlist = (
     return getJson("/api/recommendations/watchlist", { params });
 };
 
+/** Every saved film, by TMDB id. Read it through `useWatchlist`. */
+export const getWatchlistIds = (): Promise<number[]> => getJson("/api/recommendations/watchlist/ids");
+
 export interface WatchlistIndexItem {
     id: number;
     title: string;
@@ -322,6 +330,7 @@ export interface WatchlistIndexItem {
     is_watched: boolean;
     overview?: string;
     overview_es?: string;
+    contributors: Contributor[];
 }
 
 export const getWatchlistIndex = (
@@ -344,6 +353,7 @@ export const rejectMovie = (tmdbId: number): Promise<{ status: string; tmdb_id: 
 export interface RejectedMovie {
     tmdb_id: number;
     title: string;
+    title_es?: string | null;
     year?: number;
     poster_path?: string;
 }
@@ -362,9 +372,12 @@ export const rerollCluster = (): Promise<void> => postJson("/api/recommendations
 export interface WhyAnchor {
     tmdb_id: number;
     title: string;
+    title_es?: string | null;
     year?: number;
     rating?: number;
     weight: number;
+    /** Closer to the film than two random films are: only then may a text say they are alike. */
+    alike: boolean;
     reason: string;
     watch_count?: number;
     watched_date?: string | null;
@@ -374,6 +387,7 @@ export interface WhyAnchor {
 export interface WhyNeighbor {
     tmdb_id: number;
     title: string;
+    title_es?: string | null;
     year?: number;
     dist: number;
     poster_url?: string | null;
@@ -394,6 +408,7 @@ export interface WhyQualityBreakdown {
 export interface WhyBreakdown {
     tmdb_id: number;
     title: string;
+    title_es?: string | null;
     year?: number;
     runtime?: number;
     director?: string | null;
@@ -402,7 +417,7 @@ export interface WhyBreakdown {
     trident: { vibe: number; auteur: number; crowd: number };
     signals_present?: { vibe: boolean; auteur: boolean; crowd: boolean };
     quality_breakdown?: WhyQualityBreakdown;
-    anti_vector_warning?: { cosine: number; closest_title: string; closest_tmdb_id: number } | null;
+    anti_vector_warning?: { cosine: number; closest_title: string; closest_title_es?: string | null; closest_tmdb_id: number } | null;
     anchors: WhyAnchor[];
     neighbors: WhyNeighbor[];
     cluster?: { id: number; name: string; movie_count: number; avg_rating: number } | null;
@@ -454,7 +469,10 @@ export interface MovieDetail {
     letterboxd_vote_count?: number | null;
     title_es?: string;
     overview_es?: string;
-    streaming_providers?: string[];
+    /** Null when it could not be found out, which is not the same as nowhere. */
+    streaming_providers?: string[] | null;
+    /** Where and when it opens, if it has not yet. */
+    release?: Contributor | null;
     /** Decisión previa de este usuario. null sin sesión o fuera de catálogo. */
     user_state?: MovieUserState | null;
 }
@@ -481,6 +499,7 @@ export interface SimilarMovie {
     similarity_score: number | null;
     vectorbox_score?: number | null;
     overview?: string;
+    overview_es?: string;
     title_es?: string;
 }
 
@@ -544,8 +563,8 @@ export interface ProfileAggregates {
     top_actor?: string | null;
     top_genres?: string[];
     /** Taste-card defining films — loved (≥4★/liked), highest first. */
-    defining_films?: { tmdb_id: number; title: string; year?: number; poster_url?: string | null }[];
-    recently_rated: { tmdb_id: number; title: string; year?: number; poster_url?: string | null; rating?: number; q?: number | null }[];
+    defining_films?: { tmdb_id: number; title: string; title_es?: string | null; year?: number; poster_url?: string | null }[];
+    recently_rated: { tmdb_id: number; title: string; title_es?: string | null; year?: number; poster_url?: string | null; rating?: number; q?: number | null }[];
 }
 
 export const getMyProfile = (): Promise<ProfileAggregates> => getJson("/api/users/me/profile");
@@ -558,6 +577,7 @@ export const unrateFilm = (tmdbId: number): Promise<void> => deleteJson(`/api/us
 export interface StatsFilm {
     tmdb_id: number;
     title: string;
+    title_es?: string | null;
     year?: number | null;
 }
 
@@ -728,6 +748,7 @@ export interface DirectorPage {
         best_unseen: {
             tmdb_id: number;
             title: string;
+            title_es?: string | null;
             year?: number | null;
             poster_path?: string | null;
             vectorbox_score?: number | null;

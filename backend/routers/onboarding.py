@@ -84,6 +84,8 @@ class OnboardingMovie(BaseModel):
     runtime: Optional[int] = None
     original_language: Optional[str] = None
     vectorbox_score: Optional[float] = None
+    title_es: Optional[str] = None
+    overview_es: Optional[str] = None
 
 
 def _apply_diversity_filters(candidates: List[Movie], limit: int) -> List[Movie]:
@@ -138,6 +140,8 @@ def _movie_to_dict(movie: Movie) -> dict:
         runtime=movie.runtime,
         original_language=movie.original_language,
         vectorbox_score=movie.vectorbox_score,
+        title_es=movie.title_es,
+        overview_es=movie.overview_es,
     ).model_dump()
 
 
