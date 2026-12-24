@@ -13,16 +13,16 @@
         "profile": "Profile"
     },
     "sections": {
-        "available_now": "Available Now",
-        "popular_letterboxd": "Trending on Letterboxd",
+        "available_now": "In Your Watchlist, on Your Services",
+        "popular_letterboxd": "Popular on Letterboxd This Week",
         "because_you_watched": "Because you watched...",
         "niche_picks": "Niche Picks",
         "hidden_gems": "Hidden Gems",
-        "upcoming": "On Your Radar",
+        "upcoming": "Upcoming Releases for You",
         "leaving_soon": "Leaving Your Services",
         "auteur": "From Your Favorite Directors",
-        "cult_actor": "Cast Picks",
-        "remember": "From Your Vault",
+        "cult_actor": "With Your Favorite Actors",
+        "remember": "Like Your Old Favorites",
         "wildcard": "Outside Your Comfort Zone",
         "group_vibe": "Group Sync",
         "picked_for_you": "Picked For You",
@@ -61,7 +61,7 @@
         "groups": "Enter Letterboxd or VectorBox handles to find films that fit everyone.",
         "watchlist": "Your saved films, filterable by streaming availability.",
         "you": "Your taste profile, interactive 2-D vector map, and viewing stats.",
-        "magic_box": "Search by vibe, mood, director or era in plain language from the top bar (⌘K).",
+        "magic_box": "Search by vibe, mood, director or era in plain language from the top bar (Ctrl K, or ⌘K on a Mac).",
         "got_it": "Got it!"
     },
     "settings": {
@@ -98,7 +98,7 @@
         "migrating": "Getting your profile ready…",
         "already": "already have an account · sign in",
         "try_guest": "try guest mode →",
-        "signin_sub": "welcome back. ⌘K is one shortcut away."
+        "signin_sub": "welcome back. Ctrl K opens the Magic Box."
     },
     "onboarding": {
         "init_required": "Initialization Required",
@@ -131,7 +131,6 @@
         "loading_recs": "Loading recommendations",
         "manage_sections": "manage sections",
         "show_section": "Show {title}",
-        "next_cluster": "Show next cluster",
         "watchlist_title": "watchlist",
         "upcoming": "upcoming",
         "filters": "filters",
@@ -195,7 +194,8 @@
         "scroll_left": "Scroll carousel left",
         "scroll_right": "Scroll carousel right",
         "more_info": "More information",
-        "reroll_wildcard": "Reroll wildcard recommendations",
+        "reroll_wildcard": "Other films outside your comfort zone",
+        "reroll_theme": "Another theme",
         "reroll_random": "Get new random picks",
         "profile": "Profile",
         "expand_sidebar": "Expand sidebar",
@@ -261,7 +261,9 @@
         "cta_import": "Import Letterboxd ZIP",
         "cta_rate": "Rate films",
         "data_incomplete": "DATA_INCOMPLETE",
-        "data_incomplete_body": "Your data import seems to have been interrupted. Please upload your Letterboxd export again to fix your profile."
+        "data_incomplete_body": "Your data import seems to have been interrupted. Please upload your Letterboxd export again to fix your profile.",
+        "more_rows": "show {n} more rows",
+        "fewer_rows": "show fewer rows"
     },
     "wl": {
         "load_more": "load more",
@@ -572,14 +574,14 @@
         "region": "region",
         "region_note": "Determines the provider catalog and release windows.",
         "active_providers": "active providers",
-        "active_providers_note": "Powers Available Now & Leaving Soon, persists to your account, and pre-selects the right-rail filter picker.",
+        "active_providers_note": "Without them, the rows for your watchlist on your services and for what is leaving them do not appear. Saved to your account and applied to the feed's filters.",
         "shorts": "short films",
         "shorts_note": "Films of 40 minutes or less are left out of your feed by default — they score like features but don't watch like them. They stay searchable and keep working in your watchlist and history either way.",
         "shorts_label": "include shorts in my feed",
         "undo_rejection": "Undo rejection",
         "relink": "re-link letterboxd account →",
         "providers_none": "no filter — showing all services",
-        "providers_active": "{n} active · used by Available Now, Leaving Soon, and optional feed filtering",
+        "providers_active": "{n} active",
         "delete_title": "delete account",
         "delete_note": "Permanently deletes your VectorBox profile, ratings, clusters, provider selections, and upload records, and signs you out. To delete your Clerk authentication record itself, use Clerk account settings or email vectorbox.app@proton.me.",
         "delete_cta": "delete my account",
@@ -787,17 +789,17 @@
         "liked_sub": "positive signal"
     },
     "sec_info": {
-        "picked_for_you": "The films your taste vector ranks highest right now — the trident engine's top picks.",
+        "picked_for_you": "The ten that fit you best right now, from what you rate highly, who made it and what people who share your favourites watch.",
         "because_you_watched": "Recommendations drawn from a specific film you rated highly (4★+).",
-        "niche_picks": "A rotating evocative theme, filtered to genre-coherent, well-rated films.",
-        "hidden_gems": "Critically loved films with a small audience that you likely missed.",
-        "wildcard": "An unexpected pick outside your usual clusters — discovery over precision.",
+        "niche_picks": "One theme at a time, a new one with each refresh, chosen by genre, tone and subject. It is the same for everyone, minus what you have seen.",
+        "hidden_gems": "Very high scores and under 100,000 votes on both IMDb and Letterboxd.",
+        "wildcard": "Good films drawn at random from outside your three most-watched genres.",
         "available_now": "Films from your watchlist currently streaming on your providers.",
         "popular_letterboxd": "This week's most-watched films on Letterboxd, with their community rating.",
-        "auteur": "More from a director you rate highly.",
-        "cult_actor": "More featuring an actor who keeps appearing in your favourites.",
-        "upcoming": "Unreleased films matched to your taste, with their release date.",
-        "remember": "Rediscover films like the favorites you loved over a year ago, without recency decay.",
+        "auteur": "What you have not seen by the directors you rate highest.",
+        "cult_actor": "More with the actors who keep appearing in your favourites. No documentaries.",
+        "upcoming": "What opens in your country in the next six months, by date: first what is on your watchlist, then the most awaited and the closest to your favourites.",
+        "remember": "Films you have not seen, like the ones you loved more than a year ago.",
         "group_vibe": "Films that fit everyone in a group.",
         "leaving_soon": "Titles leaving your selected streaming services soon."
     },
@@ -864,7 +866,9 @@
         "above_you": "above your average",
         "below_you": "below your average",
         "in_watchlist": "in your watchlist",
-        "next_up": "best you're missing"
+        "next_up": "best you're missing",
+        "acts_in": "films in the cast",
+        "costars": "often with"
     },
     "mood": {
         "prompt": "tonight I want",

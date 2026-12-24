@@ -9,7 +9,7 @@ import { m, AnimatePresence } from "framer-motion";
 import { Check, Loader2, X } from "lucide-react";
 import { getLetterboxdUrl, getMovieDetail, getTMDBImageUrl, markWatched, rejectMovie, type FeedItem } from "@/lib/api";
 import type { Contributor } from "@/types/feed";
-import { Providers, QBadge, Ratings, type Line } from "@/components/film-parts";
+import { People, Providers, QBadge, Ratings, type Line } from "@/components/film-parts";
 import { FilmReason } from "@/components/film-reason";
 import { useShellCountry } from "@/components/shell/shell-context";
 import { useLanguage } from "@/components/language-provider";
@@ -17,7 +17,7 @@ import { useDialogA11y } from "@/hooks/useDialogA11y";
 import { useIsDesktop } from "@/hooks/useIsDesktop";
 import { useWatchlist } from "@/hooks/useWatchlist";
 import { invalidateFilm, scheduleFeedInvalidation } from "@/lib/feed-invalidation";
-import { cn, fmtRuntime, genreLabel, isUnreleased, joinNames, localizedOverview, localizedTitle, regionName, releaseText } from "@/lib/utils";
+import { cn, fmtRuntime, genreLabel, isUnreleased, localizedOverview, localizedTitle, regionName, releaseText } from "@/lib/utils";
 
 /** What the screen already knows of the film: it shows at once, and the rest arrives with the detail. */
 export interface QuickLookFilm {
@@ -98,6 +98,8 @@ function Film({ film, titleId, onClose }: { film: QuickLookFilm; titleId: string
         language,
     );
     const directors = film.directors?.length ? film.directors : (detail?.directors ?? []);
+    const [directedBefore, directedAfter] = t("film.by").split("{x}");
+    const [castBefore, castAfter] = t("film.with").split("{x}");
     const genres = film.genres?.length ? film.genres : (detail?.genres ?? []);
     const meta = [film.year ?? detail?.year, fmtRuntime(film.runtime || detail?.runtime), genres.slice(0, 2).map((g) => genreLabel(g, t)).join(", ")].filter(Boolean);
     const backdrop = film.backdrop_url ?? detail?.backdrop_path;
@@ -136,7 +138,9 @@ function Film({ film, titleId, onClose }: { film: QuickLookFilm; titleId: string
                         <div className="min-w-0 flex-1">
                             <h2 id={titleId} className="text-balance break-words font-display text-lg uppercase leading-tight tracking-tight text-fg">{title}</h2>
                             {meta.length > 0 && <p className="mt-1">{meta.join(" · ")}</p>}
-                            {directors.length > 0 && <Directed names={directors} />}
+                            {directors.length > 0 && (
+                                <p>{directedBefore}<b className="font-semibold text-fg"><People role="director" names={directors} linked={canSave} onNavigate={onClose} /></b>{directedAfter}</p>
+                            )}
                             {state?.is_watched && (
                                 <p className="mt-1 inline-flex items-center gap-1 text-primary">
                                     <Check size={12} /> {t("film.seen")}
@@ -183,7 +187,7 @@ function Film({ film, titleId, onClose }: { film: QuickLookFilm; titleId: string
 
                     {overview && <p>{overview}</p>}
                     {!!detail?.cast?.length && (
-                        <p className="text-fg-3">{t("film.with").replace("{x}", joinNames(detail.cast.slice(0, 3), language))}</p>
+                        <p className="text-fg-3">{castBefore}<People role="actor" names={detail.cast.slice(0, 3)} linked={canSave} onNavigate={onClose} />{castAfter}</p>
                     )}
                     {state?.review?.trim() && (
                         <div className="border border-border-2 bg-bg-3 px-3 py-2.5">
@@ -236,13 +240,6 @@ function Film({ film, titleId, onClose }: { film: QuickLookFilm; titleId: string
             </div>
         </>
     );
-}
-
-/** "de Joel Coen y Ethan Coen". */
-export function Directed({ names }: { names: string[] }) {
-    const { t, language } = useLanguage();
-    const [before, after] = t("film.by").split("{x}");
-    return <p>{before}<b className="font-semibold text-fg">{joinNames(names, language)}</b>{after}</p>;
 }
 
 /** One film, without leaving the page: a panel beside it on a wide screen, a sheet over it on a phone. */

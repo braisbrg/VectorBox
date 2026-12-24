@@ -79,13 +79,14 @@ All signals merge through RRF, then pass through a sigmoid quality weighting on 
 |---|---|
 | Because You Watched | Semantic neighbours of a scored anchor from your history |
 | Picked For You | Trident RRF fusion of vibe, auteur, and crowd signals |
-| Niche Picks | One of 9 rotating global themes with curated filters |
-| Hidden Gems | High-quality discoveries with low popularity |
+| Niche Picks | One of 9 rotating global themes, chosen by genre, tone (mood axes) and subject (keywords) |
+| Hidden Gems | Very high quality and under 100,000 votes on both IMDb and Letterboxd |
 | From Your Favorite Directors | Director-driven recommendations |
-| Cast Picks | Actor-driven recommendations |
-| Popular on Letterboxd | Scraped trending list with real ★ ratings, filtered against your history |
-| Available Now | Unwatched watchlist items on your streaming providers |
-| On Your Radar | Personalized upcoming releases (country-aware release badges) |
+| With Your Favorite Actors | Actor-driven recommendations, documentaries aside |
+| Popular on Letterboxd This Week | Scraped trending list with real ★ ratings, filtered against your history |
+| In Your Watchlist, on Your Services | Unwatched watchlist items on your streaming providers |
+| Upcoming Releases for You | What opens in your country in the next six months: your watchlist, then the most awaited and the closest to your favourites |
+| Like Your Old Favorites | Unseen films like the ones you loved over a year ago |
 | Leaving Soon | Films about to leave a streaming service (urgent first, then by quality) |
 | Outside Your Comfort Zone | Films from genres you don't usually watch |
 | Random Picks | Serendipity row |

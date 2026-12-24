@@ -335,3 +335,50 @@ async def test_similar_movies_tmdb_fallback_handles_list_and_skips_upcoming_db_r
         )
     assert [r["movie_id"] for r in out["recommendations"]] == [7777]
     bg.add_task.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_watchlist_film_about_to_leave_shows_in_the_row_above_the_fold(monkeypatch):
+    """2026-12-24: "Leaving" went under "more rows" and won the film over the watchlist row, so 5 films of one
+    account's list would have left their services out of sight."""
+    from services import feed_service
+
+    def row(sid, *items):
+        return AsyncMock(return_value=FeedSection(id=sid, title=sid, items=list(items)))
+
+    notice = {"type": "leaving_soon", "days_left": 3}
+    svc = FeedService()
+    for method in ("popular_on_letterboxd", "hybrid_picks", "because_you_watched", "hidden_gems", "niche_picks", "remember", "wildcard"):
+        monkeypatch.setattr(svc, f"get_{method}_section", AsyncMock(return_value=None))
+    monkeypatch.setattr(svc, "get_available_now_section", row(
+        "available_now", FeedItem(id=1, title="Stays", contributors=[{"type": "watchlist"}]), FeedItem(id=2, title="Leaves", contributors=[{"type": "watchlist"}])))
+    svc.engine = MagicMock(
+        _get_anti_vector=AsyncMock(return_value=None), get_upcoming_section=AsyncMock(return_value=None),
+        get_leaving_soon_section=row("leaving_soon", FeedItem(id=2, title="Leaves", contributors=[notice]), FeedItem(id=3, title="Other", contributors=[notice])))
+    session = MagicMock(__aenter__=AsyncMock(return_value=AsyncMock()), __aexit__=AsyncMock(return_value=False))
+    monkeypatch.setattr(feed_service, "AsyncSessionLocal", lambda: session)
+    monkeypatch.setattr(feed_service, "_get_cached_section", AsyncMock(return_value=None))
+    monkeypatch.setattr(feed_service, "_cache_section", AsyncMock())
+    monkeypatch.setattr(feed_service, "ProviderService", lambda *_: None)
+    monkeypatch.setattr(feed_service, "RecommendationService", lambda *_, **__: MagicMock(
+        get_auteur_section=AsyncMock(return_value=None), get_cult_actor_section=AsyncMock(return_value=None)))
+
+    feed = await svc.get_main_feed(1, "ES", [8], tmdb=None, qdrant=None, redis_client=object())
+    rows = {s.id: s.items for s in feed.feed}
+    assert [i.id for i in rows["available_now"]] == [2, 1]
+    assert notice in rows["available_now"][0].contributors
+    assert [i.id for i in rows["leaving_soon"]] == [3]
+
+
+def test_because_you_watched_changes_every_day_and_never_repeats_a_saga():
+    """2026-12-24: the row started from the same film until the library changed, and the first three anchors of
+    one account were the three Dune films."""
+    from services.recommendation_engine import anchors_of_the_day
+
+    sagas = [10, 10, 10, None, 20, None, None, 30, None, None, None, None, None]
+    scored = [(1 - i / 100, None, SimpleNamespace(tmdb_id=i, collection_id=c)) for i, c in enumerate(sagas)]
+    days = [[m.tmdb_id for _, _, m in anchors_of_the_day(scored, day)] for day in range(10)]
+    assert [d[0] for d in days] == [0, 3, 4, 5, 6] * 2
+    # A day whose film gives nothing falls to the next one: the ten are always there.
+    assert all(sorted(d) == [0, 3, 4, 5, 6, 7, 8, 9, 10, 11] for d in days)
+    assert anchors_of_the_day([], 3) == []

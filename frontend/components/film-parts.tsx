@@ -2,8 +2,24 @@
 
 // How a film's facts are written, once: every card, panel and page takes them from here.
 
+import Link from "next/link";
 import { useLanguage } from "@/components/language-provider";
+import type { PersonRole } from "@/lib/api";
 import { cn, fmtScore, roundedQ } from "@/lib/utils";
+
+/** "Joel Coen y Ethan Coen", each name leading to its page. That page asks for an account: a visitor gets plain names. */
+export function People({ role, names, linked, onNavigate }: { role: PersonRole; names: string[]; linked: boolean; onNavigate?: () => void }) {
+    const { language } = useLanguage();
+    return new Intl.ListFormat(language).formatToParts(names).map((part, i) =>
+        part.type === "element" && linked ? (
+            <Link key={i} href={`/${role}/${encodeURIComponent(part.value)}`} onClick={onNavigate} className="text-fg underline decoration-border-2 underline-offset-4 transition-colors hover:text-primary hover:decoration-primary">
+                {part.value}
+            </Link>
+        ) : (
+            part.value
+        ),
+    );
+}
 
 /** Our own quality score on a poster. Yellow is kept for the best (90 and up). */
 export function QBadge({ score, inline }: { score?: number | null; /** In a list, off the poster. */ inline?: boolean }) {

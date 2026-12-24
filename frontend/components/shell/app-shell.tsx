@@ -59,9 +59,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
     // Sidebar V2: persist collapse + auto-collapse below 1200px (handoff).
     useEffect(() => {
-        const stored = localStorage.getItem("vb_sidebar_collapsed");
         const mq = window.matchMedia("(max-width: 1199px)");
-        const apply = () => setSidebarCollapsed(mq.matches ? true : stored === "true");
+        const apply = () => setSidebarCollapsed(mq.matches || localStorage.getItem("vb_sidebar_collapsed") === "true");
         apply();
         mq.addEventListener("change", apply);
         return () => mq.removeEventListener("change", apply);

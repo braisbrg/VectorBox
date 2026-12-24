@@ -61,25 +61,30 @@ DEFAULT_SECTION_TTL = 3600
 
 MIN_FILTERED_SECTION_ITEMS = 3
 FILTERED_ROW_CAPS = {"picked_for_you": 10, "because_you_watched": 15, "hidden_gems": 10}
+# The chart brings 72 films; the other rows hold 10 to 20.
+ROW_CAPS = {"popular_letterboxd": 20}
+# The page shows the first five and folds the rest (FIRST_ROWS in feed-container.tsx):
+# the reader's own first, what is the same for everyone after.
 DISPLAY_ORDER = (
-    "popular_letterboxd",
     "picked_for_you",
+    "available_now",
     "because_you_watched",
-    "leaving_soon",
-    "hidden_gems",
-    "niche_picks",
     "upcoming",
+    "hidden_gems",
+    "popular_letterboxd",
+    "leaving_soon",
+    "niche_picks",
     "auteur",
     "cult_actor",
     "remember",
     "wildcard",
-    "available_now",
 )
 # Dedup priority puts personalised rows ahead of popular charts so trending titles
 # never steal slots from `picked_for_you` or skew `get_cached_rank`.
 DEDUP_ORDER = (
     "picked_for_you",
     "because_you_watched",
+    "available_now",
     "remember",
     "hidden_gems",
     "leaving_soon",
@@ -88,7 +93,6 @@ DEDUP_ORDER = (
     "niche_picks",
     "wildcard",
     "upcoming",
-    "available_now",
     "popular_letterboxd",
 )
 
@@ -310,7 +314,7 @@ class FeedService:
     async def get_hidden_gems_section(self, user_id: int, db: AsyncSession, tmdb: TMDBClient, seen_ids: Set[int], country: str, provider_service: ProviderService = None, **kw) -> FeedSection:
         return await self.engine.get_hidden_gems_section(user_id, db, tmdb, seen_ids, country, provider_service, **kw)
 
-    @safe_execution(fallback_return=FeedSection(id="available_now", title="Available on Your Services", items=[]))
+    @safe_execution(fallback_return=FeedSection(id="available_now", title="In Your Watchlist, on Your Services", items=[]))
     async def get_available_now_section(self, user_id: int, db: AsyncSession, tmdb: TMDBClient, seen_ids: Set[int], country: str, streaming_providers: List[int]) -> FeedSection:
         return await self.engine.get_available_now_section(user_id, db, tmdb, seen_ids, country, streaming_providers)
 
@@ -388,7 +392,7 @@ class FeedService:
                         ctx.anti_vector = await self.engine._get_anti_vector(user_id, session, qdrant)
                     if {"picked_for_you", "remember"} & missed:
                         ctx.min_vbs = await resolve_user_min_vbs(session, user_id)
-                    if ({"hidden_gems", "upcoming"} & missed) and hasattr(self.engine, "_user_center_vector") and qdrant is not None:
+                    if "hidden_gems" in missed and hasattr(self.engine, "_user_center_vector") and qdrant is not None:
                         ctx.user_center_vector = await self.engine._user_center_vector(user_id, session)
                     if {"wildcard", "upcoming"} & missed:
                         ctx.genre_preferences = await ClusteringService.get_user_genre_preferences(user_id, session)
@@ -481,7 +485,7 @@ class FeedService:
             ),
             "upcoming": lambda s, p: self.engine.get_upcoming_section(
                 user_id, s, tmdb, watched_tmdb_ids.copy(), country_code, p,
-                user_center_vector=ctx.user_center_vector, genre_preferences=ctx.genre_preferences,
+                genre_preferences=ctx.genre_preferences,
             ),
             "auteur": lambda s, p: RecommendationService(s, tmdb=tmdb, qdrant=qdrant, redis_client=r).get_auteur_section(
                 user_id, country_code, watched_tmdb_ids.copy(), provider_service=p,
@@ -526,15 +530,22 @@ class FeedService:
         seen_ids: Set[int] = set()
         deduped_by_id: dict[str, FeedSection] = {}
         person_keys = {"auteur": "director", "cult_actor": "actor"}
+        # The leaving row is folded: a film of the reader's list keeps its notice in the row that shows, and goes first.
+        leaving = {i.id: i.contributors for i in by_id["leaving_soon"].items} if "leaving_soon" in by_id else {}
 
         for sid in DEDUP_ORDER:
             section = by_id.get(sid)
             if not section or not section.items:
                 continue
             unique_items = [item for item in section.items if not (item.id in seen_ids or seen_ids.add(item.id))]
+            if sid == "available_now":
+                unique_items = sorted(
+                    (i.model_copy(update={"contributors": i.contributors + leaving.get(i.id, [])}) for i in unique_items),
+                    key=lambda i: i.id not in leaving,
+                )
             if unique_items and sid in person_keys:
                 unique_items = _cap_by_contributor(unique_items, person_keys[sid])
-            cap = FILTERED_ROW_CAPS.get(sid) if is_filtered else None
+            cap = (FILTERED_ROW_CAPS if is_filtered else ROW_CAPS).get(sid)
             if cap:
                 unique_items = unique_items[:cap]
             keep = len(unique_items) >= MIN_FILTERED_SECTION_ITEMS if is_filtered else bool(unique_items)

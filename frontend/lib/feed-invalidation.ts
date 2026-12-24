@@ -28,7 +28,7 @@ export function scheduleFeedInvalidation(queryClient: QueryClient, delayMs = 300
 
 /** Every answer that changes when a film is saved, seen or dismissed. */
 export function invalidateFilm(queryClient: QueryClient, tmdbId: number) {
-    const keys = [["movie", tmdbId], ["watchlist"], ["watchlist-index"], ["watchlist-ids"], ["profile"], ["stats"], ["space"], ["director"], ["rejected-movies"], ["web-watches"], ["similar"]];
+    const keys = [["movie", tmdbId], ["watchlist"], ["watchlist-index"], ["watchlist-ids"], ["profile"], ["stats"], ["space"], ["person"], ["rejected-movies"], ["web-watches"], ["similar"]];
     for (const queryKey of keys) void queryClient.invalidateQueries({ queryKey });
 }
 

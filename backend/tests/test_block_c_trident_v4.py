@@ -208,7 +208,7 @@ async def test_remember_section_requires_three_historical_anchors_and_naive_cuto
     cutoff_vals = [v for v in compiled_params.values() if isinstance(v, datetime)]
     assert cutoff_vals and all(dt.tzinfo is None for dt in cutoff_vals)
 
-    # 3+ historical favorites -> builds "From Your Vault" deduping directors & collections
+    # 3+ historical favorites -> builds "Like Your Old Favorites" deduping directors & collections
     anchors = [
         (_ur(rating=5.0, days_ago=600), _movie(101, directors=["Arch A"], collection_id=1)),
         (_ur(rating=5.0, days_ago=550), _movie(102, directors=["Arch B"], collection_id=2)),
@@ -258,7 +258,7 @@ async def test_remember_section_requires_three_historical_anchors_and_naive_cuto
     )
     assert section is not None
     assert section.id == "remember"
-    assert section.title == "From Your Vault"
+    assert section.title == "Like Your Old Favorites"
     assert [it.id for it in section.items] == [201, 204]
     assert seen == {201, 204}
     assert "remember" in DISPLAY_ORDER

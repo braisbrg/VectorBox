@@ -711,8 +711,10 @@ export interface TrySearchResponse {
 export const searchTry = (query: string): Promise<TrySearchResponse> =>
     postJson("/api/search/try", { query: query.slice(0, TRY_MAX_QUERY), country_code: "ES" });
 
-// ---- Director profile (/director/[name]) ----
-export interface DirectorFilm {
+// ---- A person's page (/director/[name], /actor/[name]) ----
+export type PersonRole = "director" | "actor";
+
+export interface PersonFilm {
     tmdb_id: number;
     title: string;
     title_es?: string | null;
@@ -723,7 +725,7 @@ export interface DirectorFilm {
     genres: string[];
 }
 
-export interface DirectorPage {
+export interface PersonProfile {
     name: string;
     total: number;
     offset: number;
@@ -732,7 +734,7 @@ export interface DirectorPage {
     biography?: string | null;
     birthday?: string | null;
     place_of_birth?: string | null;
-    /** Actors in ≥2 of their films, the director themselves excluded. */
+    /** Actors in ≥2 of their films, themselves excluded. */
     recurring_cast: { name: string; films: number }[];
     genres: { name: string; films: number }[];
     span?: { from: number; to: number } | null;
@@ -760,10 +762,10 @@ export interface DirectorPage {
             is_liked: boolean;
         }>;
     } | null;
-    films: DirectorFilm[];
+    films: PersonFilm[];
 }
 
-export type DirectorSort = "popularity" | "year" | "score" | "title";
+export type PersonSort = "popularity" | "year" | "score" | "title";
 
-export const getDirector = (name: string, sort: DirectorSort = "popularity", lang = "en"): Promise<DirectorPage> =>
-    getJson(`/api/directors/${encodeURIComponent(name)}`, { params: { sort, lang } });
+export const getPerson = (role: PersonRole, name: string, sort: PersonSort = "popularity", lang = "en"): Promise<PersonProfile> =>
+    getJson(`/api/directors/${encodeURIComponent(name)}`, { params: { role, sort, lang, limit: 200 } });

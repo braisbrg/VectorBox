@@ -16,7 +16,7 @@ Cada dato tiene una sola función que lo escribe. Una pantalla nueva la usa; no 
 | Sinopsis | `overview`, `overview_es` | Igual que el título | `localizedOverview` o `useLocalFields` |
 | Lema | `tagline` | Entre comillas, siempre en inglés: no hay `tagline_es` | — |
 | Géneros | `genres` | Traducidos; el valor en inglés es el que usan los filtros | `genreLabel` |
-| Dirección | `directors` | Todos los nombres: «Joel Coen y Ethan Coen» | `joinNames` |
+| Dirección | `directors` | Todos los nombres: «Joel Coen y Ethan Coen». En QuickLook y ficha, cada uno lleva a su página | `joinNames`; con enlaces, `People` (`film-parts.tsx`) |
 | Duración | `runtime` | `2h 13m`. `0` significa «no se sabe» y no escribe nada | `fmtRuntime` |
 | Calidad Q | `vectorbox_score` | `Q78`, sobre 100; amarilla desde 90; vacía si es nula o 0 | `QBadge`, `roundedQ` |
 | Letterboxd | `letterboxd_rating` | `4,2/5`; pesa el 40 % del Q | `Ratings`, `fmtScore` |
@@ -54,10 +54,10 @@ una barra con guardar, «ya la he visto» y «no me interesa»; en pantalla tác
 | Feed, `/explore` | `movie-carousel.tsx` | Tarjeta | QuickLook |
 | Watchlist | `watchlist-view.tsx` | Tarjeta | QuickLook |
 | Portada | `landing.tsx` | Tarjeta | QuickLook |
-| Director | `app/(app)/director/[name]/page.tsx` | Tarjeta; vistas y pendientes en total | QuickLook |
+| Director y actor | `person-page.tsx` | Tarjeta; vistas y pendientes en total. El reparto guarda ocho nombres por película | QuickLook |
 | Parecidas de la ficha | `app/(app)/movie/[id]/page.tsx` | Tarjeta | QuickLook |
 | Hero del feed (desde 1024 px) | `feed-hero.tsx` | Q, título, año, duración, géneros, dirección, motivo, sinopsis, plataformas | QuickLook |
-| QuickLook | `quick-look.tsx` | Ver §3 | Ficha o Letterboxd |
+| QuickLook | `quick-look.tsx` | Ver §3 | Ficha, director, actor o Letterboxd |
 | Ficha | `app/(app)/movie/[id]/page.tsx` | Dirección, año, duración, géneros, Q y notas, plataformas, reparto, sinopsis, reseña, motivo | Director o `/why` |
 | Desglose | `app/(app)/why/[id]/page.tsx`, `why-breakdown.tsx` | Señales, vecinas con `d`, clúster y las cuatro notas con su peso real | QuickLook |
 | Similares | `more-like-this.tsx` | Año, % con tu mezcla, Q | QuickLook |
@@ -83,7 +83,7 @@ abre pasa lo que ya sabe (`QuickLookFilm`, con `look(film)` del shell) y el rest
 2. Las notas en una fila. Si no se ha estrenado, la frase del estreno en su lugar.
 3. Plataformas y, si se va de una, cuándo.
 4. Motivo, con «ver el desglose».
-5. Sinopsis, tres nombres del reparto y tu reseña.
+5. Sinopsis, tres nombres del reparto (cada uno lleva a su página) y tu reseña.
 6. Abajo, siempre a la vista: guardar o quitar, «ya la he visto» y «no me interesa» (si no la has visto),
    ficha y Letterboxd.
 
@@ -91,7 +91,7 @@ abre pasa lo que ya sabe (`QuickLookFilm`, con `look(film)` del shell) y el rest
 la fila del feed, luego `/why` y, si no hay nada, una frase general cierta para esa fila. Las pantallas
 que no recomiendan (perfil, estadísticas, descartadas, vistas en la web) no pasan ninguno y no sale.
 
-**Sin cuenta** no salen los enlaces a la ficha, al director ni al desglose (esas rutas piden sesión,
+**Sin cuenta** no salen los enlaces a la ficha, al director, al actor ni al desglose (esas rutas piden sesión,
 `middleware.ts`) y el botón invita a registrarse.
 
 ## 4. Volver a comprobarlo

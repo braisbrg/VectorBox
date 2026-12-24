@@ -24,6 +24,14 @@ export const fmtPct = (n: number, language: string) => (n / 100).toLocaleString(
 /** "Joel Coen y Ethan Coen": a film by two people names both. */
 export const joinNames = (names: string[], language: string) => new Intl.ListFormat(language).format(names);
 
+export function agoLabel(ts: number, t: (key: string) => string): string {
+    const m = Math.max(0, Math.round((Date.now() - ts) / 60000));
+    if (m < 1) return t("hero.ago_now");
+    if (m < 60) return t("hero.ago_m").replace("{n}", String(m));
+    const h = Math.round(m / 60);
+    return h < 24 ? t("hero.ago_h").replace("{n}", String(h)) : t("hero.ago_d").replace("{n}", String(Math.round(h / 24)));
+}
+
 export function localizedTitle(item: { title: string; title_es?: string | null }, language: string): string {
     return language === "es" && item.title_es ? item.title_es : item.title;
 }

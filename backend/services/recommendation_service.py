@@ -784,7 +784,7 @@ class RecommendationService:
         )
         return FeedSection(id="auteur", title=title, items=items)
 
-    @safe_execution(fallback_return=FeedSection(id="cult_actor", title="Cast Picks", items=[]))
+    @safe_execution(fallback_return=FeedSection(id="cult_actor", title="With Your Favorite Actors", items=[]))
     async def get_cult_actor_section(
         self, user_id: int, country: str, seen_ids: Set[int],
         provider_service: ProviderService = None, filters: Dict = None, include_shorts: bool = False,
@@ -797,7 +797,7 @@ class RecommendationService:
         gate = movie_quality_gate(include_shorts)
         actor_scores = await self._compute_person_scores(user_id, attr="cast", min_rating=3.5, slice_len=3)
         if not actor_scores:
-            return FeedSection(id="cult_actor", title="Cast Picks", items=[])
+            return FeedSection(id="cult_actor", title="With Your Favorite Actors", items=[])
 
         ranked_actors = sorted(actor_scores.items(), key=lambda x: x[1], reverse=True)
         top_actors = [name for name, _ in ranked_actors[:3]]
@@ -812,7 +812,8 @@ class RecommendationService:
             per_actor: Dict[str, int] = {n: 0 for n in names}
             stmt = apply_rail_filters(
                 select(Movie)
-                .where(*gate, Movie.cast.overlap(names), id_not_in(Movie.id, excluded_internal))
+                # In a documentary the actor narrates or is the subject: that is not a performance to follow.
+                .where(*gate, Movie.cast.overlap(names), ~Movie.genres.any("Documentary"), id_not_in(Movie.id, excluded_internal))
                 .where(Movie.vectorbox_score >= 60, Movie.vote_count >= 50, Movie.year.isnot(None))
                 .order_by(desc(Movie.vectorbox_score))
                 .limit(limit_mult * len(names)),
@@ -843,12 +844,12 @@ class RecommendationService:
         anti_vec = precomputed_anti_vector if precomputed_anti_vector is not UNSET else await self._get_anti_vector(user_id)
         all_items, _ = await self._filter_by_anti_vector(all_items, anti_vec)
         if not all_items:
-            return FeedSection(id="cult_actor", title="Cast Picks", items=[])
+            return FeedSection(id="cult_actor", title="With Your Favorite Actors", items=[])
 
         items = await self._hydrate_person_items(
             all_items[:9], provider_service, country, "cult_actor", "actor", "Actor you follow", seen_ids
         )
-        return FeedSection(id="cult_actor", title="Cast Picks", items=items)
+        return FeedSection(id="cult_actor", title="With Your Favorite Actors", items=items)
 
     async def close(self):
         """Cleanup owned MovieService resources without closing injected TMDB singleton."""

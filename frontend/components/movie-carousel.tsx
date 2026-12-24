@@ -103,13 +103,19 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
 
     const isWildcard = type === "wildcard" || sectionId === "wildcard" || sectionId?.startsWith("wildcard_");
     const isHiddenGems = type === "hidden_gems" || sectionId === "hidden_gems";
-    const showReroll = isWildcard || isHiddenGems;
+    const isTheme = sectionId === "niche_picks";
+    const rerollLabel = isWildcard ? t("aria.reroll_wildcard") : isHiddenGems ? t("aria.reroll_gems") : isTheme ? t("aria.reroll_theme") : null;
 
     const handleReroll = async () => {
         if (isRerolling) return;
         setIsRerolling(true);
         setFailed(false);
         try {
+            if (isTheme) {
+                await rerollCluster();
+                await queryClient.invalidateQueries({ queryKey: ["feed"] });
+                return;
+            }
             const fetcher = isWildcard
                 ? getWildcardRecommendation
                 : getHiddenGemsRecommendation;
@@ -136,7 +142,7 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
     return (
         <AnimatePresence>
             <m.div
-                className="mb-8 space-y-3"
+                className="mb-6 space-y-3"
                 data-testid="feed-carousel"
                 initial={{ opacity: 1, height: "auto" }}
                 exit={{ opacity: 0, height: 0, marginBottom: 0, overflow: "hidden" }}
@@ -154,7 +160,7 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
                         </button>
                         {titlePrefix}
                         <h2 className="font-display text-lg uppercase tracking-tight text-fg md:text-xl">{title}</h2>
-                        {showReroll && (
+                        {rerollLabel && (
                             <button
                                 onClick={handleReroll}
                                 disabled={isRerolling}
@@ -162,36 +168,10 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
                                     "flex size-7 items-center justify-center border border-border-2 text-fg-3 transition-colors hover:border-primary hover:text-primary",
                                     isRerolling && "cursor-not-allowed opacity-50",
                                 )}
-                                title={isWildcard ? t("aria.reroll_wildcard") : t("aria.reroll_gems")}
-                                aria-label={isWildcard ? t("aria.reroll_wildcard") : t("aria.reroll_gems")}
+                                title={rerollLabel}
+                                aria-label={rerollLabel}
                             >
                                 <RefreshCw className={cn("size-3.5", isRerolling && "animate-spin")} />
-                            </button>
-                        )}
-                        {sectionId === "niche_picks" && (
-                            <button
-                                onClick={async () => {
-                                    if (isRerolling) return;
-                                    setIsRerolling(true);
-                                    setFailed(false);
-                                    try {
-                                        await rerollCluster();
-                                        await queryClient.invalidateQueries({ queryKey: ["feed"] });
-                                    } catch (error) {
-                                        console.error("Failed to reroll cluster:", error);
-                                        if (isMounted.current) setFailed(true);
-                                    } finally {
-                                        if (isMounted.current) setIsRerolling(false);
-                                    }
-                                }}
-                                disabled={isRerolling}
-                                className={cn(
-                                    "border border-border-2 px-2 py-0.5 font-mono text-[11px] uppercase tracking-wider text-fg-3 transition-colors hover:border-primary hover:text-primary",
-                                    isRerolling && "cursor-not-allowed opacity-50",
-                                )}
-                                title={t("ui.next_cluster")}
-                            >
-                                [ REROLL ]
                             </button>
                         )}
                         {(failed || localItems.some((i) => i.id === failedId)) && <span role="alert" className="font-mono text-[11px] text-danger">{t("ui.action_failed")}</span>}
@@ -219,10 +199,10 @@ export function MovieCarousel({ title, items, sectionId, type, titlePrefix, prio
                 {!collapsed && (
                     <div
                         ref={scrollContainerRef}
-                        className="flex snap-x snap-mandatory gap-2.5 overflow-x-auto px-1 pb-4 scrollbar-hide md:gap-3 md:px-2"
+                        className="flex -mx-1 snap-x snap-mandatory scroll-px-1 gap-2.5 overflow-x-auto px-1 pb-4 scrollbar-hide md:gap-3"
                     >
                         {localItems.map((movie, idx) => (
-                            <div key={movie.id} className={cn("w-[118px] flex-none snap-start md:w-[180px]", movie.id === heroId && "lg:hidden")}>
+                            <div key={movie.id} className={cn("w-[118px] flex-none snap-start md:w-[150px]", movie.id === heroId && "lg:hidden")}>
                                 <MovieCard
                                     id={movie.id}
                                     title={movie.title}

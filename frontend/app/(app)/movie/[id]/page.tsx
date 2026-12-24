@@ -27,7 +27,7 @@ import { useContextualBack } from "@/lib/use-back";
 import { SubScreenHeader } from "@/components/shell/sub-screen-header";
 import { invalidateFilm, scheduleFeedInvalidation } from "@/lib/feed-invalidation";
 import { AnchorList, BreakdownCta } from "@/components/why-breakdown";
-import { Providers, QBadge, Ratings } from "@/components/film-parts";
+import { People, Providers, QBadge, Ratings } from "@/components/film-parts";
 import { FilmReason, whyReason } from "@/components/film-reason";
 import { MovieCard } from "@/components/ui/movie-card";
 import { useWatchlist } from "@/hooks/useWatchlist";
@@ -106,16 +106,7 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
 
     const directors = movie.directors ?? [];
     const facts = [
-        directors.length > 0 &&
-            new Intl.ListFormat(language).formatToParts(directors).map((part, i) =>
-                part.type === "element" ? (
-                    <Link key={i} href={`/director/${encodeURIComponent(part.value)}`} className="text-fg hover:text-primary hover:underline">
-                        {part.value}
-                    </Link>
-                ) : (
-                    part.value
-                ),
-            ),
+        directors.length > 0 && <People role="director" names={directors} linked />,
         movie.year,
         fmtRuntime(movie.runtime),
         movie.genres.length > 0 && (
@@ -298,7 +289,7 @@ export default function MovieDossierPage({ params }: { params: Promise<{ id: str
                             <div className="eyebrow mb-2">{t("dossier.cast")}</div>
                             <div className="space-y-1 font-mono text-[11px] text-fg-2">
                                 {movie.cast.slice(0, 3).map((c) => (
-                                    <div key={c}>{c}</div>
+                                    <div key={c}><People role="actor" names={[c]} linked /></div>
                                 ))}
                             </div>
                         </div>

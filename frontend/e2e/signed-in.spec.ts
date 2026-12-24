@@ -30,7 +30,7 @@ test("filters keep their value after opening a film", async ({ page }) => {
 test("a film found by title goes to the watchlist and comes off it", async ({ page }) => {
     // Hancock scores under 55, so the guest carousel never offers it as one of the 15.
     await page.goto("/feed");
-    await page.getByRole("button", { name: es.ui.magic_box, exact: true }).click();
+    await page.getByRole("button", { name: es.mb.topbar }).click();
     await page.getByRole("dialog").getByRole("button", { name: es.mb.mode_title }).click();
     await page.getByLabel(es.ui.mb_search_label).fill("Hancock");
     await page.getByRole("button", { name: "Hancock", exact: true }).first().click();
@@ -45,6 +45,40 @@ test("a film found by title goes to the watchlist and comes off it", async ({ pa
     await expect(panel.getByRole("button", { name: es.film.save })).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.getByRole("link", { name: "Hancock" })).toHaveCount(0);
+});
+
+// 2026-12-24: nine rows took five screens. Folding them again on the way back from a film would lose the reader's place.
+test("the feed shows five rows, and stays unfolded when you come back", async ({ page }) => {
+    await page.goto("/feed");
+    const rows = page.getByTestId("feed-carousel");
+    await expect(rows).toHaveCount(5);
+    await page.getByRole("button", { name: new RegExp(es.feed_meta.more_rows.replace("{n}", "\\d+")) }).click();
+    await expect.poll(() => rows.count()).toBeGreaterThan(5);
+    const all = await rows.count();
+    await rows.last().getByRole("link").first().click();
+    await page.getByRole("dialog").getByRole("link", { name: es.film.page }).click();
+    await page.waitForURL("**/movie/**");
+    await page.goBack();
+    await expect(rows).toHaveCount(all);
+});
+
+// 2026-12-24: the bar looked like any search box, with a Mac shortcut on every keyboard.
+test("an example in the bar searches at once and keeps the earlier searches", async ({ page }) => {
+    let sent = "";
+    await page.route("**/api/search/natural", (route) => {
+        sent = route.request().postDataJSON().query;
+        return route.fulfill({ json: { results: [], intent: { semantic_query: "x", reasoning: "" } } });
+    });
+    await page.addInitScript(() => {
+        localStorage.setItem("vb_mb_recents", '["una de antes"]');
+        localStorage.setItem("vb_mb_mode", "title");
+    });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/feed");
+    await page.getByRole("button", { name: es.mb.sug_3 }).click();
+    await expect(page.getByLabel(es.ui.mb_search_label)).toHaveValue(es.mb.sug_3);
+    await expect.poll(() => sent).toBe(es.mb.sug_3);
+    expect(await page.evaluate(() => localStorage.getItem("vb_mb_recents"))).toBe(JSON.stringify([es.mb.sug_3, "una de antes"]));
 });
 
 // Until 2026-12-23 the film opened in a window over the page: seeing the next one took closing it first.
@@ -62,6 +96,32 @@ test("on a wide screen the next film opens with the panel still there", async ({
     await expect(panel).toHaveCount(1);
     await page.keyboard.press("Escape");
     await expect(panel).toHaveCount(0);
+});
+
+// Until 2026-12-24 the panel wrote both as plain text; actors had no page at all.
+for (const role of ["director", "actor"]) test(`the panel leads to the ${role}'s page, with that film in it`, async ({ page }) => {
+    await page.goto("/feed");
+    const film = page.getByTestId("feed-carousel").first().getByRole("link").first();
+    const title = (await film.textContent())!;
+    await film.click();
+    const person = page.getByRole("dialog").locator(`a[href^="/${role}/"]`).first();
+    const name = (await person.textContent())!;
+    await person.click();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(name, { timeout: 20_000 });
+    await expect(page.locator("main").getByRole("link", { name: title, exact: true })).toBeVisible();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+// Until 2026-12-24 the arrow jumped to another place on folding, squeezed against the logo.
+test("the button that folds the sidebar unfolds it from the same spot", async ({ page }) => {
+    await page.goto("/feed");
+    const fold = page.getByRole("button", { name: es.aria.collapse_sidebar });
+    const box = (await fold.boundingBox())!;
+    const press = () => page.mouse.click(box.x + 20, box.y + box.height / 2);
+    await press();
+    await expect(page.getByRole("button", { name: es.aria.expand_sidebar })).toHaveAttribute("aria-expanded", "false");
+    await press();
+    await expect(fold).toHaveAttribute("aria-expanded", "true");
 });
 
 test("no screen scrolls sideways on a phone", async ({ page }) => {

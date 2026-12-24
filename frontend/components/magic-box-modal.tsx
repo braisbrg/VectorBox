@@ -9,10 +9,12 @@ import { useDialogA11y } from "@/hooks/useDialogA11y";
 const MagicBox = dynamic(() => import("@/components/magic-box").then((mod) => mod.MagicBox));
 
 const OPEN_EVENT = "vb:magic-box";
-export const openMagicBox = () => window.dispatchEvent(new Event(OPEN_EVENT));
+/** With a sentence, it opens already searching for it. */
+export const openMagicBox = (query?: string) => window.dispatchEvent(new CustomEvent(OPEN_EVENT, { detail: query }));
 
 export function MagicBoxModal() {
     const [open, setOpen] = useState(false);
+    const [query, setQuery] = useState<string>();
     const modalRef = useRef<HTMLDivElement>(null);
     const { t } = useLanguage();
     const close = useCallback(() => setOpen(false), []);
@@ -21,9 +23,9 @@ export function MagicBoxModal() {
 
     useEffect(() => {
         const onKey = (e: KeyboardEvent) => {
-            if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setOpen((o) => !o); }
+            if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setQuery(undefined); setOpen((o) => !o); }
         };
-        const onOpen = () => setOpen(true);
+        const onOpen = (e: Event) => { setQuery((e as CustomEvent).detail ?? undefined); setOpen(true); };
         window.addEventListener("keydown", onKey);
         window.addEventListener(OPEN_EVENT, onOpen);
         return () => {
@@ -43,7 +45,7 @@ export function MagicBoxModal() {
                 className="h-full w-full overflow-y-auto pt-[max(env(safe-area-inset-top),12px)] lg:h-auto lg:max-w-[680px] lg:pt-0"
                 onClick={(e) => e.stopPropagation()}
             >
-                <MagicBox onClose={close} />
+                <MagicBox onClose={close} initialQuery={query} />
             </div>
         </div>
     );

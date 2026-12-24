@@ -13,8 +13,8 @@
         "profile": "Perfil"
     },
     "sections": {
-        "available_now": "Disponible Ya",
-        "popular_letterboxd": "Trending en Letterboxd",
+        "available_now": "De tu lista, en tus plataformas",
+        "popular_letterboxd": "Popular en Letterboxd esta semana",
         "because_you_watched": "Porque viste [Película]",
         "niche_picks": "Nicho a medida",
         "hidden_gems": "Joyas Ocultas",
@@ -24,11 +24,11 @@
         "watchlist_top_rated": "Mejor Valoradas en tu Lista",
         "watchlist_short": "Cortas y Buenas (Lista)",
         "random_watchlist": "Aleatorio: De tu Lista",
-        "upcoming": "En tu radar",
+        "upcoming": "Próximos estrenos para ti",
         "leaving_soon": "Se va de tus servicios",
         "auteur": "De tus directores favoritos",
-        "cult_actor": "Por su reparto",
-        "remember": "De tu archivo",
+        "cult_actor": "Con tus actores favoritos",
+        "remember": "Como tus viejas favoritas",
         "genre_fallback": "Recomendadas para ti",
         "byw_prefix": "Porque viste",
         "sleep_optional": "Dormir es Opcional",
@@ -61,7 +61,7 @@
         "groups": "Introduce handles de Letterboxd o VectorBox para encontrar películas que encajen con todos.",
         "watchlist": "Tus películas guardadas, filtrables por disponibilidad en streaming.",
         "you": "Tu perfil de gusto, mapa vectorial 2-D interactivo y estadísticas.",
-        "magic_box": "Busca por vibe, mood, director o época en lenguaje natural desde la barra superior (⌘K).",
+        "magic_box": "Busca por vibe, mood, director o época en lenguaje natural desde la barra superior (Ctrl K, o ⌘K en Mac).",
         "got_it": "¡Entendido!"
     },
     "settings": {
@@ -98,7 +98,7 @@
         "migrating": "Preparando tu perfil…",
         "already": "¿ya tienes cuenta? · inicia sesión",
         "try_guest": "probar modo invitado →",
-        "signin_sub": "bienvenido de nuevo. ⌘K está a un atajo."
+        "signin_sub": "hola de nuevo. Magic Box se abre con Ctrl K."
     },
     "onboarding": {
         "init_required": "Inicialización Requerida",
@@ -131,7 +131,6 @@
         "loading_recs": "Cargando recomendaciones",
         "manage_sections": "gestionar filas",
         "show_section": "Mostrar {title}",
-        "next_cluster": "Siguiente clúster",
         "watchlist_title": "watchlist",
         "upcoming": "próximamente",
         "filters": "filtros",
@@ -195,11 +194,12 @@
         "scroll_left": "Desplazar carrusel a la izquierda",
         "scroll_right": "Desplazar carrusel a la derecha",
         "more_info": "Más información",
-        "reroll_wildcard": "Volver a generar recomendaciones wildcard",
+        "reroll_wildcard": "Otras películas fuera de tu zona",
+        "reroll_theme": "Otro tema",
         "reroll_random": "Obtener nuevas recomendaciones aleatorias",
         "profile": "Perfil",
-        "expand_sidebar": "Expandir barra lateral",
-        "collapse_sidebar": "Contraer barra lateral",
+        "expand_sidebar": "Desplegar la barra",
+        "collapse_sidebar": "Plegar la barra",
         "remove_filter": "Quitar filtro {k}",
         "hue": "Matiz",
         "sat_bright": "saturación {s}, brillo {b}",
@@ -261,7 +261,9 @@
         "cta_import": "Importar ZIP de Letterboxd",
         "cta_rate": "Puntuar películas",
         "data_incomplete": "DATOS_INCOMPLETOS",
-        "data_incomplete_body": "Tu importación parece haberse interrumpido. Vuelve a subir tu export de Letterboxd para arreglar tu perfil."
+        "data_incomplete_body": "Tu importación parece haberse interrumpido. Vuelve a subir tu export de Letterboxd para arreglar tu perfil.",
+        "more_rows": "ver {n} filas más",
+        "fewer_rows": "ver menos filas"
     },
     "wl": {
         "load_more": "cargar más",
@@ -572,14 +574,14 @@
         "region": "región",
         "region_note": "Determina el catálogo de plataformas y las ventanas de estreno.",
         "active_providers": "plataformas activas",
-        "active_providers_note": "Alimenta Disponible ahora y Se va pronto, se guarda en tu cuenta y preselecciona el filtro del rail derecho.",
+        "active_providers_note": "Sin ellas no salen las filas de tu lista en tus plataformas ni de lo que se va de tus servicios. Se guardan en tu cuenta y se aplican a los filtros del feed.",
         "shorts": "cortometrajes",
         "shorts_note": "Las películas de 40 minutos o menos se quedan fuera de tu feed por defecto: puntúan como un largo pero no se ven como uno. Se pueden buscar igual, y siguen funcionando en tu watchlist y tu historial en cualquier caso.",
         "shorts_label": "incluir cortos en mi feed",
         "undo_rejection": "Deshacer descarte",
         "relink": "re-vincular cuenta de letterboxd →",
         "providers_none": "sin filtro — todos los servicios",
-        "providers_active": "{n} activos · usados en Disponible ahora, Se va pronto y filtros opcionales del feed",
+        "providers_active": "{n} activas",
         "delete_title": "borrar cuenta",
         "delete_note": "Borra permanentemente tu perfil de VectorBox, notas, clústeres, plataformas e historial de subidas, y cierra tu sesión. Para borrar también tu identidad de acceso en Clerk, usa los ajustes de cuenta de Clerk o escribe a vectorbox.app@proton.me.",
         "delete_cta": "borrar mi cuenta",
@@ -787,17 +789,17 @@
         "liked_sub": "señal positiva"
     },
     "sec_info": {
-        "picked_for_you": "Las películas que tu vector de gustos sitúa más arriba ahora mismo — lo mejor del trident.",
+        "picked_for_you": "Las diez que mejor te encajan ahora, según lo que puntúas alto, quién las hizo y lo que ve la gente con tus mismas favoritas.",
         "because_you_watched": "Recomendaciones a partir de una película concreta que puntuaste alto (4★+).",
-        "niche_picks": "Un tema evocador rotativo, filtrado a películas coherentes de género y bien valoradas.",
-        "hidden_gems": "Películas aclamadas con poco público que probablemente te perdiste.",
-        "wildcard": "Una elección inesperada fuera de tus clústeres habituales — descubrir por encima de acertar.",
+        "niche_picks": "Un tema cada vez, que cambia al renovar el feed, elegido por género, tono y asunto. Es igual para todos, quitando lo que ya has visto.",
+        "hidden_gems": "Muy buena nota y menos de 100.000 votos tanto en IMDb como en Letterboxd.",
+        "wildcard": "Buenas películas al azar, fuera de los tres géneros que más ves.",
         "available_now": "Películas de tu watchlist disponibles ahora en tus plataformas.",
         "popular_letterboxd": "Las películas más vistas esta semana en Letterboxd, con su nota de la comunidad.",
-        "auteur": "Más de un director que puntúas alto.",
-        "cult_actor": "Más con un actor que se repite en tus favoritas.",
-        "upcoming": "Películas aún sin estrenar que encajan con tu gusto, con su fecha de estreno.",
-        "remember": "Redescubre películas como las favoritas que te encantaron hace más de un año, sin penalización por antigüedad.",
+        "auteur": "Lo que no has visto de los directores que mejor puntúas.",
+        "cult_actor": "Más con los actores que se repiten en tus favoritas. Sin documentales.",
+        "upcoming": "Lo que se estrena en tu país en los próximos seis meses, por fecha: primero lo de tu lista, después lo más esperado y lo más parecido a tus favoritas.",
+        "remember": "Películas que no has visto, parecidas a las que te encantaron hace más de un año.",
         "group_vibe": "Películas que encajan con todo el grupo.",
         "leaving_soon": "Títulos que salen pronto de tus servicios de streaming elegidos."
     },
@@ -864,7 +866,9 @@
         "above_you": "sobre tu media",
         "below_you": "bajo tu media",
         "in_watchlist": "en tu watchlist",
-        "next_up": "la mejor que te falta"
+        "next_up": "la mejor que te falta",
+        "acts_in": "películas en el reparto",
+        "costars": "coincide con"
     },
     "mood": {
         "prompt": "esta noche quiero",

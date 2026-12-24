@@ -248,6 +248,9 @@ async def test_hidden_gems_widening_clears_stale_affinity_scores():
     widened = [
         SimpleNamespace(id=2, tmdb_id=20, vectorbox_score=80, original_language="en"),
         SimpleNamespace(id=3, tmdb_id=30, vectorbox_score=80, original_language="en"),
+        # 2026-12-24: foreign films got x1.15, more than quality and affinity together could move, and all 70 gems of
+        # seven accounts were foreign. The language is not a merit: this one ranks by its 75.
+        SimpleNamespace(id=4, tmdb_id=40, vectorbox_score=75, original_language="fr"),
     ]
     calls = {"n": 0}
 
@@ -262,7 +265,7 @@ async def test_hidden_gems_widening_clears_stale_affinity_scores():
 
     qdrant = MagicMock()
     qdrant.search_similar = AsyncMock(return_value=[{"movie_id": 10, "score": 0.99}])
-    qdrant.get_vectors_batch = AsyncMock(return_value={20: [0.0, 1.0], 30: [1.0, 0.0]})
+    qdrant.get_vectors_batch = AsyncMock(return_value={20: [0.0, 1.0], 30: [1.0, 0.0], 40: [1.0, 0.0]})
     eng = RecommendationEngine(qdrant=qdrant, embedding_service=MagicMock())
     captured = {}
 
@@ -276,4 +279,40 @@ async def test_hidden_gems_widening_clears_stale_affinity_scores():
             1, _FakeDB(), MagicMock(), set(), "ES", excluded_movie_ids=set(), user_center_vector=[1.0, 0.0]
         )
     # 30 has cosine 1.0 to center -> 0.86; 20 has cosine 0.0 -> 0.56 (not flat 0.5).
-    assert captured["order"] == [(30, 0.86), (20, 0.56)]
+    assert captured["order"] == [(30, 0.86), (40, 0.825), (20, 0.56)]
+
+
+@pytest.mark.asyncio
+async def test_another_theme_is_the_next_one():
+    """2026-12-24: the button moved the counter and building the row moved it again, so every press skipped a theme."""
+    from types import SimpleNamespace
+    from routers import recommendations
+    from services import recommendation_engine as rec
+
+    store = {}
+
+    class _Redis:
+        async def get(self, k):
+            return store.get(k)
+
+        async def setex(self, k, _ttl, v):
+            store[k] = v
+
+        async def scan(self, *_a, **_k):
+            return 0, []
+
+    db = AsyncMock()
+    db.execute = AsyncMock(return_value=MagicMock(**{"scalars.return_value.all.return_value": []}))
+    engine = rec.RecommendationEngine(qdrant=MagicMock(), embedding_service=MagicMock())
+
+    async def shown():
+        return (await engine.get_niche_picks_section(1, db, MagicMock(), set(), "ES", excluded_movie_ids=set())).title
+
+    with patch.object(rec, "get_shared_redis", return_value=_Redis()), \
+         patch.object(recommendations, "get_shared_redis", return_value=_Redis()):
+        first = await shown()
+        await recommendations.reroll_cluster.__wrapped__(request=MagicMock(), current_user=SimpleNamespace(user_id=1))
+        second = await shown()
+
+    titles = [t["title"] for t in rec.GLOBAL_THEMES]
+    assert second == titles[(titles.index(first) + 1) % len(titles)]

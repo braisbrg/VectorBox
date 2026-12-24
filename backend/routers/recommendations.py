@@ -387,19 +387,16 @@ async def get_hidden_gems_row(
     feed_service = FeedService(qdrant=qdrant, embedding_service=embedding)
     try:
         from services.feed_service import get_cached_feed_tmdb_ids
-        from services.recommendation_engine import SIGNAL_C_MAX_VOTES, movie_quality_gate, _get_signal_c_thresholds
+        from services.recommendation_engine import hidden_gem_clauses, movie_quality_gate, _get_signal_c_thresholds
         user_movie_count = (await db.execute(select(func.count(UserRating.id)).where(UserRating.user_id == user_id, UserRating.is_watched.is_(True)))).scalar() or 0
-        thresholds = _get_signal_c_thresholds(user_movie_count)
         excluded_internal_ids = await get_excluded_movie_ids(db, user_id)
         feed_tmdb_ids = await get_cached_feed_tmdb_ids(user_id)
         pool = (await db.execute(
             select(Movie).where(
-                *movie_quality_gate(), Movie.has_enriched_embedding.is_(True),
-                Movie.vectorbox_score >= thresholds["min_score"], Movie.imdb_vote_count <= SIGNAL_C_MAX_VOTES,
-                Movie.vote_count >= thresholds["min_votes"],
+                *movie_quality_gate(), *hidden_gem_clauses(_get_signal_c_thresholds(user_movie_count)),
                 Movie.id.notin_(excluded_internal_ids) if excluded_internal_ids else True,
                 Movie.tmdb_id.notin_(feed_tmdb_ids) if feed_tmdb_ids else True,
-            ).order_by(desc(Movie.vectorbox_score)).limit(200)
+            ).order_by(desc(Movie.vectorbox_score).nullslast()).limit(200)
         )).scalars().all()
         if not pool:
             raise HTTPException(status_code=404, detail="No hidden gems found")
@@ -606,24 +603,10 @@ async def reroll_cluster(
     request: Request,
     current_user: TokenResponse = Depends(get_current_user),
 ):
-    """Advance niche_theme_rotation and invalidate niche_picks cache."""
-    user_id = current_user.user_id
-    deleted = 0
+    """Drop the cached themed row. Building it again is what moves to the next theme: advancing here too skipped every other one."""
     try:
         from services.feed_service import FEED_CACHE_VERSION
-        from services.recommendation_engine import GLOBAL_THEMES
-        r = get_shared_redis()
-        rotation_key = f"niche_theme_rotation:{FEED_CACHE_VERSION}:{user_id}"
-        current = await r.get(rotation_key)
-        n_themes = len(GLOBAL_THEMES)
-        next_index = ((int(current) + 1) if current is not None else 1) % n_themes
-        await r.setex(rotation_key, 60 * 60 * 24 * 7, str(next_index))
-
-        deleted += await scan_and_delete(r, f"section:{FEED_CACHE_VERSION}:{user_id}:niche_picks:*")
-        logger.info(
-            f"Niche theme reroll user {user_id}: theme → {next_index} "
-            f"({GLOBAL_THEMES[next_index]['title']}), deleted {deleted} niche_picks keys"
-        )
+        await scan_and_delete(get_shared_redis(), f"section:{FEED_CACHE_VERSION}:{current_user.user_id}:niche_picks:*")
     except Exception as e:
         logger.warning(f"Niche theme reroll failed: {e}")
         raise HTTPException(status_code=503, detail="Could not change the theme, try again")

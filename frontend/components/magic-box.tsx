@@ -27,9 +27,10 @@ const RECENTS_KEY = "vb_mb_recents";
 const MODE_KEY = "vb_mb_mode";
 const GUEST_MAX_QUERY = 140;
 
-export function MagicBox({ embedded = false, onClose }: {
+export function MagicBox({ embedded = false, onClose, initialQuery }: {
     embedded?: boolean;
     onClose?: () => void;
+    initialQuery?: string;
 }) {
     const { isSignedIn } = useUser();
     const { language, t } = useLanguage();
@@ -147,18 +148,28 @@ export function MagicBox({ embedded = false, onClose }: {
         },
     });
 
+    const { mutate } = searchMutation;
     const runSearch = useCallback(
         (text: string) => {
             if (!text.trim()) return;
             setQuery(text);
             setClearedFilters([]);
-            searchMutation.mutate({ text, cleared: [] });
-            const next = [text, ...recents.filter((r) => r !== text)].slice(0, 5);
-            setRecents(next);
-            localStorage.setItem(RECENTS_KEY, JSON.stringify(next));
+            mutate({ text, cleared: [] });
+            setRecents((prev) => {
+                const next = [text, ...prev.filter((r) => r !== text)].slice(0, 5);
+                localStorage.setItem(RECENTS_KEY, JSON.stringify(next));
+                return next;
+            });
         },
-        [recents, searchMutation]
+        [mutate]
     );
+
+    // After the effect that reads the saved searches and mode, so it adds to them.
+    useEffect(() => {
+        if (!initialQuery) return;
+        setModeState("vibe");
+        runSearch(initialQuery);
+    }, [initialQuery, runSearch]);
 
     const removeChip = (chip: Chip) => {
         if (!intent || chip.clears.length === 0) return;

@@ -38,7 +38,7 @@ function StatusBadge({ of, besideQ }: { of: Contributor; besideQ: boolean }) {
     return (
         <span
             className={cn(
-                "absolute left-0 top-0 z-10 px-1.5 py-1 font-display text-[10px] font-bold uppercase leading-tight tracking-[0.04em] text-black",
+                "absolute left-0 top-0 z-10 px-1 py-1 font-display text-[10px] font-bold uppercase leading-tight text-black",
                 of.type === "leaving_soon" ? "bg-warn" : "bg-accent-purple",
                 besideQ ? "max-w-[calc(100%-36px)]" : "max-w-full",
             )}

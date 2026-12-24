@@ -20,6 +20,17 @@ not just what changed. Where a number appears, it was taken from the running sys
   - Quick Look is a side panel on desktop and the page behind stays usable: picking another poster changes the film. It has the same contents from every screen, and every poster now opens it.
   - Outside ratings carry their base (`4.2/5`, `8.4/10`). A star is only ever your own rating.
   - Release and leaving notices are written out: "3 days on filmin", "opens 25 Dec". A date from another country names it; the label "WW" carried the US date.
+- **Every feed row holds what its title says.** Measured on seven accounts before and after:
+  - **Upcoming releases** read a mark that only the seed script sets: 61 films with a Spanish date ahead of them (the next Jumanji, Zelda, Starfighter) could never appear. The row now takes what opens in the reader's country within six months: first what is on their watchlist, then the most awaited and the closest to their favourites. Films with no date, or dated only in a third country, are gone.
+  - **Hidden Gems** were 70 of 70 in a language other than English, because of a 15 % bonus for being foreign that outweighed quality and taste together. It is gone, and the 100,000-vote ceiling now binds on Letterboxd as well as on IMDb.
+  - **Themes** are chosen by tone and subject, not by genre alone. "Based on True Crime" held two or three real cases in twenty and now holds twenty; "Subtitles Required" offered films in the reader's own language. "Another theme" goes to the next one; it skipped every other.
+  - The row like your old favourites no longer fills with films rated by a dozen people, the actors' row leaves out documentaries, and "Popular on Letterboxd" stops at 20 films (it held up to 66).
+  - Five rows say what they are: "In Your Watchlist, on Your Services", "Like Your Old Favorites", "Upcoming Releases for You", "With Your Favorite Actors" and "Popular on Letterboxd This Week". The help text of eight was rewritten.
+- **The sidebar folds without moving anything.** The logo stands alone, the button lives at the foot and stays under the pointer, the icons keep their place, and the account menu is there when folded too.
+- **The feed starts with what is yours and is half as tall.** Picked for you, your watchlist on your services, "Because you watched", releases and hidden gems come first; the rest, "Popular on Letterboxd" included, waits under "show more rows". Smaller posters let two rows fit a screen: the page went from 4,057 to 2,228 px at 1280×800. A film of your watchlist about to leave a service keeps its notice in the watchlist row, and goes first.
+- **"Because you watched" changes every day** among your five best films, one per saga. It started from the same film until the library changed.
+- **Actors have a page**, like directors, and both are links in Quick Look and on the film's page.
+- **The search bar says what it is**: Magic Box, by name, with a sentence to try that searches on click, and "Ctrl K" outside a Mac.
 - **The reason for a recommendation is a fact that can be checked.** It could name a film the reader had rated badly: 48 % and 52 % of the time in two accounts with few ratings. It now only names films they liked, and only says two films are alike when they are closer than unrelated ones get.
 - **Closeness is always the same percentage.** Group sync showed the raw cosine and "fits everyone" without checking. On the shareable card, every pair measured read 93–96 %; now they range from 55 to 96 %, lower the more films each has rated.
 - **Fixed along the way:**
