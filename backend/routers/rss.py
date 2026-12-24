@@ -173,6 +173,18 @@ async def _upsert_watchlist_entry(db: AsyncSession, user_id: int, movie_id: int,
     return 1
 
 
+async def _demote_from_watchlist(db: AsyncSession, user_id: int, movie_ids) -> int:
+    from sqlalchemy import update as sql_update
+
+    if movie_ids:
+        await db.execute(
+            sql_update(UserRating)
+            .where(UserRating.user_id == user_id, UserRating.movie_id.in_(movie_ids))
+            .values(is_watchlist=False)
+        )
+    return len(movie_ids)
+
+
 async def _reconcile_watchlist_removals(
     db: AsyncSession,
     user_id: int,
@@ -194,18 +206,8 @@ async def _reconcile_watchlist_removals(
         return 0
     if not resolved_movie_ids:
         return 0
-    from sqlalchemy import update as sql_update
-
     untouched = await untouched_rows(db, user_id, resolved_movie_ids, watchlist_only=True)
-    stale = stale_movie_ids(untouched, unresolved)
-    if stale:
-        await db.execute(
-            sql_update(UserRating)
-            .where(UserRating.user_id == user_id, UserRating.movie_id.in_(stale))
-            .values(is_watchlist=False)
-        )
-        logger.info(f"[watchlist-reconcile] user_id={user_id} demoted {len(stale)} removed watchlist rows")
-    return len(stale)
+    return await _demote_from_watchlist(db, user_id, stale_movie_ids(untouched, unresolved))
 
 
 async def _resolve_watchlist_tmdb_id(item: dict, scraper: ScraperService, tmdb: TMDBClient) -> Optional[int]:
@@ -219,7 +221,7 @@ async def _resolve_watchlist_tmdb_id(item: dict, scraper: ScraperService, tmdb: 
     if isinstance(cached, int):
         return cached
 
-    tmdb_id = await scraper.get_tmdb_id(film_slug)
+    tmdb_id = await scraper.get_tmdb_id(film_slug, film_title, film_year)
     if tmdb_id:
         return tmdb_id
     # If the film page explicitly resolved to non-movie / negative cache ("MISS"), do not overwrite with fuzzy search.
@@ -237,7 +239,8 @@ async def _resolve_watchlist_tmdb_id(item: dict, scraper: ScraperService, tmdb: 
 
 # shortcut: 4 pages are 200 viewings per sync; older gaps need the ZIP, raise it if readers sync that rarely
 MAX_DIARY_PAGES = 4
-MAX_UNLOGGED_PER_SYNC = 100  # each may be a new film to fetch from TMDB; the next sync takes the rest
+MAX_UNLOGGED_PER_SYNC = 500  # each may be a new film to fetch from TMDB; the next sync walks the list again for the rest
+MAX_WATCHLIST_PAGES = 200
 
 
 def _film_uri(slug: str) -> str:
@@ -257,30 +260,44 @@ async def _unseen_diary_viewings(
     unseen: list[dict] = []
     for page in range(1, MAX_DIARY_PAGES + 1):
         viewings, has_more = await scraper.scrape_diary_page(username, page)
-        new = []
+        oldest_is_new = False
         for viewing in viewings:
             tmdb_id = await _resolve_watchlist_tmdb_id(viewing, scraper, tmdb)
+            if not tmdb_id:
+                continue
             known = last_seen.get(tmdb_id)
-            if tmdb_id and (known is None or known < viewing["watched_date"]):
-                new.append({**viewing, "tmdb_id": tmdb_id, "uri": _film_uri(viewing["film_slug"])})
-        unseen += new
-        if not new or not has_more:
+            oldest_is_new = known is None or known < viewing["watched_date"]
+            if oldest_is_new:
+                unseen.append({**viewing, "tmdb_id": tmdb_id, "uri": _film_uri(viewing["film_slug"])})
+        if not oldest_is_new or not has_more:
             break
     return unseen[::-1]
 
 
+async def _watched_count(db: AsyncSession, user_id: int) -> int:
+    return await db.scalar(
+        select(func.count()).where(UserRating.user_id == user_id, UserRating.is_watched.is_(True))
+    )
+
+
 async def _sync_unlogged_films(
-    db: AsyncSession, user_id: int, username: str, rss_service: RSSService, scraper: ScraperService, tmdb: TMDBClient
+    db: AsyncSession, user_id: int, username: str, rss_service: RSSService, scraper: ScraperService, tmdb: TMDBClient,
+    just_logged: int,
 ) -> Optional[dict]:
     """Add the films marked as watched and never logged: neither the RSS nor the diary carries them.
 
     Only adds: what we already hold as watched keeps its rating and like.
+    `just_logged`: films this sync got from the diary. If Letterboxd's total grew by exactly
+    those, nothing was marked outside it and the list is not walked.
     """
     from services.cache_service import get_shared_redis
 
     redis, key = get_shared_redis(), f"rss:films_count:{user_id}"
     known_total = await redis.get(key)
-    films, total = await scraper.scrape_films(username, int(known_total) if known_total else None)
+    expected = int(known_total) + just_logged if known_total else None
+    films, total = await scraper.scrape_films(username, expected)
+    if total is not None and total == expected:
+        await redis.set(key, total)
     if not films:
         return None
     rows = (await db.execute(
@@ -329,12 +346,15 @@ async def _run_sync_background(
     from config import AsyncSessionLocal
     from services.cache_service import get_shared_redis
 
+    _LOCAL_SYNC_LOCKS.add(user_id)
     async with AsyncSessionLocal() as db:
         rss_service = None
         try:
             rss_service = RSSService(db, tmdb=tmdb)
             scraper = ScraperService()
+            diary: list[dict] = []
             diary_stats = None
+            watched_before = await _watched_count(db, user_id)
             try:
                 diary = await _unseen_diary_viewings(db, user_id, letterboxd_profile, scraper, tmdb)
                 diary_stats = await rss_service.sync_items(diary, user_id)
@@ -344,8 +364,9 @@ async def _run_sync_background(
             rss_stats = await rss_service.sync_user_rss(letterboxd_profile, user_id)
             unlogged_stats = None
             try:
+                just_logged = await _watched_count(db, user_id) - watched_before
                 unlogged_stats = await _sync_unlogged_films(
-                    db, user_id, letterboxd_profile, rss_service, scraper, tmdb)
+                    db, user_id, letterboxd_profile, rss_service, scraper, tmdb, just_logged)
             except Exception as e:
                 await db.rollback()
                 logger.warning(f"[films] user_id={user_id} skipped, the watchlist still runs: {e}")
@@ -363,24 +384,29 @@ async def _run_sync_background(
                     last_lb_count = None
 
                 known_rows = await db.execute(
-                    select(Movie.tmdb_id)
+                    select(Movie.tmdb_id, Movie.id)
                     .join(UserRating, UserRating.movie_id == Movie.id)
                     .where(UserRating.user_id == user_id, UserRating.is_watchlist.is_(True))
                 )
-                known_tmdb_ids = {r[0] for r in known_rows.all()}
+                known_ids = {tmdb_id: movie_id for tmdb_id, movie_id in known_rows.all()}
+                # Letterboxd takes a film off the watchlist when it is logged. That drop is no news,
+                # and it made every day with a film in it walk the whole list (25 pages, 2026-12-24).
+                logged = {known_ids[v["tmdb_id"]] for v in diary if v["tmdb_id"] in known_ids}
+                watchlist_removed = 0
                 resolved_movie_ids: set[int] = set()
                 full_scrape = True
                 may_early_exit = False
                 lb_rank = 0
                 unresolved: list = []
 
-                for page in range(1, 51):
+                for page in range(1, MAX_WATCHLIST_PAGES + 1):
                     page_films, has_more, page_total = await scraper._scrape_listing_page(
                         letterboxd_profile, "watchlist", page
                     )
                     if page == 1:
                         lb_total = page_total
-                        may_early_exit = not force_reconcile and _watchlist_settled(last_lb_count, lb_total)
+                        baseline = None if last_lb_count is None else last_lb_count - len(logged)
+                        may_early_exit = not force_reconcile and _watchlist_settled(baseline, lb_total)
                     if not page_films:
                         break
 
@@ -406,13 +432,17 @@ async def _run_sync_background(
                         resolved_movie_ids.add(movie.id)
                         watchlist_added += await _upsert_watchlist_entry(db, user_id, movie.id, lb_rank)
 
-                    if may_early_exit and page_tmdb_ids and all(t in known_tmdb_ids for t in page_tmdb_ids):
+                    if may_early_exit and page_tmdb_ids and all(t in known_ids for t in page_tmdb_ids):
                         full_scrape = False
                         break
-                    if not has_more:
+                    if not has_more or (lb_total and lb_rank >= lb_total):
                         break
 
-                watchlist_removed = await _reconcile_watchlist_removals(
+                if not full_scrape and logged and last_lb_count is not None and lb_total == (
+                    last_lb_count + watchlist_added - len(logged)
+                ):
+                    watchlist_removed = await _demote_from_watchlist(db, user_id, logged - resolved_movie_ids)
+                watchlist_removed += await _reconcile_watchlist_removals(
                     db, user_id,
                     full_scrape=full_scrape,
                     lb_rank=lb_rank,
@@ -421,7 +451,8 @@ async def _run_sync_background(
                     unresolved=unresolved,
                 )
 
-                if lb_total is not None:
+                # A list cut short keeps the old count, so the next sync walks it again.
+                if lb_total is not None and (not full_scrape or _scrape_was_complete(lb_rank, lb_total)):
                     try:
                         await rds.set(f"rss:wl_lb_count:{user_id}", lb_total)
                     except Exception:
@@ -461,10 +492,12 @@ async def rss_sync_status(current_user: TokenResponse = Depends(get_current_user
     """Whether a background RSS sync is currently running for this user
     (drives the sidebar sync spinner)."""
     from services.cache_service import get_shared_redis
+    # The lock lasts ten minutes; a first sync that waits its turn in the queue can take longer.
+    syncing = current_user.user_id in _LOCAL_SYNC_LOCKS
     try:
-        syncing = bool(await get_shared_redis().get(f"rss:syncing:{current_user.user_id}"))
+        syncing = syncing or bool(await get_shared_redis().get(f"rss:syncing:{current_user.user_id}"))
     except Exception:
-        syncing = False
+        pass
     return {"syncing": syncing}
 
 

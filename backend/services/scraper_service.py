@@ -3,14 +3,18 @@ import logging
 import os
 import random
 import re
+import time
 from datetime import datetime
 from typing import Dict, List, Optional
 from urllib.parse import urlparse
 
 import redis.asyncio as aioredis
 from bs4 import BeautifulSoup
+from sqlalchemy import or_, select
 
+from models.database import Movie
 from services.letterboxd_slug_cache import get_cached_tmdb_id, set_cached_tmdb_id
+from services.tmdb_client import _norm_title
 
 logger = logging.getLogger(__name__)
 
@@ -25,10 +29,46 @@ LETTERBOXD_HEADERS = {
     "Accept-Encoding": "gzip, deflate, br",
 }
 
-# Letterboxd publishes no rate limit. 1 req/s sequential with jitter is the
-# B-37 convention — saves IPs from being banned while costing seconds.
+# Letterboxd publishes no rate limit: one request a second, with jitter, for everybody together.
 LETTERBOXD_MIN_DELAY_S = 1.0
 _BACKOFF_STATUS = {429, 403, 503}
+MAX_REFUSALS = 5  # addresses refused in a row: a private profile alone gives three
+REFUSED_PAUSE_S = 15 * 60
+
+
+class _LetterboxdQueue:
+    """One line for every request to letterboxd.com: syncs, ZIP imports, group guests and the weekly chart.
+
+    Until 2026-12-24 each loop paced itself or did not, so ten people joining at once were ten
+    crawlers, and a block was answered with three more tries for every film left.
+    shortcut: the line lives in this process (compose runs one worker); with more, move it to Redis.
+    """
+
+    def __init__(self):
+        self._line = asyncio.Lock()
+        self._next_at = self._closed_until = 0.0
+        self._refusals = 0
+
+    async def turn(self) -> bool:
+        """Wait for a turn; False while Letterboxd is refusing us."""
+        async with self._line:
+            if time.monotonic() < self._closed_until:
+                return False
+            await asyncio.sleep(max(0.0, self._next_at - time.monotonic()))
+            # Jitter: anti-bot systems match on regularity, not on magnitude.
+            self._next_at = time.monotonic() + LETTERBOXD_MIN_DELAY_S * random.uniform(0.8, 1.4)
+            return True
+
+    def answered(self, status: int) -> None:
+        """Say how a request ended; enough refusals in a row close the line for a while."""
+        self._refusals = self._refusals + 1 if status in _BACKOFF_STATUS else 0
+        if self._refusals >= MAX_REFUSALS:
+            self._refusals = 0
+            self._closed_until = time.monotonic() + REFUSED_PAUSE_S
+            logger.warning(f"[letterboxd] {MAX_REFUSALS} refusals in a row, asking nothing for {REFUSED_PAUSE_S // 60} min")
+
+
+letterboxd_queue = _LetterboxdQueue()
 
 # Slug year recovery: Letterboxd disambiguates same-title films by suffixing
 # the slug with `-{year}` and, when multiple share that year too, an extra
@@ -78,13 +118,6 @@ def _own_marks(node) -> dict:
     }
 
 
-async def _jittered_sleep(base: float = LETTERBOXD_MIN_DELAY_S) -> None:
-    """Sleep base * U(0.8, 1.4). Adds entropy so request cadence is not
-    a robotic ping every exactly N seconds — anti-bot systems pattern-match
-    on regularity, not magnitude."""
-    await asyncio.sleep(random.uniform(0.8, 1.4) * base)
-
-
 class ScraperService:
     """All HTTP traffic to letterboxd.com lives here, routed through `_fetch_with_curl_cffi`."""
 
@@ -118,6 +151,8 @@ class ScraperService:
             return None
         async with curl_requests.AsyncSession() as session:
             for attempt in range(max_attempts):
+                if not await letterboxd_queue.turn():
+                    return None
                 try:
                     resp = await session.get(url, headers=headers, impersonate="chrome120", timeout=15)
                 except Exception as e:
@@ -126,13 +161,14 @@ class ScraperService:
                         return None
                     await asyncio.sleep(min(60.0, 2 ** attempt))
                     continue
+                if resp.status_code in _BACKOFF_STATUS and attempt + 1 < max_attempts:
+                    await asyncio.sleep(min(60.0, 2 ** attempt))
+                    continue
+                letterboxd_queue.answered(resp.status_code)
                 if resp.status_code == 200:
                     return resp.text
                 if resp.status_code == 404:
                     return None
-                if resp.status_code in _BACKOFF_STATUS and attempt + 1 < max_attempts:
-                    await asyncio.sleep(min(60.0, 2 ** attempt))
-                    continue
                 logger.warning(f"[scraper] {url} -> {resp.status_code}")
                 return None
         return None
@@ -165,43 +201,17 @@ class ScraperService:
                 total = None
         return films, bool(films), total
 
-    async def scrape_watchlist_all(self, username: str, max_pages: int = 50) -> List[dict]:
-        """Scrape every page of a user's watchlist (sequential, jittered)."""
-        return await self._scrape_listing_all(username, "watchlist", max_pages)
-
-    async def scrape_user_likes(self, username: str, max_pages: int = 20) -> List[dict]:
-        """Scrape liked films from `/{user}/likes/films/` for B-38 group-sync
-        enrichment. Same HTML structure as watchlist; smaller default cap
-        because the centroid signal stabilizes well before 1400 films."""
-        return await self._scrape_listing_all(username, "likes/films", max_pages)
-
-    async def _scrape_listing_all(self, username: str, path_suffix: str, max_pages: int) -> List[dict]:
-        all_films: list[dict] = []
-        seen: set[str] = set()
-        last_page = 0
-        for page in range(1, max_pages + 1):
-            last_page = page
-            films, has_more, _ = await self._scrape_listing_page(username, path_suffix, page)
-            for f in films:
-                slug = f.get("film_slug")
-                if slug and slug not in seen:
-                    seen.add(slug)
-                    all_films.append(f)
-            if not has_more:
-                break
-            if page < max_pages:
-                await _jittered_sleep()
-        logger.info(
-            f"{path_suffix} scrape complete for {username}: {len(all_films)} films across {last_page} pages"
-        )
-        return all_films
+    async def scrape_user_likes(self, username: str) -> List[dict]:
+        """The latest films a member liked: the first page holds 72."""
+        films, _, _ = await self._scrape_listing_page(username, "likes/films", 1)
+        return films
 
     async def _member_page(self, username: str, path: str) -> BeautifulSoup:
         """A page of a member's profile; empty when it did not come."""
         base = f"https://letterboxd.com/{username}/"
         return BeautifulSoup(await self._fetch_with_curl_cffi(f"{base}{path}", referer=base) or "", "html.parser")
 
-    async def scrape_films(self, username: str, known_total: Optional[int], max_pages: int = 50) -> tuple[list[dict], Optional[int]]:
+    async def scrape_films(self, username: str, known_total: Optional[int], max_pages: int = 200) -> tuple[list[dict], Optional[int]]:
         """Every film marked as watched, logged in the diary or not -> (films, Letterboxd's total).
 
         Stops at the first page when the total is `known_total`: nothing was marked since.
@@ -219,7 +229,6 @@ class ScraperService:
                 films += [{**f, **_own_marks(tile)} for f in self._parse_poster_containers(tile.select("div[data-item-slug]"))]
             if not soup.select_one("a.next"):
                 break
-            await _jittered_sleep()
         return films, total
 
     async def scrape_diary_page(self, username: str, page: int) -> tuple[list[dict], bool]:
@@ -273,7 +282,6 @@ class ScraperService:
         cache_key: str,
         url: str,
         *,
-        sleep_after: bool = False,
         warn_prefix: Optional[str] = None,
     ) -> Optional[int]:
         """Resolve a Letterboxd film URL/slug to a TMDB ID using the shared Redis cache."""
@@ -292,16 +300,36 @@ class ScraperService:
         if tmdb_id is None and warn_prefix:
             logger.warning(f"Could not find TMDB ID for {warn_prefix}")
         elif tmdb_id is not None and warn_prefix:
-            logger.info(f"Resolved {warn_prefix} -> tmdb_id={tmdb_id} (caching 30d)")
+            logger.info(f"Resolved {warn_prefix} -> tmdb_id={tmdb_id}")
         await set_cached_tmdb_id(cache_key, tmdb_id, r)
-        if sleep_after:
-            await _jittered_sleep()
         return tmdb_id
 
-    async def get_tmdb_id(self, film_slug: str) -> Optional[int]:
-        """Resolve a Letterboxd slug to a TMDB ID (30d hit / 7d MISS cache)."""
+    async def _id_in_catalogue(self, slug: str, title: Optional[str], year: Optional[int]) -> Optional[int]:
+        """The film as we already hold it, when its name leaves no doubt.
+
+        A slug that is not the bare title carries a year or a number: Letterboxd's own mark that the
+        name has a namesake, so its page is asked. Over the 956 slugs resolved by 2026-12-24 this
+        answered 741, all right but a series that came without a year.
+        """
+        if not title or not year or _norm_title(title).replace(" ", "") != slug.replace("-", ""):
+            return None
+        from config import AsyncSessionLocal
+        async with AsyncSessionLocal() as db:
+            ids = (await db.execute(
+                select(Movie.tmdb_id)
+                .where(or_(Movie.title == title, Movie.original_title == title), Movie.year.between(year - 1, year + 1))
+                .limit(2)
+            )).scalars().all()
+        return ids[0] if len(ids) == 1 else None
+
+    async def get_tmdb_id(self, film_slug: str, title: Optional[str] = None, year: Optional[int] = None) -> Optional[int]:
+        """Resolve a Letterboxd slug to a TMDB ID: the cache, our catalogue, and only then the film's page."""
         if not film_slug or not _SAFE_SLUG_RE.match(film_slug):
             return None
+        r = await self._get_redis()
+        if await get_cached_tmdb_id(film_slug, r) is None and (held := await self._id_in_catalogue(film_slug, title, year)):
+            await set_cached_tmdb_id(film_slug, held, r)
+            return held
         return await self._resolve_cached_url(
             film_slug,
             f"https://letterboxd.com/film/{film_slug}/",
@@ -322,7 +350,7 @@ class ScraperService:
             or not _SAFE_SHORT_PATH_RE.fullmatch(parsed.path or "")
         ):
             return None
-        return await self._resolve_cached_url(url, url, sleep_after=True)
+        return await self._resolve_cached_url(url, url)
 
     async def set_resolved_tmdb_id(self, film_slug: str, tmdb_id: Optional[int]) -> None:
         """Public hook for callers that resolved a slug via a different path
@@ -349,12 +377,15 @@ class ScraperService:
             async with curl_requests.AsyncSession() as session:
                 # Warm-up: seeds com.xk72.webparts.csrf in the session jar.
                 # The /csi/ endpoint rejects requests without it.
+                if not await letterboxd_queue.turn():
+                    return None
                 warmup = await session.get(
                     "https://letterboxd.com/",
                     headers=self.headers,
                     impersonate="chrome120",
                     timeout=15,
                 )
+                letterboxd_queue.answered(warmup.status_code)
                 if warmup.status_code != 200:
                     logger.warning(f"[scraper] popular warmup -> {warmup.status_code}")
                     return None
@@ -366,12 +397,15 @@ class ScraperService:
                 csi_headers["Sec-Fetch-Mode"] = "cors"
                 csi_headers["Sec-Fetch-Site"] = "same-origin"
 
+                if not await letterboxd_queue.turn():
+                    return None
                 resp = await session.get(
                     LETTERBOXD_POPULAR_URL,
                     headers=csi_headers,
                     impersonate="chrome120",
                     timeout=15,
                 )
+                letterboxd_queue.answered(resp.status_code)
                 if resp.status_code != 200:
                     logger.warning(f"[scraper] popular /csi/ -> {resp.status_code}")
                     return None
@@ -441,8 +475,7 @@ class ScraperService:
         can use it as a curation / ordering signal — currently a quality
         filter in the engine's popular section.
 
-        Slug resolution goes through the 30d Redis cache so a repeat run
-        does ~0 work for the resolution step (5ms per slug on cache hit).
+        Slugs go through the cache and the catalogue, so a repeat run asks for almost none.
         """
         items = await self.scrape_popular_this_week()
         resolved: List[Dict] = []
@@ -450,14 +483,11 @@ class ScraperService:
             slug = it.get("letterboxd_slug")
             if not slug:
                 continue
-            tid = await self.get_tmdb_id(slug)
+            tid = await self.get_tmdb_id(slug, it.get("title"), it.get("year"))
             if tid is not None:
                 resolved.append({
                     "tmdb_id": tid,
                     "letterboxd_rating": it.get("letterboxd_rating"),
                 })
-            # Jitter between film-page scrapes when the slug wasn't cached.
-            # (cached resolutions return <5ms so this is a no-op for them.)
-            await asyncio.sleep(random.uniform(0.2, 0.4))
         return resolved
 

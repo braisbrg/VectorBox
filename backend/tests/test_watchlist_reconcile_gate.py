@@ -108,11 +108,14 @@ class _FakeDB:
             return MagicMock(rowcount=7)
         self._selects += 1
         if self._selects == 1:
-            return MagicMock(all=lambda: [(500,), (501,), (502,), (503,)])
+            return MagicMock(all=lambda: [(500, 500), (501, 501), (502, 502), (503, 503)])
         row = MagicMock(is_watchlist=True, watchlist_rank=0)
         result = MagicMock()
         result.scalars.return_value.first.return_value = row
         return result
+
+    async def scalar(self, _stmt):
+        return 0
 
     def add(self, obj):
         pass
@@ -127,7 +130,7 @@ def _fake_scraper(pages):
     scraper._scrape_listing_page = AsyncMock(
         side_effect=lambda _u, _p, page: pages.get(page, ([], False, None))
     )
-    scraper.get_tmdb_id = AsyncMock(side_effect=lambda slug: 500 + int(slug.split("-")[1]))
+    scraper.get_tmdb_id = AsyncMock(side_effect=lambda slug, *_: 500 + int(slug.split("-")[1]))
     scraper.set_resolved_tmdb_id = AsyncMock()
     scraper.close = AsyncMock()
     return scraper

@@ -48,6 +48,11 @@ not just what changed. Where a number appears, it was taken from the running sys
 - **A Letterboxd sync brings everything you marked as watched.**
   - The public RSS stops at the ten latest films. The sync now also reads the diary and the list of films watched, back to what it already holds. On an account that had not synced since September it added 106 films, 27 ratings and 8 reviews; Letterboxd lists 462 and only its 3 series are left out.
   - The like has another name in the feed than the one the code read, so every sync wrote "not liked" over it. Reviews were never read at all.
+- **Letterboxd is asked once for each thing.** Counted on a stand-in site, for a reader with 460 films and a watchlist of 660:
+  - A first sync made 794 requests, one page per film although the catalogue held them all; it makes 33. On a real page the catalogue answered for 49 of 72 films, all of them right, and the rest are asked once.
+  - A day with one film logged made 34, because logging takes the film off the watchlist and that read as a removal made by hand; it makes 4.
+  - Every request of every reader now waits in one line, about one a second, and five refusals in a row stop it for fifteen minutes. Each sync kept its own pace, so ten people joining together were ten crawlers.
+  - Group sync asked for each guest again with every filter change; it asks once an hour.
 - **A film can be taken off the watchlist** from its card, Quick Look and its own page; before, it could only be added again.
 - **On a phone, touching the right edge of a poster dismissed the film or marked it as seen.** The hover buttons were invisible there but still took the tap, on 34 of the poster's 118 px.
 - **The welcome guide no longer opens by itself** over the screen two seconds after arriving; its button is highlighted until it is opened once.

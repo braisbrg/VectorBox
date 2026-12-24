@@ -21,6 +21,7 @@ from services.data_processor import DataProcessor
 from services.embedding_service import EmbeddingService
 
 from services.movie_service import MovieService
+from services.scraper_service import letterboxd_queue
 from utils.scoring import normalize_film_similarity_score
 
 logger = logging.getLogger(__name__)
@@ -136,9 +137,12 @@ class RSSService:
         logger.info(f"Fetching RSS feed for {username}: {url}")
 
         # Timed httpx fetch + executor parse (feedparser URL fetch blocks without timeout).
+        if not await letterboxd_queue.turn():
+            return []
         try:
             async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
                 resp = await client.get(url, headers={"User-Agent": "VectorBox/1.0 (+rss-sync)"})
+                letterboxd_queue.answered(resp.status_code)
                 resp.raise_for_status()
                 raw = resp.content
         except httpx.HTTPError as e:
@@ -434,10 +438,28 @@ class RSSService:
 
         return await self._collect_guest_rss_only(username)
 
+    async def _guest_films(self, username: str) -> List[Dict]:
+        """A guest's latest films, asked of Letterboxd once an hour: every filter tried in a group asked again."""
+        import json as _json
+        from services.cache_service import get_shared_redis
+
+        redis, key = get_shared_redis(), f"groupsync:rss:{username.lower()}"
+        try:
+            if (cached := await redis.get(key)) is not None:
+                return _json.loads(cached)
+        except Exception as e:
+            logger.warning(f"[GroupSync] guest cache unread for {username}: {e}")
+        films = [{"tmdb_id": i.get("tmdb_id"), "rating": i.get("rating")} for i in await self.fetch_user_rss(username)]
+        try:
+            await redis.set(key, _json.dumps(films), ex=3600 if films else 300)
+        except Exception as e:
+            logger.warning(f"[GroupSync] guest cache unwritten for {username}: {e}")
+        return films
+
     async def _collect_guest_rss_only(self, username: str) -> Optional[Dict]:
         """Network-only guest RSS collector (safe for parallel asyncio.gather)."""
         try:
-            items = await self.fetch_user_rss(username)
+            items = await self._guest_films(username)
             if not items:
                 return None
             target_items = items[:50]
@@ -773,7 +795,7 @@ class RSSService:
 
     @staticmethod
     async def _warm_likes_centroid_bg(username: str, cache_key: str, ttl_s: int, qdrant: QdrantService) -> None:
-        """Background likes scraper so group HTTP requests never block on 10 pages + 50 slugs.
+        """Background likes scraper so group HTTP requests never block on a page and its 50 slugs.
 
         Static method on purpose: never captures `self` or a request-scoped DB session.
         """
@@ -786,7 +808,7 @@ class RSSService:
             scraper = ScraperService()
             tmdb_ids: List[int] = []
             try:
-                likes = await scraper.scrape_user_likes(username, max_pages=10)
+                likes = await scraper.scrape_user_likes(username)
                 if not likes:
                     logger.info(f"[GroupSync B-38] no likes scraped for {username}")
                     return
@@ -794,7 +816,7 @@ class RSSService:
                     slug = it.get("film_slug")
                     if not slug:
                         continue
-                    tid = await scraper.get_tmdb_id(slug)
+                    tid = await scraper.get_tmdb_id(slug, it.get("title"), it.get("year"))
                     if tid is not None:
                         tmdb_ids.append(tid)
                     if len(tmdb_ids) >= 50:

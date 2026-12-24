@@ -1,4 +1,4 @@
-"""Redis cache for Letterboxd slug -> TMDB ID (30d hit / 7d MISS sentinel)."""
+"""Redis cache for Letterboxd slug -> TMDB ID (180d hit / 7d MISS sentinel)."""
 from __future__ import annotations
 
 import logging
@@ -6,7 +6,7 @@ from typing import Literal, Optional, Union
 
 logger = logging.getLogger(__name__)
 
-_POSITIVE_TTL_S = 30 * 24 * 60 * 60   # 30 days
+_POSITIVE_TTL_S = 180 * 24 * 60 * 60  # a slug does not change film; at 30 days a whole watchlist was asked again each month
 _NEGATIVE_TTL_S = 7 * 24 * 60 * 60    # 7 days
 _MISS_SENTINEL = "MISS"
 

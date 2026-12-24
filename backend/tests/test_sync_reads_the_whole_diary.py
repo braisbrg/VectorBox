@@ -92,7 +92,7 @@ async def _sync(pages, known_total=None):
     ids = {"latest": 1, "again": 2, "unrated": 3, "series": None, "old": 5, "renamed": 6, "dumbo": 7}
     diary = [(1, datetime(2026, 12, 21)), (2, None), (5, datetime(2026, 8, 11)), (6, None)]
     watched = [(1, "Latest", None, 2013, None), (6, "Renamed", "Renombrada", 1999, None)]
-    db = MagicMock(commit=AsyncMock(), rollback=AsyncMock(), execute=AsyncMock(
+    db = MagicMock(commit=AsyncMock(), rollback=AsyncMock(), scalar=AsyncMock(return_value=2), execute=AsyncMock(
         side_effect=lambda stmt: MagicMock(all=lambda: watched if "original_title" in stmt.selected_columns else diary)))
     session = MagicMock(__aenter__=AsyncMock(return_value=db), __aexit__=AsyncMock(return_value=False))
     service = MagicMock(sync_items=AsyncMock(), sync_user_rss=AsyncMock(), aclose=AsyncMock())

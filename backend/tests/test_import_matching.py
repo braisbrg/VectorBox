@@ -159,7 +159,6 @@ def test_la_pagina_de_una_serie_no_trae_pelicula():
 def test_resolve_film_url_cachea_tambien_el_no(monkeypatch):
     """Un enlace corto se pide una vez; la respuesta, sea película o serie, queda en la caché."""
     import services.scraper_service as ss
-    monkeypatch.setattr(ss, "_jittered_sleep", AsyncMock())
     store = {}
     s = ScraperService()
     s._get_redis = AsyncMock(return_value=SimpleNamespace(
