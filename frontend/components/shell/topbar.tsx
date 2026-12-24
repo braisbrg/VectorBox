@@ -6,14 +6,12 @@ import { Sparkles } from "lucide-react";
 import { Wordmark } from "@/components/ui/wordmark";
 import { useUser } from "@clerk/nextjs";
 import { openMagicBox } from "@/components/magic-box-modal";
+import { useSuggestionKeys } from "@/hooks/useSuggestionKeys";
 import { useLanguage } from "@/components/language-provider";
 import { cn } from "@/lib/utils";
 
-/** Sentences to try, each shown when the bar has room for it. */
-const EXAMPLES = [
-    { key: "mb.sug_3", room: "@min-[820px]:block" },
-    { key: "mb.sug_1", room: "@min-[1080px]:block" },
-];
+/** Two of today's sentences, each shown when the bar has room for it. */
+const ROOM = ["@min-[820px]:block", "@min-[1080px]:block"];
 const never = () => () => {};
 
 /**
@@ -23,6 +21,7 @@ const never = () => () => {};
 export function ShellTopbar() {
     const { user } = useUser();
     const { t } = useLanguage();
+    const suggestions = useSuggestionKeys();
     const apple = useSyncExternalStore(never, () => /Mac|iPhone|iPad/.test(navigator.userAgent), () => false);
     const initial = (user?.username || user?.firstName || "U").charAt(0).toUpperCase();
 
@@ -42,11 +41,11 @@ export function ShellTopbar() {
                         <span className="shrink-0 font-display uppercase tracking-[0.08em] text-primary">{t("ui.magic_box")}</span>
                         <span className="truncate">{t("mb.topbar")}</span>
                     </button>
-                    {EXAMPLES.map(({ key, room }) => (
+                    {suggestions.slice(0, ROOM.length).map((key, i) => (
                         <button
                             key={key}
                             onClick={() => openMagicBox(t(key))}
-                            className={cn("hidden shrink-0 border border-border-2 px-2 py-0.5 text-[11px] text-fg-2 transition-colors hover:border-primary hover:text-primary", room)}
+                            className={cn("hidden shrink-0 border border-border-2 px-2 py-0.5 text-[11px] text-fg-2 transition-colors hover:border-primary hover:text-primary", ROOM[i])}
                         >
                             “{t(key)}”
                         </button>

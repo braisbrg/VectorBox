@@ -26,6 +26,11 @@ TITLE_BOOST_QUERY_MAX_LEN = 40
 TITLE_BOOST_MIN_SIM = 0.85
 TITLE_BOOST_VECTOR_WEIGHT = 0.70
 
+# In one row the match runs from about 78 to 88 and the quality weight from 0.6 to 0.98, so their plain product was
+# the VBS order: rho 0.94, against 0.08 with the match (22 queries, 2026-12-24). Cubed, what fits best opens the
+# row and nDCG@10 holds (0.876 against 0.873). At 5 one query falls under its floor; the match alone gives 0.735.
+MATCH_POWER = 3
+
 SEARCH_FETCH_DEFAULT = 20
 SEARCH_FETCH_POST_FILTERED = 150
 SEARCH_RESULT_LIMIT = 20
@@ -118,8 +123,13 @@ def quality_gate_weight(vbs: Optional[float], quality_gate_bypass: bool) -> floa
     return floor + (1.0 - floor) * sigmoid
 
 
+def rank_score(relevance: float, quality_weight: float) -> float:
+    """What the results are ordered by: how well a film matches, held back by how good it is."""
+    return (relevance / 100) ** MATCH_POWER * quality_weight
+
+
 def compute_relevance(raw_cosine: float, query: str, intent: MovieSearchIntent, title: str, vbs: Optional[float]) -> tuple[float, Optional[float], float]:
-    """Return `(display_relevance, title_sim_or_None, quality_weight)` — rank by product, display relevance."""
+    """Return `(display_relevance, title_sim_or_None, quality_weight)` — order by `rank_score`, display relevance."""
     score = normalize_similarity_score(raw_cosine)
     ts: Optional[float] = None
     if title_boost_eligible(intent, query) and (ts := title_sim_score(query, title)) >= TITLE_BOOST_MIN_SIM:

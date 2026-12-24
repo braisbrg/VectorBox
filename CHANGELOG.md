@@ -31,6 +31,11 @@ not just what changed. Where a number appears, it was taken from the running sys
 - **"Because you watched" changes every day** among your five best films, one per saga. It started from the same film until the library changed.
 - **Actors have a page**, like directors, and both are links in Quick Look and on the film's page.
 - **The search bar says what it is**: Magic Box, by name, with a sentence to try that searches on click, and "Ctrl K" outside a Mac.
+- **Magic Box puts first what fits the request.** Its order was the quality order whatever was asked (rank correlation 0.94 with the score, 0.08 with the match, over 22 searches). The match now weighs three times: 0.79 and 0.24, "road movie" opens with *Easy Rider*, and the labelled searches score the same (nDCG@10 0.876, it was 0.873).
+  - It understands "short": "una peli corta", "nothing too long" or "short comedy" look between 40 and 90 minutes, and "short films" up to 40. "Short and weird, like Lanthimos", one of its own examples, opened with a 141-minute film and now and then found nothing.
+  - A request made only of filters ("French cinema", "documentaries", "science fiction") picks the best of the catalogue. "Cine francés" was compared with the word "cinema" and brought documentaries about cinema. A film's country is the first it lists: *Terminator 2* also lists France.
+  - "Anime" is Japanese animation: "sci-fi anime" brought *Star Trek* and *Dune*. English requests take the same short cuts as Spanish ones.
+  - The examples change every day: six of 24, each one searched in Spanish and in English.
 - **A long biography can be read in full** on director and actor pages, with a link to Wikipedia in the reader's language. It was cut at four lines, with nothing to press.
 - **The reason for a recommendation is a fact that can be checked.** It could name a film the reader had rated badly: 48 % and 52 % of the time in two accounts with few ratings. It now only names films they liked, and only says two films are alike when they are closer than unrelated ones get.
 - **Closeness is always the same percentage.** Group sync showed the raw cosine and "fits everyone" without checking. On the shareable card, every pair measured read 93–96 %; now they range from 55 to 96 %, lower the more films each has rated.
@@ -39,16 +44,16 @@ not just what changed. Where a number appears, it was taken from the running sys
   - Streaming services lost their order, and "not on any service" also appeared when that could not be found out.
   - Films with two directors name both. Spanish titles reach search suggestions, the director page, onboarding, dismissed films and the share cards.
   - A visitor without an account was sent to the sign-in screen by links to film, director and "why" pages; they are no longer offered.
+- **Spanish titles are the ones used in Spain.** TMDB sends one translation per country and the last one won, usually Mexico's: "Sueño de fuga" is now "Cadena perpetua", "Duro de matar" is "Jungla de cristal". 4,684 titles changed, 1,330 more went back to the original, which is what Spain uses ("Pulp Fiction"), and 627 of the 1,369 films in Spanish no longer show their English title ("Pan's Labyrinth").
+- **A Letterboxd sync brings everything you marked as watched.**
+  - The public RSS stops at the ten latest films. The sync now also reads the diary and the list of films watched, back to what it already holds. On an account that had not synced since September it added 106 films, 27 ratings and 8 reviews; Letterboxd lists 462 and only its 3 series are left out.
+  - The like has another name in the feed than the one the code read, so every sync wrote "not liked" over it. Reviews were never read at all.
 - **A film can be taken off the watchlist** from its card, Quick Look and its own page; before, it could only be added again.
 - **On a phone, touching the right edge of a poster dismissed the film or marked it as seen.** The hover buttons were invisible there but still took the tap, on 34 of the poster's 118 px.
 - **The welcome guide no longer opens by itself** over the screen two seconds after arriving; its button is highlighted until it is opened once.
 - **Browser tests rewritten** on Clerk's testing tools: a guest's ratings reach their account, filters survive opening a film, title search to watchlist, no sideways scroll at 375 px, and the sign-in form's language. The old suite drove a PIN form that no longer exists.
 - **"Popular on Letterboxd" survives a feed cache bump.** The list was stored under the feed's cache version, so raising it to v4 hid the row until the next daily scrape.
 - **Rating films quickly on the carousel** started one clustering per film, all at once: 14 collided in one run of 15 films. A burst now rebuilds the clusters once, after the last rating.
-- **Spanish titles are the ones used in Spain.** TMDB sends one translation per country and the last one won, usually Mexico's: "Sueño de fuga" is now "Cadena perpetua", "Duro de matar" is "Jungla de cristal". 4,684 titles changed, 1,330 more went back to the original, which is what Spain uses ("Pulp Fiction"), and 627 of the 1,369 films in Spanish no longer show their English title ("Pan's Labyrinth").
-- **A Letterboxd sync brings everything you marked as watched.**
-  - The public RSS stops at the ten latest films. The sync now also reads the diary and the list of films watched, back to what it already holds. On an account that had not synced since September it added 106 films, 27 ratings and 8 reviews; Letterboxd lists 462 and only its 3 series are left out.
-  - The like has another name in the feed than the one the code read, so every sync wrote "not liked" over it. Reviews were never read at all.
 - **Maintenance and backup scripts:**
   - **Restoring a backup works.** `restore_manager.py` replayed the dump over the existing tables, every statement failed and it still reported success; it also deleted the live Qdrant collection before loading the new one. It now loads both copies aside, swaps them in only when they are whole, keeps the previous ones and exits 1 on failure. Tested against real Postgres and Qdrant servers, a broken dump included.
   - `backup_manager.py` deletes its snapshot from the Qdrant server after downloading it (five of them held 1 GB) and names the archive `.zip` only once it is complete.

@@ -123,8 +123,6 @@ export function searchToQuickLook(r: Omit<ShowcaseFilm, "score">, searched?: str
     };
 }
 
-export const SUGGESTION_KEYS = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => `mb.sug_${n}`);
-
 export function Kbd({ k }: { k: string }) {
     return (
         <span className="border border-border-2 bg-bg-3 px-[5px] py-px font-display text-[10px] tracking-[0.05em] text-fg-2">

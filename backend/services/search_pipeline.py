@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from models.database import Movie
 from services.magic_search_ranking import (
     RELAX_TOP_COSINE_FLOOR, RELAXED_MIN_ROW, SEARCH_RESULT_LIMIT,
-    compute_relevance, movie_passes_post_filter, needs_era_or_country_relaxation,
+    compute_relevance, movie_passes_post_filter, needs_era_or_country_relaxation, rank_score,
     relaxable_dimension, relaxed_filters, search_fetch_limit, should_run_deep_analysis,
     trim_to_relevant,
 )
@@ -145,9 +145,10 @@ async def catalogue_selection(
     original_language: Optional[str] = None, spoken_languages: Optional[List[str]] = None,
 ):
     """Select quality-gated films directly from Postgres when vector search is bypassed."""
-    from services.recommendation_engine import _sample_cached_movie_ids, movie_quality_gate, runtime_at_most
+    from services.recommendation_engine import SHORT_FILM_MAX_RUNTIME, _sample_cached_movie_ids, movie_quality_gate, runtime_at_most
 
-    conds = [*movie_quality_gate(), Movie.vectorbox_score >= floor, Movie.poster_path.is_not(None)]
+    shorts = bool(max_runtime_minutes) and max_runtime_minutes <= SHORT_FILM_MAX_RUNTIME
+    conds = [*movie_quality_gate(include_shorts=shorts), Movie.vectorbox_score >= floor, Movie.poster_path.is_not(None)]
     if genres:
         conds.extend([Movie.genres.contains([g]) for g in genres] if require_all_genres else [Movie.genres.overlap(genres)])
     if exclude_genres:
@@ -162,7 +163,8 @@ async def catalogue_selection(
         (min_imdb_rating, lambda v: Movie.imdb_rating >= v),
         (min_metacritic, lambda v: Movie.metacritic_rating >= v),
         (min_rating, lambda v: Movie.vote_average >= v),
-        (countries, lambda v: Movie.omdb_countries.overlap(v)),
+        # The first country is whose film it is: Terminator 2 lists France too.
+        (countries, lambda v: Movie.omdb_countries[1].in_(v)),
         (original_language, lambda v: Movie.original_language == v),
         (spoken_languages, lambda v: Movie.omdb_languages.overlap(v)),
         (watchlist_ids, lambda v: Movie.tmdb_id.in_(v)),
@@ -336,7 +338,7 @@ async def hydrate_and_rank_results(
         relevance, _, qw = compute_relevance(r["score"], query, intent, meta.get("title") or "", db_movie.vectorbox_score if db_movie else None)
         results.append(_format_movie_result(
             meta, tmdb_id, db_movie, round(relevance, 0),
-            poster_path=poster_path, _rank=relevance * qw,
+            poster_path=poster_path, _rank=rank_score(relevance, qw),
             outside_filters=r.get("outside_filters"), lexical_match=bool(r.get("lexical_match")),
         ))
 

@@ -283,7 +283,7 @@ async def test_catalogue_selection_enforces_oscars_runtime_and_require_all_genre
     assert "movies.runtime <= 100" in sql
     assert "movies.genres @> ARRAY['Family']" in sql or "'Family' = ANY (movies.genres)" in sql
     assert "movies.genres @> ARRAY['Animation']" in sql or "'Animation' = ANY (movies.genres)" in sql
-    assert "movies.omdb_countries && ARRAY['Italy']" in sql
+    assert "movies.omdb_countries[1] IN ('Italy')" in sql  # 2026-12-24: the first country, not any it lists
 
 
 def test_audience_animation_and_country_fallback_guards():

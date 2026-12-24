@@ -64,6 +64,17 @@ _QUALITY_CUES = tuple(w.translate(_ACCENTS) for w in (
     "must see", "must-see", "really good",
 ))
 QUALITY_REQUEST_MIN_VBS = 75
+# "Corta" the adjective: "un asesino que corta cabezas" is a verb, and "más corta" measures against another film.
+_SHORT_CUE_RE = re.compile(
+    r"(?<!que )(?<!se )(?<!le )(?<!mas )\bcort(?:a|as|ita|itas)\b(?! (?:la|el|las|los|su|sus|un|una|con|a|al|en|cabezas|cuellos)\b)"
+    + "|(?:" + "|".join(f"(?<=\\b{w} )" for w in ("algo", "muy", "thriller", "thrillers", "drama", "dramas", "documental", "documentales", "western", "westerns", "musical", "musicales"))
+    + r")cort(?:o|os|ito|itos)\b"
+    r"|\bno (?:(?:sea|sean|es|muy|demasiado|tan) )*larg(?:a|as|o|os)\b|\b(?:dure poco|no dure (?:mucho|demasiado))\b"
+    r"|\bsomething short\b|\bshort (?=and |but )|\bshort (?!film)(?=(?:\w+ )?(?:movie|flick)s?\b)|\bshort (?=(?:comedy|comedies|dramas?|thrillers?|westerns?|musicals?|documentary|documentaries)\b(?! films?))|\bnot (?:too |very )?long\b(?! (?:ago|for|after))"
+)
+_SHORT_FILM_RE = re.compile(r"\bcortometrajes?\b|\bshort films?\b|^(?:(?:un|unos|los|mejores) )*cortos?\b")
+SHORT_MAX_MINUTES = 90
+SHORT_FILM_MINUTES = 40  # below this it is a "cortometraje", and whoever asks for "una corta" wants a film
 _AUDIENCE_CUES = tuple(w.translate(_ACCENTS) for w in (
     "para ver con", "para toda la familia", "en familia", "con niños", "con los niños",
     "con mis hijos", "con los peques", "que guste a", "padres e hijos", "para niños",
@@ -101,7 +112,7 @@ _TMDB_GENRES = (
     "Drama", "Family", "Fantasy", "History", "Horror", "Music", "Mystery",
     "Romance", "Science Fiction", "TV Movie", "Thriller", "War", "Western",
 )
-_SIMPLE_GENRE_PHRASES = {"ciencia ficcion": "Science Fiction", "sci fi": "Science Fiction", "scifi": "Science Fiction"}
+_SIMPLE_GENRE_PHRASES = {"ciencia ficcion": "Science Fiction", "science fiction": "Science Fiction", "sci fi": "Science Fiction", "scifi": "Science Fiction"}
 _SIMPLE_GENRES = {
     alias: canon
     for canon, aliases in (
@@ -109,18 +120,18 @@ _SIMPLE_GENRES = {
         ("Comedy", ("comedia", "comedias", "comedy", "comedies")),
         ("Drama", ("drama", "dramas")),
         ("Thriller", ("thriller", "thrillers", "suspense")),
-        ("Animation", ("animacion", "animation", "dibujos")),
+        ("Animation", ("animacion", "animation", "animated", "dibujos")),
         ("Documentary", ("documental", "documentales", "documentary", "documentaries")),
         ("Western", ("western", "westerns")),
         ("Action", ("accion", "action")),
-        ("Romance", ("romance", "romantica", "romanticas", "romantico")),
+        ("Romance", ("romance", "romantica", "romanticas", "romantico", "romantic")),
         ("Mystery", ("misterio", "mystery")),
         ("Crime", ("crimen", "crime", "policiaca")),
         ("Fantasy", ("fantasia", "fantasy")),
         ("War", ("guerra", "belica", "belicas", "war")),
-        ("History", ("historia", "historica", "historicas", "history")),
+        ("History", ("historia", "historica", "historicas", "history", "historical")),
         ("Adventure", ("aventura", "aventuras", "adventure")),
-        ("Music", ("musica", "musical", "musicales", "music")),
+        ("Music", ("musica", "musical", "musicales", "music", "musicals")),
         ("Family", ("familia", "family")),
     )
     for alias in aliases
@@ -152,7 +163,7 @@ _STUDIO_GROUPS = (
     (("neon",), ["NEON"]), (("miramax",), ["Miramax"]), (("toho",), ["TOHO"]),
     (("hammer", "hammer film productions"), ["Hammer Film Productions"]),
     (("shaw brothers",), ["Shaw Brothers"]), (("marvel", "marvel studios"), ["Marvel Studios"]),
-    (("laika",), ["Laika"]),
+    (("laika",), ["LAIKA", "LAIKA Live Action"]),
 )
 _STUDIO_CANONICAL_MAP: Dict[str, List[str]] = {a: names for aliases, names in _STUDIO_GROUPS for a in aliases}
 _SIMPLE_STUDIO_PHRASES = tuple(k for k in _STUDIO_CANONICAL_MAP if " " in k)
@@ -162,7 +173,7 @@ _PREP_STUDIO_TOKENS = frozenset({"warner", "universal", "paramount", "searchligh
 _SIMPLE_COUNTRIES = {
     alias: canon
     for canon, aliases in (
-        ("Japan", ("japones", "japonesa", "japoneses", "japonesas", "japanese", "japon", "japan")),
+        ("Japan", ("anime", "japones", "japonesa", "japoneses", "japonesas", "japanese", "japon", "japan")),
         ("South Korea", ("coreano", "coreana", "coreanos", "coreanas", "korean", "corea", "korea")),
         ("France", ("frances", "francesa", "franceses", "francesas", "french", "francia", "france")),
         ("Spain", ("espanol", "espanola", "espanoles", "espanolas", "spanish", "espana", "spain")),
@@ -178,10 +189,10 @@ _SIMPLE_FILLER = frozenset({
     "de", "del", "la", "las", "lo", "los", "el", "en", "un", "una", "unos", "unas",
     "peli", "pelis", "pelicula", "peliculas", "cine", "film", "films", "movie", "movies",
     "anos", "decade", "from", "the", "of", "and", "y", "studio", "studios", "estudio", "estudios",
-    "productora", "productoras", "para", "ver", "con", "by",
+    "productora", "productoras", "para", "ver", "con", "by", "a", "an", "algo", "cinema",
 })
 
-PARSE_CACHE_VERSION = "v2"
+PARSE_CACHE_VERSION = "v3"  # v3: "corta" is a running time
 PARSE_CACHE_TTL = 60 * 60 * 24 * 7
 PARSE_FAILURE_PREFIXES = ("No LLM available", "All models failed", "LLM unavailable")
 
@@ -272,13 +283,21 @@ def names_an_audience(query: str) -> bool:
     return any(c in q for c in _AUDIENCE_CUES) or any(c in q for c in _AUDIENCE_EXACT)
 
 
+def _asked_minutes(query: str) -> Optional[tuple[Optional[int], int]]:
+    """`(shortest, longest)` when the query asks for something short in words."""
+    norm = _norm_simple_query(query or "")
+    if _SHORT_FILM_RE.search(norm):
+        return None, SHORT_FILM_MINUTES
+    return (SHORT_FILM_MINUTES, SHORT_MAX_MINUTES) if _SHORT_CUE_RE.search(norm) else None
+
+
 class MovieSearchIntent(BaseModel):
     semantic_query: str = Field(..., description="Thematic plot/tone/mood expanded with synonyms. Omit era, language, country, audience, quality.")
     year_min: Optional[int] = Field(None, description="Start year (80s->1980, modern->2010, recent->2020).")
     year_max: Optional[int] = Field(None, description="End year (classic->1985, 90s->1999).")
     include_genres: Optional[List[str]] = Field(None, description="Title-Case TMDB genres.")
     min_runtime_minutes: Optional[int] = Field(None, description="Min runtime (min).")
-    max_runtime_minutes: Optional[int] = Field(None, description="Max runtime (min).")
+    max_runtime_minutes: Optional[int] = Field(None, description="Max runtime (min), when the query names one.")
     min_rating: Optional[float] = Field(None, description="Min TMDB rating (0-10).")
     min_vectorbox_score: Optional[float] = Field(None, description="Min VBS (0-100): 75 good, 85 masterpiece.")
     popularity_vibe: Literal["blockbuster", "hidden_gem", "any"] = Field("any", description="'hidden_gem' or 'blockbuster'.")
@@ -377,6 +396,15 @@ def ensure_country_filter(intent: MovieSearchIntent, query: str) -> MovieSearchI
     return intent
 
 
+def ensure_runtime_filter(intent: MovieSearchIntent, query: str) -> MovieSearchIntent:
+    if asked := _asked_minutes(query):
+        shortest, longest = asked
+        intent.max_runtime_minutes = intent.max_runtime_minutes or longest
+        if intent.max_runtime_minutes > SHORT_FILM_MINUTES:
+            intent.min_runtime_minutes = intent.min_runtime_minutes or shortest
+    return intent
+
+
 def strip_era_from_semantic_query(intent: MovieSearchIntent) -> MovieSearchIntent:
     if not (intent.year_min or intent.year_max):
         return intent
@@ -426,10 +454,17 @@ def guard_popularity_and_open(intent: MovieSearchIntent, query: str) -> MovieSea
     return intent
 
 
+def guard_reference_person(intent: MovieSearchIntent) -> MovieSearchIntent:
+    """"Como las de Lanthimos" asks for films like his: with him as a filter too, only his own fit, and none did."""
+    if intent.reference_movie:
+        intent.crew_role = intent.crew_name = None
+    return intent
+
+
 def finalize_intent(intent: MovieSearchIntent, query: str) -> MovieSearchIntent:
-    for fn in (guard_language_filter, ensure_country_filter, ensure_decade_filter, ensure_semantic_query, ensure_quality_filter, ensure_audience_request, guard_popularity_and_open):
+    for fn in (guard_language_filter, ensure_country_filter, ensure_decade_filter, ensure_runtime_filter, ensure_semantic_query, ensure_quality_filter, ensure_audience_request, guard_popularity_and_open):
         intent = fn(intent, query)
-    return strip_era_from_semantic_query(guard_oscar_awards(intent))
+    return strip_era_from_semantic_query(guard_oscar_awards(guard_reference_person(intent)))
 
 
 def parse_failed(intent: MovieSearchIntent) -> bool:
@@ -450,7 +485,7 @@ def _intent_cache_partition(query: str) -> tuple:
     lang_tokens = _extract_language_cue_tokens(query)
     return (
         tuple(sorted(_QUERY_NUMBERS_RE.findall(q_norm))),
-        bool(lang_tokens), lang_tokens, names_an_audience(query),
+        bool(lang_tokens), lang_tokens, names_an_audience(query), _asked_minutes(query),
         any(c in q_norm for c in _QUALITY_CUES),
         tuple(_extract_studio_tokens(q_norm)),
         tuple(sorted(w for w in _WORD_RE.findall(q_norm) if w in _CREW_CUE_TOKENS)),
@@ -580,7 +615,10 @@ def _scan_simple_tokens(norm: str) -> dict:
     for tok in work.split():
         if tok in _SIMPLE_FILLER:
             continue
-        if tok in _SIMPLE_GENRES:
+        if tok == "anime":  # a genre and a country in one word: "sci-fi anime" brought Star Trek and Dune
+            genres.append("Animation")
+            countries.append("Japan")
+        elif tok in _SIMPLE_GENRES:
             genres.append(_SIMPLE_GENRES[tok])
         elif tok in _UNAMBIGUOUS_STUDIO_TOKENS:
             studios.extend(_STUDIO_CANONICAL_MAP[tok])
@@ -638,10 +676,14 @@ def try_parse_simple_intent(query: str) -> Optional[MovieSearchIntent]:
     raw = (query or "").strip()
     if not raw or names_an_audience(raw) or not (norm := _norm_simple_query(raw)):
         return None
-    scan = _scan_simple_tokens(norm)
-    if scan["unknown"] or not any((scan["genres"], scan["studios"], scan["countries"], scan["year_min"] is not None, scan["year_max"] is not None, scan["popularity_vibe"] != "any")):
+    scan = _scan_simple_tokens(_SHORT_FILM_RE.sub(" ", _SHORT_CUE_RE.sub(" ", norm)))
+    named = any((scan["genres"], scan["studios"], scan["countries"], scan["year_min"] is not None, scan["year_max"] is not None, scan["popularity_vibe"] != "any"))
+    if scan["unknown"] or not (named or _asked_minutes(raw)):
         return None
-    return finalize_intent(MovieSearchIntent(**_fields_from_scan(raw, scan, "Deterministic local fast-path")), raw)
+    fields = _fields_from_scan(raw, scan, "Deterministic local fast-path")
+    if not named:
+        fields["semantic_query"] = "films"  # "una peli corta" has no subject to search by
+    return finalize_intent(MovieSearchIntent(**fields), raw)
 
 
 def extract_local_fallback_fields(query: str, reasoning: str) -> dict:
@@ -731,7 +773,7 @@ RULES:
 1. Numbers are JSON numbers, never strings; unset optionals are null.
 2. Expand semantic_query (plot/tone/subgenres: quinqui, giallo, nouvelle vague, j-horror) in English with 3-4 synonyms; omit era/language/country/audience/studio/crew.
 3. Era/vibe: classic->year_max=1985, 90s->1990..1999; obscure/underrated->popularity_vibe='hidden_gem'.
-4. Studios->production_companies, person->crew_role+crew_name, 'like X'->reference_movie, kids/family->audience_request+mpaa_ratings."""
+4. Studios->production_companies, person->crew_role+crew_name, 'like X'->reference_movie (the film's title, or only the person's name for 'like X's films'), kids/family->audience_request+mpaa_ratings."""
     messages = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": f"### USER QUERY ###\n{_sanitize_delimiters(user_query)}\n### END USER QUERY ###"},

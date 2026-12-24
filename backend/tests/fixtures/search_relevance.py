@@ -166,6 +166,22 @@ GRADES = {
     },
 }
 
+# 2026-12-24: 75 films that other ways of ordering put in the top 10 and nobody had judged, so they counted as
+# misses. Labelled blind, by title and synopsis, without knowing which order brought them; 29 of them got a 0.
+for _label, _more in {
+    "anime 90s": {18095: 2, 39324: 2},
+    "atracos 70s": {27349: 2, 40022: 1, 76294: 1, 22784: 1, 178032: 2},
+    "cyberpunk": {284427: 1, 9381: 1, 16234: 1, 307663: 1, 586810: 2},
+    "duelo": {2010: 2, 44361: 2, 271039: 1, 469312: 2, 414453: 1, 17962: 1, 329865: 1},
+    "giallo italiano": {26504: 2, 27431: 2, 19236: 1},
+    "noir 40s": {35006: 2, 1840: 2, 2443: 1, 26243: 2, 963: 2, 1092: 2},
+    "slasher 80s": {10072: 2, 19236: 1, 11033: 1},
+    "soledad urbana": {104086: 2, 90835: 2, 951029: 2, 583268: 2, 63215: 2, 11104: 2, 31056: 2, 101482: 2, 86267: 1, 24170: 2},
+    "thrillers coreanos": {1058424: 1, 21781: 2, 987470: 2, 615173: 1},
+    "zombis 40s": {29243: 1},
+}.items():
+    GRADES[_label].update(_more)
+
 # ── familia B: lookup de entidad (la barra de búsqueda) ──────────────────────
 #
 # Aquí la relevancia no es graduada: o aciertas la película o no. Se mide MRR@5,

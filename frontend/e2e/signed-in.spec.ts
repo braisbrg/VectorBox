@@ -74,10 +74,31 @@ test("an example in the bar searches at once and keeps the earlier searches", as
     });
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/feed");
-    await page.getByRole("button", { name: es.mb.sug_3 }).click();
-    await expect(page.getByLabel(es.ui.mb_search_label)).toHaveValue(es.mb.sug_3);
-    await expect.poll(() => sent).toBe(es.mb.sug_3);
-    expect(await page.evaluate(() => localStorage.getItem("vb_mb_recents"))).toBe(JSON.stringify([es.mb.sug_3, "una de antes"]));
+    const example = page.locator("header").getByRole("button", { name: "“" }).first();
+    const sentence = (await example.textContent())!.trim().slice(1, -1);
+    await example.click();
+    await expect(page.getByLabel(es.ui.mb_search_label)).toHaveValue(sentence);
+    await expect.poll(() => sent).toBe(sentence);
+    expect(await page.evaluate(() => localStorage.getItem("vb_mb_recents"))).toBe(JSON.stringify([sentence, "una de antes"]));
+});
+
+// Until 2026-12-24 the examples were the same eight every day.
+test("the examples change every day and all of them get their turn", async ({ page }) => {
+    const seen = new Set<string>();
+    for (const day of [0, 1, 2, 3]) {
+        // The visitor's offset and not the clock: with another date Clerk takes the session for expired.
+        await page.addInitScript((days) => {
+            Date.prototype.getTimezoneOffset = () => -days * 24 * 60;
+        }, day);
+        await page.goto("/mb");
+        const examples = page.locator("main").getByRole("button", { name: "“" });
+        await expect(examples).toHaveCount(6);
+        // The server draws the first six; the page changes them for today's.
+        await expect.poll(async () => (await examples.allTextContents()).some((s) => seen.has(s))).toBe(false);
+        for (const s of await examples.allTextContents()) seen.add(s);
+    }
+    const written = Object.entries(es.mb).filter(([key]) => key.startsWith("sug_")).map(([, s]) => `“${s}”`);
+    expect([...seen].sort()).toEqual(written.sort());
 });
 
 // Until 2026-12-23 the film opened in a window over the page: seeing the next one took closing it first.
@@ -111,6 +132,20 @@ for (const role of ["director", "actor"]) test(`the panel leads to the ${role}'s
     await expect(page.getByRole("dialog")).toHaveCount(0);
 });
 
+// Until 2026-12-24 a long biography ended in "…" after four lines, with no way to read the rest.
+test("a long biography opens in full, and leads to Wikipedia", async ({ page }) => {
+    await page.goto("/director/Christopher%20Nolan");
+    const more = page.getByRole("button", { name: es.dir.bio_more });
+    await expect(more).toHaveAttribute("aria-expanded", "false", { timeout: 20_000 });
+    const biography = page.locator("main header p.whitespace-pre-line");
+    const hidden = () => biography.evaluate((p) => p.scrollHeight - p.clientHeight);
+    expect(await hidden()).toBeGreaterThan(0);
+    await more.click();
+    expect(await hidden()).toBe(0);
+    await expect(page.getByRole("button", { name: es.dir.bio_less })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Wikipedia" })).toHaveAttribute("href", /\/eswiki,enwiki,eswiki\/Q25191$/);
+});
+
 // Until 2026-12-24 the arrow jumped to another place on folding, squeezed against the logo.
 test("the button that folds the sidebar unfolds it from the same spot", async ({ page }) => {
     await page.goto("/feed");
@@ -132,20 +167,6 @@ test("no screen scrolls sideways on a phone", async ({ page }) => {
             [document.documentElement, ...document.querySelectorAll("main")].some((el) => el.scrollWidth > el.clientWidth)
         );
         expect(wide, path).toBe(false);
-// Until 2026-12-24 a long biography ended in "…" after four lines, with no way to read the rest.
-test("a long biography opens in full, and leads to Wikipedia", async ({ page }) => {
-    await page.goto("/director/Christopher%20Nolan");
-    const more = page.getByRole("button", { name: es.dir.bio_more });
-    await expect(more).toHaveAttribute("aria-expanded", "false", { timeout: 20_000 });
-    const biography = page.locator("main header p.whitespace-pre-line");
-    const hidden = () => biography.evaluate((p) => p.scrollHeight - p.clientHeight);
-    expect(await hidden()).toBeGreaterThan(0);
-    await more.click();
-    expect(await hidden()).toBe(0);
-    await expect(page.getByRole("button", { name: es.dir.bio_less })).toBeVisible();
-    await expect(page.getByRole("link", { name: "Wikipedia" })).toHaveAttribute("href", /\/eswiki,enwiki,eswiki\/Q25191$/);
-});
-
     }
 });
 

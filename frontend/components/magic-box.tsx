@@ -16,12 +16,12 @@ import {
     MagicBoxTitleResults,
     MagicBoxVibeResults,
     searchToQuickLook,
-    SUGGESTION_KEYS,
     type Chip,
     type SearchIntent,
     type SearchResult,
     type TitleResult,
 } from "@/components/magic-box-results";
+import { useSuggestionKeys } from "@/hooks/useSuggestionKeys";
 
 const RECENTS_KEY = "vb_mb_recents";
 const MODE_KEY = "vb_mb_mode";
@@ -33,6 +33,7 @@ export function MagicBox({ embedded = false, onClose, initialQuery }: {
     initialQuery?: string;
 }) {
     const { isSignedIn } = useUser();
+    const suggestions = useSuggestionKeys();
     const { language, t } = useLanguage();
     const router = useRouter();
     const [lowConfidence, setLowConfidence] = useState(false);
@@ -306,7 +307,7 @@ export function MagicBox({ embedded = false, onClose, initialQuery }: {
                     )}
                     <div className="eyebrow mb-2">{t("mb.try_")}</div>
                     <div className="flex flex-col gap-1.5">
-                        {SUGGESTION_KEYS.map((key) => t(key)).map((s) => (
+                        {suggestions.map((key) => t(key)).map((s) => (
                             <button key={s} onClick={() => runSearch(s)} className="border border-border-2 bg-bg-2 px-3 py-2 text-left font-mono text-xs text-fg transition-colors hover:border-primary">
                                 “{s}”
                             </button>

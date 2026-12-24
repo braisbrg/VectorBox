@@ -26,6 +26,7 @@ from services.magic_search_ranking import (
     CONFIDENCE_SAMPLE,
     LOW_CONFIDENCE_MEAN,
     OPEN_REQUEST_MIN_VBS,
+    RELAXED_MIN_ROW,
     has_descriptive_filters,
     is_low_confidence,
     is_quality_only_request,
@@ -508,7 +509,7 @@ async def _run_natural_search(
                     reference_runtime=ref_runtime,
                     raw_query=search_req.query,
                 )
-                if res:
+                if res and res.results:
                     return res
 
         degraded = parse_failed(intent)
@@ -535,20 +536,29 @@ async def _run_natural_search(
                 watchlist_applied=bool(watchlist_ids),
             )
 
-        if intent.production_companies and (intent.semantic_query or "").strip().lower() in ("", "films", "movies", "films, cinema", "cinema") and not intent.include_genres:
+        # Filters and no subject: there is nothing to compare films with. Until 2026-12-24 "cine francés" was compared
+        # with the word "cinema" and brought documentaries about cinema.
+        filters_only = (intent.reasoning or "").startswith("Deterministic") and intent.popularity_vibe == "any"
+        no_subject = (
+            (intent.production_companies or intent.max_runtime_minutes)
+            and (intent.semantic_query or "").strip().lower() in ("", "films", "movies", "films, cinema", "cinema")
+            and not (intent.include_genres or intent.crew_name or intent.awards_contains)
+        )
+        if filters_only or no_subject:
             picks = await _catalogue_selection(
                 db,
                 intent.min_vectorbox_score or 70,
-                genres=None,
+                genres=intent.include_genres,
                 top_ranked=True,
                 **_catalogue_kwargs_from_intent(
                     intent,
                     watchlist_ids,
                     watched_tmdb_ids,
-                    exclude_genres=["Horror", "Documentary"] if intent.audience_request else ["Documentary"],
+                    exclude_genres=[g for g in (["Horror", "Documentary"] if intent.audience_request else ["Documentary"]) if g not in (intent.include_genres or [])],
+                    require_all_genres=True,
                 ),
             )
-            if picks:
+            if len(picks) >= RELAXED_MIN_ROW or (picks and no_subject):
                 return SearchResponse(
                     results=_catalogue_results(picks),
                     intent={**intent.model_dump(), "reasoning": CATALOGUE_SELECTION_REASONING},
