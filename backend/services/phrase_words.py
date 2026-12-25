@@ -3,7 +3,11 @@
 Only data. `phrase_rules` reads it. Every form is written folded (no accents, lower case); `*` stands for the endings
 o/a/os/as and `+` for the endings of an adjective that ends in a consonant.
 """
+import json
+from pathlib import Path
 from typing import Any, Dict, List
+
+_DATA = Path(__file__).resolve().parent.parent / "data"
 
 
 def _forms(spec: str) -> List[str]:
@@ -156,12 +160,41 @@ PROVIDERS = _by_form({
 # "max" and "prime" are words too: only after "en", "on", "in".
 PROVIDERS_AFTER_A_CUE = frozenset({"max", "prime", "amazon", "movistar"})
 
-# Awards the catalogue has no data for: they are said, never guessed.
+# Which films (TMDB ids) won what. Written by `scripts/load_film_awards.py`.
+AWARD_FILMS: Dict[str, List[int]] = json.loads((_DATA / "film_awards.json").read_text(encoding="utf-8"))
+_FESTIVALS = ("cannes", "venice", "berlin", "san sebastian", "sundance", "sitges", "locarno", "annecy")
+AWARD_FILMS["any festival"] = sorted({film for award in _FESTIVALS for film in AWARD_FILMS[award]})
+AWARD_FILMS["any award"] = sorted({film for films in AWARD_FILMS.values() for film in films})
+AWARDS = _by_form({
+    "oscar": "oscar|oscars|academy award|academy awards|oscarizad*",
+    "oscar best film": "best picture winner|best picture winners|best picture oscar|best picture oscars",
+    "palme d'or": "palma de oro|palmas de oro|palme d or|palmes d or", "cannes": "festival de cannes|cannes film festival|cannes",
+    "golden lion": "leon de oro|leones de oro|golden lion|golden lions", "venice": "festival de venecia|venice film festival|mostra de venecia|venecia|venice",
+    "golden bear": "oso de oro|osos de oro|golden bear|golden bears", "berlin": "festival de berlin|berlin film festival|berlinale|berlin",
+    "golden shell": "concha de oro|conchas de oro|golden shell|golden shells", "san sebastian": "festival de san sebastian|san sebastian film festival|san sebastian|zinemaldia",
+    "goya": "goya|goyas|goya award|goya awards", "golden globe": "globo de oro|globos de oro|golden globe|golden globes", "bafta": "bafta|baftas|bafta award|bafta awards",
+    "cesar": "cesar|cesares|cesar award|cesar awards", "european film award": "premio del cine europeo|premios del cine europeo|european film award|european film awards",
+    "sundance": "festival de sundance|sundance film festival|sundance", "sitges": "festival de sitges|sitges film festival|sitges", "locarno": "leopardo de oro|golden leopard|festival de locarno|locarno film festival|locarno",
+    "annecy": "festival de annecy|annecy",
+    "any festival": "festivales|film festivals|festivals|festival award|festival awards|festival prize|festival|film festival|festivales de cine|festival de cine",
+})
+# Words with another life: a painter, a Roman, a city, a music festival. They are an award after "ganadora de", "premiada en".
+AWARDS_AFTER_A_CUE = frozenset("goya|cesar|cesares|venecia|venice|berlin|san sebastian|festival|film festival|festival de cine|sitges|locarno|annecy".split("|"))
+AWARD_FOR = _by_form({
+    "best film": "pelicula|picture|film|movie|motion picture", "best director": "director|directora|direccion|directing", "best actor": "actor|actor protagonista|leading actor", "best actress": "actriz|actriz protagonista|actress|leading actress",
+    "best supporting actor": "actor de reparto|actor secundario|supporting actor", "best supporting actress": "actriz de reparto|actriz secundaria|supporting actress",
+    "best international film": "pelicula internacional|pelicula extranjera|pelicula de habla no inglesa|pelicula en lengua extranjera|international film|international feature|international feature film|foreign film|foreign language film",
+    "best animated film": "pelicula de animacion|pelicula animada|animacion|animated film|animated feature|animated feature film|animated movie", "best documentary": "documental|pelicula documental|largometraje documental|documentary|documentary feature",
+    "best screenplay": "guion|guion original|guion adaptado|screenplay|original screenplay|adapted screenplay|writing", "best cinematography": "fotografia|cinematography", "best score": "banda sonora|banda sonora original|musica|musica original|score|original score",
+    "best visual effects": "efectos visuales|efectos especiales|efectos|visual effects|special effects",
+})
+# What "best film" is called where it has a name of its own.
+TOP_PRIZE = {"cannes": "palme d'or", "venice": "golden lion", "berlin": "golden bear", "san sebastian": "golden shell"}
+# Awards nobody told us who won: they are said, never guessed.
 UNKNOWN_AWARDS = _by_form({
-    "Cannes": "palma de oro|palmas de oro|palme d or|festival de cannes|cannes film festival|cannes", "Goya": "premio goya|premios goya|goyas|un goya|goya award|goya awards|goya a mejor pelicula|con goya",
-    "Golden Globe": "globo de oro|globos de oro|golden globe|golden globes", "Venice": "leon de oro|golden lion|festival de venecia|venice film festival",
-    "Berlin": "oso de oro|golden bear|berlinale|festival de berlin", "Sundance": "sundance", "César": "premio cesar|premios cesar|cesar award|cesar awards", "San Sebastián": "concha de oro|golden shell|festival de san sebastian",
-    "festivals": "festivales|film festivals|festivals|festival award|festival awards|festival prize|premio en un festival|premios en festivales",
+    "Feroz": "premio feroz|premios feroz", "Gaudí": "premio gaudi|premios gaudi", "Forqué": "premio forque|premios forque", "Ariel": "premio ariel|premios ariel", "Platino": "premio platino|premios platino",
+    "Razzie": "razzie|razzies|golden raspberry|golden raspberries|frambuesa de oro", "Critics' Choice": "critics choice|critics choice award|critics choice awards", "Independent Spirit": "independent spirit|spirit award|spirit awards|independent spirit award|independent spirit awards",
+    "David di Donatello": "david di donatello", "SAG": "sag award|sag awards",
 })
 # Where nobody told us what can be seen: said too, never guessed.
 UNKNOWN_PLATFORMS = _by_form({
@@ -237,14 +270,18 @@ SETTING_PERIODS = _by_form({
     "world war i": "la primera guerra mundial|primera guerra mundial|la i guerra mundial|world war i|world war 1|ww1|wwi|the first world war|first world war",
     "spanish civil war (1936-39)": "la guerra civil espanola|guerra civil espanola|la guerra civil|spanish civil war|the spanish civil war",
     "vietnam war": "la guerra de vietnam|guerra de vietnam|vietnam war|the vietnam war", "cold war": "la guerra fria|guerra fria|cold war|the cold war",
+    "korean war (1950-53)": "la guerra de corea|guerra de corea|korean war|the korean war", "american civil war": "la guerra de secesion|guerra de secesion|la guerra civil americana|guerra civil americana|american civil war|the american civil war",
+    "iraq war": "la guerra de irak|guerra de irak|iraq war|the iraq war", "gulf war": "la guerra del golfo|guerra del golfo|gulf war|the gulf war",
     "19th century": "el siglo xix|siglo xix|19th century|the 19th century", "18th century": "el siglo xviii|siglo xviii|18th century|the 18th century",
     "17th century": "el siglo xvii|siglo xvii|17th century|the 17th century", "middle ages (476-1453)": "la edad media|edad media|medieval|medievales|middle ages|the middle ages",
     "ancient rome": "la antigua roma|antigua roma|ancient rome|romanos", "ancient greece": "la antigua grecia|antigua grecia|ancient greece",
 })
 
-# Themes: the catalogue's tags are English, the reader's words often are not. The machine translation of a word to a
-# tag was tried on 66 and failed one in four ("duelo" gave "duel"), so these are written by hand.
-# shortcut: about 200 themes, translate every tag once when the phrases the parser sends out show what is missing.
+# The catalogue's tags are English, the reader's words often are not: the 5,300 most used, translated by a model (Gemini,
+# December 2026) and reviewed, as "tag": "form|form". It is a translation, so a wrong one is corrected there, by hand.
+TAGS_ES = _by_form(json.loads((_DATA / "tags_es.json").read_text(encoding="utf-8")))
+
+# Themes written by hand, in both languages. They go first: "duelo" is grief, not a duel, and "robo" a heist.
 THEMES: Dict[str, str] = _by_form({
     "tragic": "tragic*|tragedia|tragedias|tragic|tragedy|tragedies|acaba mal|acaban mal|acabe mal|termina mal|terminan mal|final triste|finales tristes|ends badly|end badly|sad ending|sad endings", "shootout": "tiroteo|tiroteos|shootout|shootouts|gunfight|gunfights", "hotel": "hotel|hoteles|hotels", "hospital": "hospital|hospitales|hospitals", "space": "espacio|space|outer space", "independent film": "indie|indies|independiente|independientes|independent",
     "north korea": "corea del norte|norcorean*|north korea|north korean|north koreans",  # a subject: the catalogue has no film made there
@@ -262,12 +299,13 @@ THEMES: Dict[str, str] = _by_form({
     "supernatural": "sobrenatural|sobrenaturales|paranormal|paranormales|supernatural", "monster": "monstruo|monstruos|monster|monsters", "kaiju": "kaiju|monstruos gigantes|giant monsters", "gore": "gore|sangriento|sangrienta|sangrientas|sangrientos|sangre|gory|bloody|blood",
     "violence": "violencia|violent*|violence|violent", "torture": "tortura|torturas|torture", "cannibal": "canibal|canibales|canibalismo|cannibal|cannibals|cannibalism", "dinosaur": "dinosaurio|dinosaurios|dinosaur|dinosaurs", "shark": "tiburon|tiburones|shark|sharks",
     "alien": "extraterrestre|extraterrestres|alienigena|alienigenas|marcianos|aliens|alien", "alien invasion": "invasion extraterrestre|invasion alienigena|invasiones extraterrestres|alien invasion", "robot": "robot|robots", "android": "androide|androides|android|androids", "artificial intelligence (a.i.)": "inteligencia artificial|ia|artificial intelligence|ai",
+    "adult animation": "animacion para adultos|dibujos para adultos|dibujos animados para adultos|adult animation|animation for adults",
     "time travel": "viajes en el tiempo|viaje en el tiempo|viajar en el tiempo|viajeros del tiempo|time travel|time travelling|time traveling", "time loop": "bucle temporal|bucles temporales|bucle|revive el mismo dia|mismo dia una y otra vez|el mismo dia|time loop|time loops|relives the same day|same day over and over|the same day",
     "space travel": "viajes espaciales|viaje espacial|naves espaciales|space travel|astronauta|astronautas|astronauts", "dystopia": "distopia|distopias|distopic*|dystopia|dystopian|dystopias", "post-apocalyptic future": "postapocaliptic*|posapocaliptic*|post apocaliptic*|post apocalyptic|postapocalyptic", "apocalypse": "apocalipsis|fin del mundo|apocaliptic*|end of the world|apocalypse|apocalyptic",
     "cyberpunk": "cyberpunk|ciberpunk", "steampunk": "steampunk", "virtual reality": "realidad virtual|virtual reality", "parallel world": "universos paralelos|universo paralelo|multiverso|multiversos|parallel universe|parallel universes|multiverse", "space opera": "space opera|opera espacial",
-    "epic": "epica|epicas|epico|epicos|epic|epics", "cine quinqui": "quinqui|quinquis|quinki|quinkis|kinki", "spy": "espia|espias|espionaje|spy|spies|espionage", "hitman": "sicario|sicarios|asesino a sueldo|asesinos a sueldo|hitman|hitmen", "mafia": "mafia|mafias|mafios*|mob|mobster|mobsters", "gangster": "gangster|gangsters|ganster|gansters", "yakuza": "yakuza|yakuzas", "drug dealer": "narcos|narco|narcotrafico|narcotraficantes|drug dealer|drug dealers|drug trafficking|cartel|carteles", "drug addiction": "drogas|drogadiccion|adiccion|adicciones|drogadict*|drugs|addiction|drug addiction|heroina",
+    "epic": "epica|epicas|epico|epicos|epic|epics", "cine quinqui": "quinqui|quinquis|quinki|quinkis|kinki", "spy": "espia|espias|espionaje|spy|spies|espionage", "hitman": "sicario|sicarios|asesino a sueldo|asesinos a sueldo|hitman|hitmen", "mafia": "mafia|mafias|mafios*|mob|mobster|mobsters", "irish mob": "mafia irlandesa|irish mob|irish mafia", "gangster": "gangster|gangsters|ganster|gansters", "yakuza": "yakuza|yakuzas", "drug dealer": "narcos|narco|narcotrafico|narcotraficantes|drug dealer|drug dealers|drug trafficking|cartel|carteles", "drug addiction": "drogas|drogadiccion|adiccion|adicciones|drogadict*|drugs|addiction|drug addiction|heroina",
     "alcoholism": "alcoholismo|alcoholic*|alcoholism|alcoholic|alcoholics", "detective": "detective|detectives|investigacion|investigaciones", "police corruption": "policias corruptos|corrupcion policial|policia corrupto|corrupt cops|police corruption", "corruption": "corrupcion|corruption", "undercover": "infiltrado|infiltrados|undercover", "kidnapping": "secuestro|secuestros|secuestrad*|kidnapping|kidnap|kidnapped",
-    "prison": "carcel|carceles|prision|carcelari*|prison|prisons|jail", "prison escape": "fuga de la carcel|fugas|fuga|prison escape|prison break", "revenge": "venganza|venganzas|vengar|revenge|vengeance", "conspiracy": "conspiracion|conspiraciones|conspiranoic*|conspiracy|conspiracies", "hostage": "rehenes|rehen|hostage|hostages", "whodunit": "quien es el asesino|quien lo hizo|whodunit|whodunnit|whodunits|agatha christie",
+    "prison": "carcel|carceles|prision|carcelari*|prison|prisons|jail", "prison escape": "fuga de la carcel|fuga de presos|fugas|fuga|prison escape|prison break", "revenge": "venganza|venganzas|vengar|revenge|vengeance", "conspiracy": "conspiracion|conspiraciones|conspiranoic*|conspiracy|conspiracies", "hostage": "rehenes|rehen|hostage|hostages", "whodunit": "quien es el asesino|quien lo hizo|whodunit|whodunnit|whodunits|agatha christie",
     "film noir": "cine negro|noir|film noir|noirs", "neo-noir": "neo noir|neonoir|neon noir|noir de neon", "femme fatale": "femme fatale|mujer fatal", "con man": "estafa|estafas|estafador|estafadores|timadores|con man|con men|con artist|con artists|scam|scams",
     "samurai": "samurai|samurais", "ninja": "ninja|ninjas", "martial arts": "artes marciales|martial arts", "kung fu": "kung fu|kungfu", "wuxia": "wuxia", "sword fight": "espadachines|espadas|esgrima|sword fights|swordsmen", "pirate": "pirata|piratas|pirate|pirates", "treasure hunt": "tesoro|tesoros|busqueda del tesoro|treasure hunt|treasure",
     "boxing": "boxeo|boxeador|boxeadores|boxeadora|boxing|boxer|boxers", "football (soccer)": "futbol|futbolistas|soccer|football", "american football": "futbol americano|american football", "basketball": "baloncesto|basketball", "sports": "deporte|deportes|deportiv*|sports|sport", "car race": "carreras de coches|coches|carreras|car racing|car races|racing|cars", "chess": "ajedrez|chess", "poker": "poker|poquer", "gambling": "juego y apuestas|apuestas|ludopatia|gambling", "surfing": "surf|surfing|surfistas",

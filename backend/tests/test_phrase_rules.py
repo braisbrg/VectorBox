@@ -5,17 +5,20 @@ countries, languages and awards nobody had said. So the phrase is read with rule
 2026-12-24 in both languages (the ten first films of each are checked against the real catalogue in
 `test_magic_box_without_model_integration.py`), and one case for each fault that turned up on the way.
 """
+from dataclasses import replace
+
 import pytest
 
 from services.nlp_search import FILTERS_ONLY, MovieSearchIntent, finalize_intent, intent_from_phrase, try_parse_simple_intent
 from services.phrase_rules import Known, read_phrase
+from services.phrase_words import AWARD_FILMS, AWARDS, TOP_PRIZE
 
 KNOWN = Known(
     people={
         "al pacino": ("Al Pacino", {"actor": 40, "director": 2}), "isabelle huppert": ("Isabelle Huppert", {"actor": 50}),
         "akira kurosawa": ("Akira Kurosawa", {"director": 30, "writer": 40}), "ennio morricone": ("Ennio Morricone", {"composer": 90}),
         "charlie kaufman": ("Charlie Kaufman", {"writer": 7, "director": 3}), "philip kaufman": ("Philip Kaufman", {"director": 6, "writer": 5}),
-        "truman capote": ("Truman Capote", {"writer": 4}), "lauren german": ("Lauren German", {"actor": 4}),
+        "truman capote": ("Truman Capote", {"writer": 4}), "lauren german": ("Lauren German", {"actor": 4}), "oscar isaac": ("Oscar Isaac", {"actor": 30}),
     },
     surnames={"pacino": "al pacino", "huppert": "isabelle huppert", "kurosawa": "akira kurosawa", "morricone": "ennio morricone", "kaufman": ""},
     common_words=frozenset("pierden madre lose mother extraños ascensor strangers elevator mismo hombre vida perro largo viaje longer ultimos".split()),
@@ -43,7 +46,7 @@ NORDIC = ["Sweden", "Denmark", "Norway", "Finland", "Iceland"]
     ("mafia que no sea americana", "mafia movies that are not American", {"exclude_countries": USA}, ["mafia"]),
     ("juicios de los 90", "90s courtroom movies", {"year_min": 1990, "year_max": 1999}, ["courtroom"]),
     ("la del tío que revive el mismo día", "the one where a man relives the same day", {}, ["time loop"]),
-    ("ganadoras de la Palma de Oro", "Palme d'Or winners", {"not_applied": ["Cannes"]}, []),
+    ("ganadoras de la Palma de Oro", "Palme d'Or winners", {"awards": ["palme d'or"]}, []),
     ("en blanco y negro modernas", "modern black and white films", {"facts": ["black and white"], "year_min": 2000, "year_max": None}, []),
     ("épica de más de tres horas", "epic longer than three hours", {"min_runtime_minutes": 180}, ["epic"]),
     ("periodistas, basada en hechos reales", "journalists, based on a true story", {"facts": ["based on true story"]}, ["journalist"]),
@@ -184,6 +187,67 @@ def test_to_make_one_cry_is_a_tone_whoever_cries(query):
     assert (phrase.fields.get("mood"), phrase.rest) == ("moving", [])
 
 
+@pytest.mark.parametrize("query, fields, labels", [
+    ("la mejor película de Cannes", {"awards": ["palme d'or"]}, ["mejor pelicula de cannes"]),
+    ("películas premiadas en Cannes", {"awards": ["cannes"]}, ["cannes"]),
+    ("ganadoras del Goya a la mejor película", {"awards": ["goya best film"]}, ["goya a la mejor pelicula"]),
+    ("Best Picture winners", {"awards": ["oscar best film"]}, ["best picture winners"]),
+    ("Oscar a mejor vestuario", {"min_oscar_wins": 1, "not_applied": ["mejor vestuario"]}, []),
+    ("Goya a mejor vestuario", {"awards": ["goya"], "not_applied": ["mejor vestuario"]}, ["goya"]),
+    # Who was nominated is only known of the Oscars.
+    ("nominadas al Oscar", {"facts": ["oscar nominated"]}, []), ("nominadas al Goya", {"not_applied": ["nominadas al goya"]}, []),
+    ("premios Feroz", {"not_applied": ["Feroz"]}, []),
+    # The same words that are no award.
+    ("películas con Oscar Isaac", {"crew_role": "actor", "crew_name": "Oscar Isaac"}, []), ("una peli sobre Goya", {}, []),
+    ("ambientada en Venecia", {"facts": ["venice, italy"]}, []), ("premiadas en Venecia", {"awards": ["venice"]}, ["venecia"]),
+    ("sobre un festival de música", {}, []), ("una premiada actriz pierde la memoria", {}, []),
+])
+def test_awards(query, fields, labels):
+    """Until 2026-12-25 "Oscar a mejor película" was any Oscar, and the Palme d'Or could not be asked for."""
+    phrase = read_phrase(query, KNOWN)
+    assert phrase.fields == fields
+    assert [phrase.labels[award] for award in phrase.fields.get("awards", [])] == labels
+
+
+@pytest.mark.parametrize("award, won, did_not", [
+    # Viridiana, Parasite · The Mask, which the open data gives one, and Roma, which won the Golden Lion
+    ("palme d'or", {4497, 496243}, {854, 426426}),
+    ("golden lion", {426426}, {496243}),
+    # Volver · The Skin I Live In, which won four Goyas and not that one
+    ("goya best film", {219}, {63311}), ("goya", {219, 63311}, {496243}),
+    # Parasite · The Favourite, nominated for ten Oscars, which won the one for the actress
+    ("oscar best film", {496243}, {375262}), ("bafta", {375262}, set()),
+])
+def test_the_list_of_winners(award, won, did_not):
+    films = set(AWARD_FILMS[award])
+    assert won <= films and not did_not & films
+
+
+def test_every_award_that_can_be_asked_for_has_winners():
+    """The names are written by hand and the lists come from a script: one without the other finds nothing, in silence."""
+    asked = set(AWARDS.values()) | set(TOP_PRIZE.values()) | {"any award"}
+    assert {award for award in asked if len(AWARD_FILMS.get(award, [])) < 10} == {"oscar"}  # OMDb counts those, film by film
+
+
+@pytest.mark.parametrize("query, fields, tags", [
+    ("películas de payasos", {}, ["clown"]), ("terror sin payasos", {"include_genres": ["Horror"], "exclude_terms": ["clown"]}, []),
+    ("muñeco de nieve", {}, ["snowman"]),  # was a doll, and snow
+    ("terror en una casa aislada", {"include_genres": ["Horror"]}, ["isolated house"]),  # "en casa" is no name for a house
+    ("un viaje en el tiempo", {}, ["time travel"]), ("mafia italiana", {"countries": ["Italy"]}, ["mafia"]),
+    ("la muerte de un hijo", {}, ["death of a child"]), ("death of a child", {}, ["death of a child"]),
+    ("dilemas éticos", {}, ["ethical dilemma"]),  # was mended into "épicos"
+    ("la muerte del mejor amigo", {}, ["death of best friend"]),  # were the best films about a death
+    ("abuso infantil", {}, ["child abuse"]), ("cine infantil", {"audience_request": True, "include_genres": ["Family"], "mpaa_ratings": ["G", "PG"]}, []),
+])
+def test_the_catalogues_words_in_spanish(query, fields, tags):
+    """Most of the catalogue's 5,300 commonest tags had no Spanish name: 72 of 101 requests that another model wrote for tags
+    taken at random had to go to the model, whose quota is 100 a day (2026-12-25)."""
+    known = replace(KNOWN, tags={**KNOWN.tags, "clown": "clown", "payaso": "clown", "payasos": "clown", "snowman": "snowman", "muneco de nieve": "snowman",
+                                 "death of child": "death of a child", "muerte de hijo": "death of a child", "abuso infantil": "child abuse", "child": "child", "dilemas eticos": "ethical dilemma", "muerte del mejor amigo": "death of best friend", "mafia italiana": "italian american"})
+    phrase = read_phrase(query, known)
+    assert (phrase.fields, phrase.tags, phrase.rest) == (fields, tags, [])
+
+
 def test_one_plain_word_more_is_no_reason_to_ask_the_model():
     assert try_parse_simple_intent("x", read_phrase("un atraco con un perro", KNOWN))
     # Two words of plot are, and so is a name the catalogue has never seen.
@@ -200,11 +264,11 @@ def test_the_readers_own_words_go_back_with_what_was_understood():
 def test_nothing_of_the_models_own_becomes_a_filter():
     """Seen in the 24 phrases of 2026-12-24: a country, a language and an award that nobody had written."""
     out = finalize_intent(MovieSearchIntent(
-        semantic_query="twins", reasoning="r", countries=["United States"], original_language="en", awards_contains=["Cannes"],
+        semantic_query="twins", reasoning="r", countries=["United States"], original_language="en", awards=["cannes"],
         crew_role="director", crew_name="David Cronenberg", min_oscar_wins=2, year_min=1980, year_max=1989, min_metacritic=70,
     ), "dos gemelos que se odian")
     assert [getattr(out, name) for name in (
-        "countries", "original_language", "awards_contains", "crew_role", "crew_name", "min_oscar_wins", "year_min", "year_max", "min_metacritic",
+        "countries", "original_language", "awards", "crew_role", "crew_name", "min_oscar_wins", "year_min", "year_max", "min_metacritic",
     )] == [None] * 9
     assert out.semantic_query == "twins"
 
@@ -213,4 +277,4 @@ def test_the_model_is_not_told_of_the_fields_it_may_not_write():
     from services.nlp_search import _json_schema_format
 
     schema = _json_schema_format(MovieSearchIntent)["json_schema"]["schema"]
-    assert not {"tags", "providers", "facts", "mood", "mood_bounds", "exclude_genres", "exclude_terms", "not_applied", "labels"} & set(schema["properties"])
+    assert not {"tags", "providers", "facts", "mood", "mood_bounds", "exclude_genres", "exclude_terms", "not_applied", "labels", "awards"} & set(schema["properties"])

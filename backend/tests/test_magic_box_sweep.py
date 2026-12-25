@@ -240,14 +240,14 @@ def test_finalize_intent_repairs_decades_oscars_open_requests_and_empty_lists():
     oscar = finalize_intent(
         MovieSearchIntent(
             semantic_query="Oscar Best Picture",
-            awards_contains=["Academy Award for Best Picture", "BAFTA"],
+            awards=["bafta"],
             popularity_vibe="hidden_gem",
             reasoning="ok",
         ),
         "pelis con Oscar a la mejor película",
     )
-    assert oscar.min_oscar_wins == 1
-    assert oscar.awards_contains is None  # nobody said BAFTA: a filter of the model's own hides films that fit (2026-12-24)
+    assert oscar.awards == ["oscar best film"]  # nobody said BAFTA: a filter of the model's own hides films that fit (2026-12-24)
+    assert oscar.min_oscar_wins is None  # and an Oscar for the costumes is not Best Picture (2026-12-25)
     assert oscar.popularity_vibe == "any"
 
     surprise = finalize_intent(

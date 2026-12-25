@@ -48,7 +48,7 @@ export interface SearchIntent {
     quality_gate_bypass?: boolean;
     countries?: string[] | null;
     spoken_languages?: string[] | null;
-    awards_contains?: string[] | null;
+    awards?: string[] | null;
     production_companies?: string[] | null;
     crew_role?: string | null;
     crew_name?: string | null;
@@ -116,7 +116,7 @@ export function intentToChips(intent: SearchIntent, language: string, t: TFn): C
         ...(intent.exclude_terms ?? []).filter((term) => intent.labels?.[term]).map(label),
     ]), "exclude_genres", "exclude_countries", "exclude_terms");
     add("oscars", intent.min_oscar_wins && `≥${intent.min_oscar_wins}`, "min_oscar_wins");
-    add("awards", list(intent.awards_contains), "awards_contains");
+    add("awards", list(intent.awards?.map(label)), "awards");
     add("popularity", intent.popularity_vibe && intent.popularity_vibe !== "any" && t(`mb.popularity.${intent.popularity_vibe}`), "popularity_vibe");
     add("quality", intent.min_vectorbox_score && `Q ≥${Math.round(intent.min_vectorbox_score)}`, "min_vectorbox_score");
     add("rating", intent.min_rating && `TMDB ≥${intent.min_rating}`, "min_rating");

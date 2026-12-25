@@ -6,6 +6,8 @@ none of his; without it (its quota is 100 requests a day) most were searched wor
 
     docker compose exec backend python -m pytest tests/test_magic_box_without_model_integration.py -m integration -q
 """
+import re
+
 import pytest
 import pytest_asyncio
 from sqlalchemy import select
@@ -15,6 +17,7 @@ from config import AsyncSessionLocal, engine
 from models.database import Movie
 from services.embedding_service import EmbeddingService
 from services.phrase_lexicon import load_known
+from services.phrase_words import AWARD_FILMS
 from services.qdrant_service import QdrantService
 from services.recommendation_engine import available_on
 from services.tmdb_client import TMDBClient
@@ -102,6 +105,35 @@ async def test_the_saddest_of_a_studio(monkeypatch, query, studio, expected):
         films = (await db.execute(select(Movie).where(Movie.tmdb_id.in_(ids)))).scalars().all()
     assert len(films) >= 8 and expected <= {m.title for m in films}
     assert all(studio in m.production_companies and not 0 < (m.runtime or 0) <= 40 for m in films)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query, award, chip", [
+    ("ganadoras de la Palma de Oro", "palme d'or", "Palma de Oro"), ("ganadoras del Goya a la mejor película", "goya best film", "Goya a la mejor película"),
+])
+async def test_only_the_winners(monkeypatch, query, award, chip):
+    """Until 2026-12-25 the phrase was told that it could not be done and the best of the whole catalogue came out."""
+    monkeypatch.setattr(search_router, "parse_user_intent_cached", None)
+    async with AsyncSessionLocal() as db:
+        await load_known(db)
+        response = await search_router._run_natural_search(
+            search_router.SearchRequest(query=query), None, db, TMDBClient(), QdrantService(), EmbeddingService())
+    assert len(response.results) == 20 and {int(r["movie_id"]) for r in response.results} <= set(AWARD_FILMS[award])
+    assert response.intent["labels"] == {award: chip}
+
+
+@pytest.mark.asyncio
+async def test_a_bafta_nominee_did_not_win_one(monkeypatch):
+    """OMDb writes "Nominated for 2 BAFTA Awards" too, and any film whose text said BAFTA counted as a winner."""
+    monkeypatch.setattr(search_router, "parse_user_intent_cached", None)
+    async with AsyncSessionLocal() as db:
+        await load_known(db)
+        response = await search_router._run_natural_search(
+            search_router.SearchRequest(query="thrillers ganadores del BAFTA"), None, db, TMDBClient(), QdrantService(), EmbeddingService())
+        ids = [int(r["movie_id"]) for r in response.results]
+        films = (await db.execute(select(Movie).where(Movie.tmdb_id.in_(ids)))).scalars().all()
+    assert len(films) >= 8
+    assert not [m.title for m in films if m.tmdb_id not in AWARD_FILMS["bafta"] and not re.match(r"Won \d+ BAFTA", m.awards_text or "")]
 
 
 @pytest.mark.asyncio

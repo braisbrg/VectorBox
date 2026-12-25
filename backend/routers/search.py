@@ -84,7 +84,7 @@ CLEARABLE_INTENT_FILTERS = Literal[
     "reference_movie", "include_genres", "year_min", "year_max",
     "min_runtime_minutes", "max_runtime_minutes", "min_rating", "min_vectorbox_score",
     "popularity_vibe", "original_language", "countries", "spoken_languages",
-    "awards_contains", "production_companies", "crew_role", "crew_name",
+    "awards", "production_companies", "crew_role", "crew_name",
     "mpaa_ratings", "min_oscar_wins", "min_imdb_rating", "min_metacritic",
     "tags", "providers", "facts", "mood", "exclude_genres", "exclude_countries", "exclude_terms",
 ]

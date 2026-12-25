@@ -111,7 +111,7 @@ def test_sprint2_filters_default_to_none():
     intent = MovieSearchIntent(semantic_query="anything", reasoning="...")
     assert intent.countries is None
     assert intent.spoken_languages is None
-    assert intent.awards_contains is None
+    assert intent.awards is None
 
 
 def test_countries_accepts_list_of_names():
@@ -141,19 +141,10 @@ def test_spoken_languages_accepts_list():
     assert intent.spoken_languages == ["Galician"]
 
 
-def test_awards_contains_accepts_list_of_substrings():
-    intent = MovieSearchIntent(
-        semantic_query="bafta and cannes winners",
-        reasoning="festival winner query",
-        awards_contains=["BAFTA", "Palme"],
-    )
-    assert intent.awards_contains == ["BAFTA", "Palme"]
-
-
 def test_sprint2_filters_compose_with_sprint1():
     """A full-fat query like 'oscar-winning Korean thrillers in Mandarin
     with BAFTA recognition' fills 5 dimensions (year, genre, countries,
-    spoken_languages, oscar_wins, awards_contains, min_metacritic)."""
+    spoken_languages, oscar_wins, awards, min_metacritic)."""
     intent = MovieSearchIntent(
         semantic_query="korean thrillers, suspense, noir",
         reasoning="composed multi-filter query",
@@ -162,11 +153,11 @@ def test_sprint2_filters_compose_with_sprint1():
         spoken_languages=["Korean"],
         min_oscar_wins=1,
         min_metacritic=70,
-        awards_contains=["BAFTA"],
+        awards=["bafta"],
     )
     assert intent.countries == ["South Korea"]
     assert intent.spoken_languages == ["Korean"]
-    assert intent.awards_contains == ["BAFTA"]
+    assert intent.awards == ["bafta"]
     assert intent.min_oscar_wins == 1
     # Sprint 1 defaults preserved
     assert intent.safe_mode is True

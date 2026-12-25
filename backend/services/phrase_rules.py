@@ -14,8 +14,8 @@ from typing import Collection, Dict, List, Mapping, Optional, Tuple
 
 from services.mood_axes import HI, LO, QUADRANTS
 from services.phrase_words import (
-    ALSO_EXCLUDES, ANYONE, COUNTRIES, FACT_WORDS, FILLER, GENRES, LANGUAGES, LANGUAGES_THAT_ARE_A_CINEMA, MOVEMENTS, PLACES,
-    PROVIDERS, PROVIDERS_AFTER_A_CUE, SETTING_PERIODS, STUDIOS, STUDIOS_AFTER_A_CUE, THEMES, UNKNOWN_AWARDS, UNKNOWN_PLATFORMS,
+    ALSO_EXCLUDES, ANYONE, AWARD_FILMS, AWARD_FOR, AWARDS, AWARDS_AFTER_A_CUE, COUNTRIES, FACT_WORDS, FILLER, GENRES, LANGUAGES, LANGUAGES_THAT_ARE_A_CINEMA, MOVEMENTS, PLACES,
+    PROVIDERS, PROVIDERS_AFTER_A_CUE, SETTING_PERIODS, STUDIOS, STUDIOS_AFTER_A_CUE, TAGS_ES, THEMES, TOP_PRIZE, UNKNOWN_AWARDS, UNKNOWN_PLATFORMS,
 )
 
 GOOD_MIN_VBS = 75
@@ -91,6 +91,9 @@ def _one_typo_away(word: str, words: Collection[str]) -> Optional[str]:
     return None
 
 
+INNER_ARTICLE_RE = re.compile(r"(?<= )(?:an?|the|una?|el|la|los|las) ")  # "la muerte de un hijo", "death of a child"
+
+
 def _any(words) -> str:
     return "|".join(re.escape(w) for w in sorted(words, key=len, reverse=True))
 
@@ -110,10 +113,21 @@ _GENRE_RE, _COUNTRY_RE, _THEME_RE, _FACT_RE = (re.compile(rf"\b(?:{_any(t)})\b")
 # Words that say what kind of film, as opposed to what happens in it.
 _KIND_WORDS = (frozenset(w for t in (GENRES, COUNTRIES, FACT_WORDS, STUDIOS, LANGUAGES, _DECADES) for form in t for w in form.split()) | frozenset(
     "peliculas pelicula pelis peli films film movies movie cine cinema algo something anything clasicas clasica recientes moderna modernas buena buenas pero but aunque muy y o and ,".split())) - ANYONE
+_TRANSLATED = frozenset(w for form in TAGS_ES for w in form.split())  # "éticos" is no typo of "épicos"
+_GENERAL = frozenset(w for t in (GENRES, COUNTRIES) for form in t for w in form.split()) | FILLER  # "crime drama" is two genres, not a tag
 # What a misspelt word is compared with: the words the rules can read.
 _VOCABULARY = frozenset({w for t in (GENRES, COUNTRIES, THEMES, FACT_WORDS, PROVIDERS, STUDIOS, LANGUAGES, MOVEMENTS, FILLER, _NUMBER, _DECADES) for form in t for w in form.split() if len(w) >= 5}
-                     | set("without directed written minutos minutes hours horas ganadora ganadoras premiada premiadas ambientada parecida parecidas similar recientes clasica clasicas".split()))
+                     | set("without directed written minutos minutes hours horas ganadora ganadoras premiada premiadas premiado premiados galardonada galardonadas ambientada parecida parecidas similar recientes clasica clasicas".split()))
 _SPOKEN = ((r"\bpa\b", "para"), (r"\b(?:q|ke)\b", "que"), (r"\bthe u ,? ?s(?: ,(?= )|\b)(?: ?a\b)?|\b(?<=the )us\b", "usa"))
+
+_WON = (r"(?:ganador[a-z]*|(?:multi ?)?premiad[oa]s?|galardonad[oa]s?|que (?:se )?(?:gan(?:o|a|an|e|en|aron)|han? ganado|hayan? ganado|tienen?)|con|winners?(?= (?:of|at|in))|winning|(?:that |which )?(?:have |has )?won)"
+        r"(?: (?:de|del|en|of|un|una|algun|alguna|el|la|los|las|the|an?|at|in|premios?))*")
+_NOMINATED = r"(?:nominad[oa]s?|candidat[oa]s?|nominated|nominees?)(?: (?:al?|en|los?|las?|for|to|the|an|premios?))*"
+_BEST_AT, _FOR_BEST = (rf"(?:mejor|best) (?P<{group}>{_any(AWARD_FOR)}{other})" for group, other in (("before", ""), ("after", "|[a-z]+")))
+_AWARD_RE = re.compile(
+    rf"\b(?:(?:(?P<nominated>{_NOMINATED})|(?P<won>{_WON})) )?(?:(?:el|la|los|las|the) )?(?:(?P<top>{_BEST_AT}) (?:(?:en|del?|at|in) )?(?:(?:los?|las?|the) )?)?(?:premios? )?"
+    rf"(?P<name>{_any(AWARDS)})\b(?:(?P<nominees> nominated| nominees?| nominations?)|(?P<winners> winners?| winning)|(?: (?:al?|for|de))?(?: (?:la|el|the))? {_FOR_BEST})*(?![a-z0-9])")
+_AWARDED_RE = re.compile(r"\b(?:(?:multi ?)?premiad[oa]s?|galardonad[oa]s?|award winning|(?:prize|award) winners?|(?:con|que (?:tengan?|hayan? ganado)) (?:algun |muchos |varios )?premios?|ganador[a-z]* de (?:algun |muchos |varios )?premios?)\b")
 
 _SHORT_FILM_RE = re.compile(r"\bcortometrajes?\b|\bshort films?\b|^(?:(?:un|unos|los|mejores) )*cortos?\b")
 # "Corta" the adjective: "un asesino que corta cabezas" is a verb, and "más corta" measures against another film.
@@ -162,7 +176,7 @@ _AUDIENCE_RE = re.compile(
     r"|\bfamily[ -]friendly\b|\bkid[ -]friendly\b|\bfor (?:the whole family|all ages|kids|children|my kids|the kids|families)\b|\bwith (?:my |the )?(?:kids|children|family)\b|\b(?:a )?family (?:movies?|films?|night)\b|\b(?:kids|childrens?) (?:movies?|films?)\b")
 _OPEN_RE = re.compile(r"\b(?:no se que ver|que (?:puedo |podemos )?ver(?: hoy)?$|sorprendeme|sorprendenos|surprise me|what (?:should|can) (?:i|we) watch|what to watch|cualquier cosa|lo que sea|anything good|algo bueno|recommend me something|dime una peli|algo para ver(?: hoy)?)\b")
 _QUALITY_RE = re.compile(
-    r"\b(?:(?:las|los|lo|la|el|the|mis)? ?(?:mejor|mejores|best)(?: valorad[oa]s?| puntuad[oa]s?| rated)?(?: of all time| de la historia| de todos los tiempos| ever(?: made)?)?|(?:muy )?bien valorad[oa]s?|(?:muy )?bien puntuad[oa]s?|aclamad[oa]s?(?: por la critica)?|obras? maestras?|imprescindibles?|peliculazos?|peliculon(?:es)?|muy buen[oa]s?"
+    r"\b(?:(?:las|los|lo|la|el|the|mis)? ?(?:mejor|mejores|best)(?! amig| friend)(?: valorad[oa]s?| puntuad[oa]s?| rated)?(?: of all time| de la historia| de todos los tiempos| ever(?: made)?)?|(?:muy )?bien valorad[oa]s?|(?:muy )?bien puntuad[oa]s?|aclamad[oa]s?(?: por la critica)?|obras? maestras?|imprescindibles?|peliculazos?|peliculon(?:es)?|muy buen[oa]s?"
     r"|(?:critically |highly )?acclaimed|well rated|highly rated|top rated|masterpieces?|must see|must watch|really good|great|essential|top)\b")
 _GEM_RE = re.compile(r"\b(?:de culto|cult (?:classics?|films?|movies?)|hidden gems?|joyas? (?:ocultas?|escondidas?|desconocidas?)|joyitas?|underrated|subestimad[oa]s?|infravalorad[oa]s?|(?:poco|menos) conocid[oa]s?|desconocid[oa]s?|obscure|lesser known|little known|underseen|que (?:no conozca|casi )?nadie (?:conozca|conoce|ha visto)|nobody has seen)\b")
 _BLOCKBUSTER_RE = re.compile(r"\b(?:blockbusters?|taquillazos?|taquiller[oa]s?|superproduccion(?:es)?|(?:muy )?(?:famosas?|famosos?|conocidas?|conocidos?|populares|popular|mainstream)|well known)\b")
@@ -234,7 +248,8 @@ class _Reader:
         if tag not in self.tags:
             self.tags.append(tag)
         # "Terror psicológico" is a theme and still has to be horror.
-        if genres := ["Comedy", "Romance"] if tag == "romcom" else [g for g in ("Horror", "Thriller", "Comedy") if g.lower() in tag.split()]:
+        if genres := ["Comedy", "Romance"] if tag == "romcom" else [
+                g for g in ("Horror", "Thriller", "Comedy", "Drama", "Animation", "Western", "Mystery") if g.lower() in (tag.split() if g in ("Horror", "Thriller", "Comedy") else tag.split()[-1:])]:
             self.add("include_genres", genres)
 
     # ── one method per thing a request can say ─────────────────────────────
@@ -283,6 +298,11 @@ class _Reader:
                 word = re.match(rf"[a-z]+(?: (?!{_LINK}\b)[a-z]+)?(?= *(?:$|,|{_LINK}\b))|[a-z]+", self.text[start:])
                 # "Sin bichos ni aliens": what follows is a thing of films, so this is a list of what is not wanted.
                 asked = asked or bool(word and (then := re.match(rf" {_LINK} ", self.text[start + word.end():])) and _THEME_RE.match(self.text, start + word.end() + then.end()))
+                # "Sin payasos": no table has them, the catalogue does.
+                if word and asked and (tagged := next((w for w in (word.group(0), word.group(0).split()[0]) if w not in FILLER and self._tag(w)), None)):
+                    self._exclude("tag", tagged)
+                    end, found = start + len(tagged), True
+                    continue
                 if word and word.group(0).split()[0] not in FILLER and asked and (found or not m.group(0).startswith(("not ", "menos ")) and not re.match(r"no (?!\w+$)", m.group(0))):
                     self.add("not_applied", [f"{'no' if m['without'] is None else m['without']} {word.group(0)}"])
                     end, found = start + word.end(), True
@@ -299,7 +319,7 @@ class _Reader:
         elif kind == "genre":
             self.add("exclude_genres", [GENRES[word]])
         else:
-            tag = FACT_WORDS[word] if kind == "fact" else THEMES[word]
+            tag = FACT_WORDS[word] if kind == "fact" else THEMES[word] if kind == "theme" else self._tag(word)
             terms = ALSO_EXCLUDES.get(tag, [tag])
             self.add("exclude_terms", terms)
             self.labels[terms[0]] = word
@@ -350,19 +370,39 @@ class _Reader:
             self.add("providers", PROVIDERS["disney plus"])
 
     def awards(self) -> None:
-        won = r"(?:ganador[a-z]*|premiad[oa]s?|galardonad[oa]s?|que (?:gano|ganaron|han ganado|tiene|tienen|haya ganado|hayan ganado)|con|winners? of|winning|that won|won)(?: (?:de|del|en|un|una|el|la|los|las|the|an|at|algun|premio|mejor pelicula(?: en)?))*"
-        if self.take(rf"\b{won} goya\b"):
-            self.add("not_applied", ["Goya"])
-        while m := self.take(rf"\b(?:{won} )?(?:(?:the|la|el|los) )?({_any(UNKNOWN_AWARDS)})(?: (?:winners?|winning|awards?))?\b"):
-            award = UNKNOWN_AWARDS[m.group(1)]
-            self.add("not_applied", [m.group(1) if award == "festivals" else award])
-        oscar = r"(?:premios? )?(?:oscars?|academy awards?|oscarizad[oa]s?)(?: (?:winners?|winning|a (?:la )?mejor \w+|for best \w+|best picture))?"
-        if self.take(rf"\b(?:nominad[oa]s?|candidatas?|nominated|nominees?)(?: (?:a|al|a los|for|for an|to|to the))? {oscar}(?: a (?:la )?mejor \w+)?\b|\boscar[ -](?:nominated|nominees?|nominations?)\b"):
-            self.add("facts", ["oscar nominated"])
-        elif self.take(rf"\b(?:{won} )?{oscar}\b"):
-            self.fields["min_oscar_wins"] = 1
-        if self.take(rf"\b(?:{won} )?(?:premios? )?baftas?(?: (?:winners?|winning))?\b"):
-            self.add("awards_contains", ["BAFTA"])
+        for m in list(_AWARD_RE.finditer(self.text)):
+            name, best = AWARDS[m["name"]], m["before"] or m["after"]
+            nominated = m["nominated"] or m["nominees"]
+            weak = not m["won"] or m["won"].startswith(("con", "que tiene")) and name not in ("goya", "cesar")  # "con un festival"
+            if m["name"] in AWARDS_AFTER_A_CUE and weak and not (nominated or best or m["winners"]):
+                continue
+            if (person := re.match(r"[a-z]+ [a-z]+", self.text[m.start("name"):])) and person.group(0) in self.known.people:
+                continue  # Oscar Isaac
+            self.blank(m.start(), m.end())
+            category = AWARD_FOR.get(best)
+            award = TOP_PRIZE[name] if category == "best film" and name in TOP_PRIZE else f"{name} {category}" if category else name
+            if nominated and name == "oscar":
+                self.add("facts", ["oscar nominated"])
+            elif nominated:
+                self.add("not_applied", [m.group(0)])
+            else:
+                known = award in AWARD_FILMS and bool(category or not best)
+                if not known and best:  # "Goya a mejor vestuario": who won a Goya is known, what for is not
+                    self.add("not_applied", [f"{'best' if 'best' in m.group(0) else 'mejor'} {best}"])
+                if name == "oscar" and not (known and category):
+                    self.fields["min_oscar_wins"] = 1
+                    continue
+                self.add("awards", [award if known else name])
+                start, end = m.start("top" if m["top"] and known else "name"), m.end("after" if m["after"] and known else "name")
+                self.labels[award if known else name] = m.group(0)[start - m.start():end - m.start()]
+        while m := self.take(rf"\b(?:(?:{_NOMINATED}|{_WON}) )?(?:(?:el|la|los|las|the) )?({_any(UNKNOWN_AWARDS)})(?: (?:winners?|winning))?\b"):
+            self.add("not_applied", [UNKNOWN_AWARDS[m.group(1)]])
+        if (m := _AWARDED_RE.search(self.text)) and self._of_the_film(m.start()) and not (
+            re.search(r"\b(?:una?|el|la|an?|the) $", self.text[:m.start()]) and (then := re.match(r" ([a-z]+)", self.text[m.end():])) and then.group(1) not in _KIND_WORDS  # "una premiada actriz"
+        ):
+            self.blank(m.start(), m.end())
+            self.add("awards", ["any award"])
+            self.labels["any award"] = m.group(0)
 
     def _adjective(self, word: str) -> bool:
         """"Un documental largo": said of the film. "Un viaje largo" is not."""
@@ -497,7 +537,7 @@ class _Reader:
                     continue
                 if person is None and size == 1 and len(name) >= 6 and name not in self.known.tags:
                     person = self.known.surnames.get(_one_typo_away(name, self.known.surnames) or "")
-                if person and (cued or all(x in FILLER for x in whole.replace(name, " ").split())):
+                if person and (cued or not re.search(r"\b(?:en|in) $", self.text[:m.start()]) and all(x in FILLER for x in whole.replace(name, " ").split())):
                     return self._credit(person, m.start(), m.start() + len(name))
 
     def _cue(self, start: int) -> Tuple[Optional[str], int]:
@@ -532,7 +572,8 @@ class _Reader:
             self.add("facts", [FACT_WORDS[m.group(0)]])
 
     def audience_and_wishes(self) -> None:
-        if self.take(_AUDIENCE_RE):
+        if (m := _AUDIENCE_RE.search(self.text)) and (not m.group(0).startswith("infantil") or self._of_the_film(m.start())):  # "abuso infantil" is no film for children
+            self.blank(m.start(), m.end())
             self.fields["audience_request"] = True
             self.add("include_genres", ["Family"])
             self.fields["mpaa_ratings"] = ["G", "PG"]
@@ -570,19 +611,27 @@ class _Reader:
             self.fields["original_language"] = LANGUAGES[m.group(1) if m.re.groups and m.group(m.re.groups) else m.group(0)]
 
     def themes(self) -> None:
+        self.catalogue_tags(before_ours=True)
         while m := self.take(_THEME_RE, theme=True):
             self.add_tag(THEMES[m.group(0)], m.group(0))
 
-    def catalogue_tags(self) -> None:
+    def _tag(self, said: str) -> Optional[str]:
+        forms = (said, said[:-1] if said.endswith("s") else said, re.sub("ies$", "y", said), re.sub("es$", "", said))
+        return next((self.known.tags[f] for f in forms if f in self.known.tags), None)
+
+    def catalogue_tags(self, before_ours: bool = False) -> None:
+        """`before_ours`: the names of several words that take in a theme of ours whole ("muñeco de nieve" is a snowman, not
+        a doll) and leave the countries alone ("mafia italiana" is the mafia, and Italian)."""
+        ours = [m.span() for m in _THEME_RE.finditer(self.text)] if before_ours else []
         words = [(m.group(0), m.start(), m.end()) for m in re.finditer(r"[a-z0-9]+", self.text)]
-        for size in (5, 4, 3, 2, 1):
+        for size in (5, 4, 3, 2) if before_ours else (5, 4, 3, 2, 1):
             for i in range(len(words) - size + 1):
                 start, end = words[i][1], words[i + size - 1][2]
-                said = re.sub(r"(?<= )(?:an?|the|una?|el|la|los|las) ", "", self.text[start:end])
-                if "~" in said or "," in said or (size == 1 and (said in FILLER or said in GENRES or said in COUNTRIES or len(said) < 4)):
+                said = INNER_ARTICLE_RE.sub("", self.text[start:end])
+                if "~" in said or "," in said or ((said in FILLER or said in GENRES or said in COUNTRIES or len(said) < 4) if size == 1 else all(w in _GENERAL for w in said.split())) or (
+                    before_ours and any(w in COUNTRIES for w in said.split())) or any(a < end and start < b and not (start <= a and b <= end and end - start > b - a) for a, b in ours):
                     continue
-                tag = next((self.known.tags[f] for f in (said, said[:-1] if said.endswith("s") else said, re.sub("ies$", "y", said), re.sub("es$", "", said)) if f in self.known.tags), None)
-                if tag:
+                if tag := self._tag(said):
                     self.add_tag(tag, self.text[start:end])
                     self.blank(start, end, theme=True)
 
@@ -623,7 +672,7 @@ def _spelt(text: str, known: Known, capitals: frozenset) -> str:
 
     def mend(m):
         word = m.group(0)
-        if any(word in seen for seen in (_VOCABULARY, known.common_words, known.tags, known.surnames, capitals)):
+        if any(w in seen for w in (word, word.rstrip("s")) for seen in (_VOCABULARY, _TRANSLATED, known.common_words, known.tags, known.surnames, capitals)):
             return word
         return _one_typo_away(word, _KIND_WORDS) or _one_typo_away(word, _VOCABULARY) or word  # "comdia" is a comedy, not "comida"
     return re.sub(r"\b[a-z]{5,}\b", mend, text) if known.common_words else text

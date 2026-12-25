@@ -76,7 +76,7 @@ def test_title_boost_rejected_for_any_sprint2_filter():
     for kw in (
         {"countries": ["France"]},
         {"spoken_languages": ["Galician"]},
-        {"awards_contains": ["BAFTA"]},
+        {"awards": ["bafta"]},
     ):
         assert title_boost_eligible(_intent(**kw), "Anything") is False
 
@@ -101,7 +101,7 @@ def test_has_descriptive_filters_recognises_each_dimension():
     assert has_descriptive_filters(_intent(include_genres=["Drama"])) is True
     assert has_descriptive_filters(_intent(countries=["France"])) is True
     assert has_descriptive_filters(_intent(spoken_languages=["Galician"])) is True
-    assert has_descriptive_filters(_intent(awards_contains=["BAFTA"])) is True
+    assert has_descriptive_filters(_intent(awards=["bafta"])) is True
 
 
 # ============================================================================
@@ -251,23 +251,6 @@ def test_post_filter_language_or_within_list():
     galego = _intent(spoken_languages=["Galician"])
     assert movie_passes_post_filter(_movie(omdb_languages=["Galician", "Spanish"]), galego) is True
     assert movie_passes_post_filter(_movie(omdb_languages=["Spanish"]), galego) is False
-
-
-def test_post_filter_awards_contains_all_needles():
-    """`awards_contains` is AND-combined — every substring must appear."""
-    intent = _intent(awards_contains=["BAFTA", "Cannes"])
-    assert movie_passes_post_filter(
-        _movie(awards_text="Won 1 BAFTA. Nominated at Cannes Film Festival"),
-        intent,
-    ) is True
-    assert movie_passes_post_filter(
-        _movie(awards_text="Won 1 BAFTA"),
-        intent,
-    ) is False
-    assert movie_passes_post_filter(
-        _movie(awards_text=None),
-        intent,
-    ) is False
 
 
 # --- fetch width: a filter needs something to filter -------------------------

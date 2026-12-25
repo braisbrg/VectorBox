@@ -93,7 +93,7 @@ _EXTRA_GENRE_ALIASES = {
 }
 _GENRE_CANONICAL_MAP = {**{g.lower(): g for g in _TMDB_GENRES}, **GENRES, **_EXTRA_GENRE_ALIASES}
 
-PARSE_CACHE_VERSION = "v4"  # v4: the phrase rules state the facts, not the model
+PARSE_CACHE_VERSION = "v5"  # v5: the awards are a list of winners, not words of a text
 PARSE_CACHE_TTL = 60 * 60 * 24 * 7
 PARSE_FAILURE_PREFIXES = ("No LLM available", "All models failed", "LLM unavailable")
 
@@ -194,7 +194,6 @@ class MovieSearchIntent(BaseModel):
     safe_mode: bool = Field(True, description="False only for NSFW requests.")
     countries: Optional[List[str]] = Field(None, description="OMDb countries (['France']).")
     spoken_languages: Optional[List[str]] = Field(None, description="OMDb spoken languages.")
-    awards_contains: Optional[List[str]] = Field(None, description="OMDb awards (['BAFTA','Cannes']).")
     production_companies: Optional[List[str]] = Field(None, description="Named studios (['A24'],['Studio Ghibli']).")
     crew_role: Optional[Literal["director", "actor", "writer", "composer", "cinematographer"]] = Field(None, description="Person filter role.")
     crew_name: Optional[str] = Field(None, description="Person name for crew_role.")
@@ -203,6 +202,7 @@ class MovieSearchIntent(BaseModel):
     # Only the phrase rules write these; the model is never told they exist (`RULE_ONLY_FIELDS`).
     providers: Optional[List[int]] = None  # subscription ids of `movie_availability`
     tags: Optional[List[str]] = None  # catalogue tags the request names: what it is about
+    awards: Optional[List[str]] = None  # keys of `phrase_words.AWARD_FILMS`: what it has to have won
     facts: Optional[List[str]] = None  # `phrase_words.FACTS` or a tag that says where or when it happens
     mood: Optional[str] = None  # its name, for the chip
     mood_bounds: Optional[Dict[str, float]] = None  # what it filters by, in the keys of `mood_axes.QUADRANTS`
@@ -223,7 +223,7 @@ class MovieSearchIntent(BaseModel):
     def _coerce_tmdb_genres(cls, v):
         return normalize_genres(v)
 
-    @field_validator("mpaa_ratings", "countries", "spoken_languages", "awards_contains")
+    @field_validator("mpaa_ratings", "countries", "spoken_languages")
     @classmethod
     def _empty_list_to_none(cls, v):
         return v or None
@@ -234,7 +234,7 @@ class MovieSearchIntent(BaseModel):
         return normalize_studios(v)
 
 
-RULE_ONLY_FIELDS = ("tags", "providers", "facts", "mood", "mood_bounds", "all_genres", "exclude_genres", "exclude_countries", "exclude_terms", "not_applied", "labels")
+RULE_ONLY_FIELDS = ("tags", "providers", "awards", "facts", "mood", "mood_bounds", "all_genres", "exclude_genres", "exclude_countries", "exclude_terms", "not_applied", "labels")
 
 
 def guard_language_filter(intent: MovieSearchIntent, query: str) -> MovieSearchIntent:
@@ -256,16 +256,6 @@ def strip_era_from_semantic_query(intent: MovieSearchIntent) -> MovieSearchInten
     stripped = re.sub(r"\s{2,}", " ", re.sub(r"\s*,\s*(?=,)", "", _ERA_TOKEN.sub("", original))).strip(" ,")
     if stripped and stripped != original:
         intent.semantic_query = stripped
-    return intent
-
-
-def guard_oscar_awards(intent: MovieSearchIntent) -> MovieSearchIntent:
-    if not intent.awards_contains:
-        return intent
-    kept = [x for x in intent.awards_contains if not any(k in x.strip().lower() for k in ("oscar", "academy award", "best picture"))]
-    if len(kept) != len(intent.awards_contains):
-        intent.min_oscar_wins = intent.min_oscar_wins or 1
-        intent.awards_contains = kept or None
     return intent
 
 
@@ -322,7 +312,6 @@ def ground_intent(intent: MovieSearchIntent, phrase: Phrase, query: str) -> Movi
         intent.min_vectorbox_score = said["min_vectorbox_score"]
     intent.min_imdb_rating = said.get("min_imdb_rating") or intent.min_imdb_rating
     intent.min_oscar_wins = said.get("min_oscar_wins")
-    intent.awards_contains = said.get("awards_contains")
     intent.popularity_vibe = said.get("popularity_vibe") or ("any" if intent.popularity_vibe == "blockbuster" else intent.popularity_vibe)
 
     intent.production_companies = said.get("production_companies") or [c for c in intent.production_companies or [] if said_in(c, query)] or None
@@ -352,7 +341,7 @@ def ground_intent(intent: MovieSearchIntent, phrase: Phrase, query: str) -> Movi
 def finalize_intent(intent: MovieSearchIntent, query: str, phrase: Optional[Phrase] = None) -> MovieSearchIntent:
     for fn in (guard_language_filter, ensure_semantic_query, guard_popularity_and_open):
         intent = fn(intent, query)
-    intent = ground_intent(guard_oscar_awards(guard_reference_person(intent)), phrase or read_phrase(query), query)
+    intent = ground_intent(guard_reference_person(intent), phrase or read_phrase(query), query)
     return strip_era_from_semantic_query(intent)
 
 

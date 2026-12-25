@@ -42,7 +42,7 @@ TAG_BONUS = 8  # points of match for a film that carries a tag the request names
 _SUBJECT_ATTRS = (
     "include_genres", "year_min", "year_max", "min_runtime_minutes", "max_runtime_minutes",
     "original_language", "mpaa_ratings", "countries", "spoken_languages",
-    "awards_contains", "production_companies", "crew_name", "tags", "providers", "facts", "mood_bounds",
+    "awards", "production_companies", "crew_name", "tags", "providers", "facts", "mood_bounds",
     "exclude_genres", "exclude_countries", "exclude_terms",
 )
 _QUALITY_ATTRS = ("min_vectorbox_score", "min_rating", "min_imdb_rating", "min_metacritic", "min_oscar_wins")
@@ -93,12 +93,8 @@ def has_descriptive_filters(intent: MovieSearchIntent) -> bool:
     return any(getattr(intent, a) for a in _DESCRIPTIVE_ATTRS)
 
 
-def has_post_filters(intent: MovieSearchIntent) -> bool:
-    return bool(intent.awards_contains)
-
-
 def search_fetch_limit(intent: MovieSearchIntent) -> int:
-    return SEARCH_FETCH_POST_FILTERED if (has_post_filters(intent) or intent.production_companies or intent.crew_name or intent.countries) else SEARCH_FETCH_DEFAULT
+    return SEARCH_FETCH_POST_FILTERED if (intent.production_companies or intent.crew_name or intent.countries) else SEARCH_FETCH_DEFAULT
 
 
 def is_quality_only_request(intent: MovieSearchIntent) -> bool:
@@ -149,10 +145,6 @@ def movie_passes_post_filter(movie: Movie, intent: MovieSearchIntent, relaxed: O
         return False
     for wanted, attr in ((intent.spoken_languages, "omdb_languages"), (intent.production_companies, "production_companies")):
         if wanted is not None and set(getattr(movie, attr, None) or []).isdisjoint(wanted):
-            return False
-    if intent.awards_contains:
-        haystack = (movie.awards_text or "").lower()
-        if not all(n.lower() in haystack for n in intent.awards_contains):
             return False
     if intent.crew_role and intent.crew_name and (col_attr := _CREW_ATTR_MAP.get(intent.crew_role)):
         target = intent.crew_name.strip().lower()

@@ -256,21 +256,17 @@ def test_no_bar_is_not_a_quality_only_request():
     assert not is_quality_only_request(MovieSearchIntent(semantic_query="x", reasoning="r"))
 
 
-@pytest.mark.parametrize("kwargs", [
-    {"awards_contains": ["Palme"]},
-    {"countries": ["France"]},
-])
-def test_what_postgres_still_filters_widens_the_fetch(kwargs):
-    """Two dimensions are enforced after the search, so they need the headroom. awards_contains is a SUBSTRING match over
-    free text ("Won 3 Oscars"). And a country is the film's FIRST one since 2026-12-24 (Terminator 2 lists France too),
-    while the payload only holds the whole list."""
+def test_what_postgres_still_filters_widens_the_fetch():
+    """One dimension is enforced after the search, so it needs the headroom: a country is the film's FIRST one since
+    2026-12-24 (Terminator 2 lists France too), while the payload only holds the whole list. Awards left this list on
+    2026-12-25: the search only looks among the winners."""
     from services.magic_search_ranking import (
         SEARCH_FETCH_DEFAULT, SEARCH_FETCH_POST_FILTERED, search_fetch_limit,
     )
     from services.nlp_search import MovieSearchIntent
 
     assert SEARCH_FETCH_POST_FILTERED > SEARCH_FETCH_DEFAULT
-    intent = MovieSearchIntent(semantic_query="x", reasoning="r", **kwargs)
+    intent = MovieSearchIntent(semantic_query="x", reasoning="r", countries=["France"])
     assert search_fetch_limit(intent) == SEARCH_FETCH_POST_FILTERED
 
 

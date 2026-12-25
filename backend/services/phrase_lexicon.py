@@ -4,15 +4,17 @@ import logging
 import math
 import re
 import time
+import unicodedata
 from collections import Counter, defaultdict
 from typing import List, Optional, Tuple
 
-from sqlalchemy import and_, any_, func, or_, select, text
+from sqlalchemy import Integer, and_, any_, func, literal, or_, select, text
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.database import Movie
-from services.phrase_rules import Known, Phrase, fold, read_phrase
-from services.phrase_words import COUNTRIES, FACT_WORDS, FACTS, GENRES, PLACES, STUDIOS, THEMES
+from services.phrase_rules import INNER_ARTICLE_RE, Known, Phrase, fold, read_phrase
+from services.phrase_words import AWARD_FILMS, COUNTRIES, FACT_WORDS, FACTS, GENRES, PLACES, STUDIOS, TAGS_ES, THEMES
 from services.qdrant_service import QdrantService
 from services.recommendation_engine import available_on, movie_quality_gate
 
@@ -81,7 +83,11 @@ def _build(people_rows, tag_rows, overviews, companies) -> Tuple[Known, Counter]
     tags = {}
     for tag, n in films_with.most_common():
         if n >= MIN_TAG_FILMS and not any(m in tag for m in _META_TAGS):
-            tags.setdefault(re.sub(r"\s+", " ", re.sub(r"[^a-z0-9]+", " ", fold(tag))).strip(), tag)
+            tags.setdefault(INNER_ARTICLE_RE.sub("", re.sub(r"\s+", " ", re.sub(r"[^a-z0-9]+", " ", fold(tag))).strip()), tag)
+    here = set(tags.values())
+    for form, tag in TAGS_ES.items():
+        if tag in here:
+            tags.setdefault(form, tag)
     return Known(people=people, surnames=surnames, common_words=frozenset(w for w, n in common.items() if n >= COMMON_WORD_TIMES), tags=tags,
                  companies={fold(name): name for name, in reversed(companies)}), films_with
 
@@ -146,9 +152,11 @@ async def understand(db: AsyncSession, query: str, known: Known) -> Tuple[Phrase
     """The phrase read with rules and, when it is "like X", the film X is. X unknown: `like` stays, for the model."""
     phrase, film = await _understand(db, query, known)
     typed = {fold(w): w.lower() for w in re.findall(r"\w+", query)}  # the rules read without accents, the reader does not
+    flat = "".join(unicodedata.normalize("NFD", c.lower())[0] for c in query)  # letter by letter, so a place in one is the same place in the other
 
     def as_typed(words: str) -> str:
-        return " ".join(typed.get(w, w) for w in words.split())
+        whole = re.search(r"\b" + r"\W+".join(re.escape(w) for w in words.split()) + r"\b", flat)
+        return query[whole.start():whole.end()] if whole else " ".join(typed.get(w, w) for w in words.split())
 
     phrase.labels = {tag: as_typed(said) for tag, said in phrase.labels.items()}
     if "not_applied" in phrase.fields:
@@ -195,6 +203,10 @@ def fact_clauses(intent, country: str) -> list:
     out = []
     if intent.providers:
         out.append(available_on(intent.providers, country))
+    for award in intent.awards or []:
+        won = Movie.tmdb_id == any_(literal(AWARD_FILMS.get(award, []), ARRAY(Integer)))
+        # OMDb counts BAFTAs in a text of its own, and knows some that nobody lists. It names the nominees too: "Won" goes first.
+        out.append(or_(won, Movie.awards_text.op("~")(r"^Won \d+ BAFTA")) if award == "bafta" else won)
     for fact in intent.facts or []:
         if fact == "oscar nominated":
             out.append(Movie.awards_text.icontains("oscar"))
