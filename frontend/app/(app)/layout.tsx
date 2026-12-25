@@ -1,5 +1,6 @@
-import { AppShell } from "@/components/shell/app-shell";
+import { AppFrame } from "@/components/shell/app-frame";
+import { looksSignedIn } from "@/lib/server";
 
-export default function AppGroupLayout({ children }: { children: React.ReactNode }) {
-    return <AppShell>{children}</AppShell>;
+export default async function AppGroupLayout({ children }: { children: React.ReactNode }) {
+    return <AppFrame signedIn={await looksSignedIn()}>{children}</AppFrame>;
 }

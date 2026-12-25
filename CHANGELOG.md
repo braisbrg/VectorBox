@@ -15,6 +15,12 @@ not just what changed. Where a number appears, it was taken from the running sys
   - The right-hand console is gone. Filters open in a drawer from a button in the feed, and from the bottom on a phone.
   - One film panel, Quick Look, replaces four. It says why the film is there and has watchlist, seen and not interested, always in reach. On desktop a poster opens it; it used to open Letterboxd in a new tab (Ctrl or ⌘ + click still does).
   - The top bar is one wide search field.
+- **Films, directors and actors can be read without an account.** Their pages sent a visitor to the sign-in screen. They now open under a plain header, with the film's title and poster in the link preview; saving a film still asks for an account.
+- **The landing answers on the spot.**
+  - A title gives the films closest to it on the same page, with the other films of that name one press away ("Solaris" is five) and the director's page when the name is a director's. It used to send you to another screen to type it again.
+  - A sentence shows how it was read: subject, country, years, length. It also says what could not be filtered by, and from which film on the years or the country were let go.
+  - The posters come in the page itself. On a simulated mid-range phone the main content appears in 0.8 to 1.0 s; it took 2.3 to 2.8.
+  - One line for whoever comes from Letterboxd, and a link to what Group does. `/try/magic` was a second copy of the landing and now leads to it.
 - **Every film is shown the same way on every screen.** The inventory is in `docs/FILM_INFO_MAP.md`.
   - One card for the feed, watchlist, landing, director and "more like this" rows: Q (yellow from 90), year, length and a two-line title. On a mouse, save, seen and not interested sit in a bar at the foot of the poster.
   - Quick Look is a side panel on desktop and the page behind stays usable: picking another poster changes the film. It has the same contents from every screen, and every poster now opens it.
@@ -58,7 +64,7 @@ not just what changed. Where a number appears, it was taken from the running sys
   - The map and the "why this film" page name the same cluster for 93 to 100 % of films, depending on the account; it was 81 to 100 %.
   - Streaming services lost their order, and "not on any service" also appeared when that could not be found out.
   - Films with two directors name both. Spanish titles reach search suggestions, the director page, onboarding, dismissed films and the share cards.
-  - A visitor without an account was sent to the sign-in screen by links to film, director and "why" pages; they are no longer offered.
+  - A visitor without an account was sent to the sign-in screen by links to the "why" page; they are no longer offered.
 - **Spanish titles are the ones used in Spain.** TMDB sends one translation per country and the last one won, usually Mexico's: "Sueño de fuga" is now "Cadena perpetua", "Duro de matar" is "Jungla de cristal". 4,684 titles changed, 1,330 more went back to the original, which is what Spain uses ("Pulp Fiction"), and 627 of the 1,369 films in Spanish no longer show their English title ("Pan's Labyrinth").
 - **A Letterboxd sync brings everything you marked as watched.**
   - The public RSS stops at the ten latest films. The sync now also reads the diary and the list of films watched, back to what it already holds. On an account that had not synced since September it added 106 films, 27 ratings and 8 reviews; Letterboxd lists 462 and only its 3 series are left out.

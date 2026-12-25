@@ -7,11 +7,11 @@ import { useLanguage } from "@/components/language-provider";
 import type { PersonRole } from "@/lib/api";
 import { cn, fmtScore, roundedQ } from "@/lib/utils";
 
-/** "Joel Coen y Ethan Coen", each name leading to its page. That page asks for an account: a visitor gets plain names. */
-export function People({ role, names, linked, onNavigate }: { role: PersonRole; names: string[]; linked: boolean; onNavigate?: () => void }) {
+/** "Joel Coen y Ethan Coen", each name leading to its page. */
+export function People({ role, names, onNavigate }: { role: PersonRole; names: string[]; onNavigate?: () => void }) {
     const { language } = useLanguage();
     return new Intl.ListFormat(language).formatToParts(names).map((part, i) =>
-        part.type === "element" && linked ? (
+        part.type === "element" ? (
             <Link key={i} href={`/${role}/${encodeURIComponent(part.value)}`} onClick={onNavigate} className="text-fg underline decoration-border-2 underline-offset-4 transition-colors hover:text-primary hover:decoration-primary">
                 {part.value}
             </Link>

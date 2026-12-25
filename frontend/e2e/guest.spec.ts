@@ -1,17 +1,35 @@
 import { expect, test } from "@playwright/test";
 import es from "../messages/es.json";
 
-// Until 2026-12-23 a visitor who searched by title was sent to the film's page, which is the sign-in screen for them.
-test("a visitor who finds a film by title can read about it", async ({ page }) => {
-    await page.goto("/try/magic");
-    await page.getByRole("button", { name: es.mb.mode_title }).click();
-    await page.getByLabel(es.ui.mb_search_label).fill("Hancock");
-    await page.getByRole("button", { name: "Hancock", exact: true }).first().click();
+// Until 2026-12-25 a title typed on the landing led to another page, and a film's own page was the sign-in screen.
+test("a visitor searches by title, reads the film and goes on to its director", async ({ page }) => {
+    await page.goto("/try/magic"); // the old address of the search
+    expect(new URL(page.url()).pathname).toBe("/");
+    await page.getByRole("button", { name: es.land.mode_title }).click();
+    await page.getByLabel(es.land.ph_title).fill("Solaris");
+    await page.getByRole("button", { name: es.land.go, exact: true }).click();
+    await expect(page.getByText(es.land.like.replace("{x}", "Solaris (1972)"))).toBeVisible();
 
+    await page.getByRole("article").first().getByRole("link").click();
     const panel = page.getByRole("dialog");
-    await expect(panel.getByRole("heading", { name: "Hancock" })).toBeVisible();
     await expect(panel.getByText("IMDb")).toBeVisible();
-    // Their own page and the breakdown ask for an account, so neither is offered.
-    await expect(panel.locator('a[href^="/movie"], a[href^="/why"], a[href^="/director"]')).toHaveCount(0);
-    expect(new URL(page.url()).pathname).toBe("/try/magic");
+    await expect(panel.locator('a[href^="/why"]')).toHaveCount(0); // that one is about a profile
+    const title = await panel.getByRole("heading").innerText();
+    await panel.getByRole("link", { name: es.film.page }).click();
+
+    await page.waitForURL("**/movie/**");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(title, { ignoreCase: true });
+    await expect(page.getByRole("link", { name: es.film.sign_up })).toBeVisible();
+    await expect(page.getByRole("button", { name: es.film.mark_watched })).toHaveCount(0);
+
+    await page.locator('a[href^="/director"]').first().click();
+    await page.waitForURL("**/director/**");
+    await expect(page.getByRole("article").first()).toBeVisible();
+});
+
+test("the first posters are in the page the server sends", async ({ request }) => {
+    const html = await (await request.get("/", { headers: { "Accept-Language": "es" } })).text();
+    expect(html.match(/<article/g)?.length).toBeGreaterThan(10);
+    const film = await (await request.get("/movie/593", { headers: { "Accept-Language": "es" } })).text();
+    expect(film).toContain("<title>Solaris (1972) · VectorBox</title>");
 });

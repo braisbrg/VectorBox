@@ -4,6 +4,7 @@
  */
 import axios, { AxiosError } from "axios";
 import type { Contributor } from "@/types/feed";
+import type { SearchIntent } from "@/components/magic-box-results";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
@@ -674,10 +675,12 @@ export interface ShowcaseFilm {
     runtime?: number;
     genres?: string[];
     score?: number;
-    vectorbox_score?: number;
+    vectorbox_score?: number | null;
     imdb_rating?: number;
     metacritic_rating?: number;
     streaming_providers?: string[];
+    /** The filter it does not meet, when there were too few that did. */
+    outside_filters?: string | null;
 }
 
 export interface ShowcaseResponse {
@@ -698,7 +701,8 @@ export const TRY_MAX_QUERY = 140;
 
 export interface TrySearchResponse {
     results: ShowcaseFilm[];
-    intent?: Record<string, unknown>;
+    intent?: SearchIntent;
+    relaxed_filter?: string | null;
     // The catalogue had nothing close enough to call a recommendation, so the
     // list is deliberately empty rather than twenty films picked for no reason.
     low_confidence?: boolean;
@@ -710,6 +714,26 @@ export interface TrySearchResponse {
 /** The public door: a sentence, no account. 5/minute per IP, 140 chars, no Tier-2. */
 export const searchTry = (query: string): Promise<TrySearchResponse> =>
     postJson("/api/search/try", { query: query.slice(0, TRY_MAX_QUERY), country_code: "ES" });
+
+export interface TitleResult {
+    tmdb_id: number;
+    title: string;
+    title_es?: string | null;
+    overview?: string;
+    year: number | null;
+    poster_path: string | null;
+    director: string | null;
+}
+
+export interface TitleMatches {
+    films: TitleResult[];
+    director: { name: string; film_count: number; profile_path?: string | null } | null;
+}
+
+export const findTitles = async (q: string): Promise<TitleMatches> => {
+    const found = await getJson<TitleMatches | []>("/api/search/autocomplete", { params: { q } });
+    return Array.isArray(found) ? { films: [], director: null } : found; // [] is the answer to a single letter
+};
 
 // ---- A person's page (/director/[name], /actor/[name]) ----
 export type PersonRole = "director" | "actor";

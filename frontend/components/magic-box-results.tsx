@@ -3,7 +3,7 @@
 import Image from "next/image";
 import { QBadge } from "@/components/film-parts";
 import type { QuickLookFilm } from "@/components/quick-look";
-import { getTMDBImageUrl, type ShowcaseFilm } from "@/lib/api";
+import { getTMDBImageUrl, type ShowcaseFilm, type TitleMatches, type TitleResult } from "@/lib/api";
 import { PROVIDER_NAMES } from "@/lib/constants";
 import { cn, countryLabel, fmtRuntime, genreLabel, joinNames, localizedTitle } from "@/lib/utils";
 
@@ -21,16 +21,6 @@ export interface SearchResult {
     overview_es?: string;
     outside_filters?: string | null;
     is_watched?: boolean;
-}
-
-export interface TitleResult {
-    tmdb_id: number;
-    title: string;
-    title_es?: string | null;
-    overview?: string;
-    year: number | null;
-    poster_path: string | null;
-    director: string | null;
 }
 
 export interface SearchIntent {
@@ -158,6 +148,30 @@ export function Kbd({ k }: { k: string }) {
     );
 }
 
+/** What was understood of a sentence, piece by piece. */
+export function IntentChips({ chips, onRemove, t, className }: { chips: Chip[]; onRemove?: (c: Chip) => void; t: TFn; className?: string }) {
+    return (
+        <div className={cn("flex flex-wrap gap-1.5", className)}>
+            {chips.map((c) => (
+                <span key={c.key + c.value} className="flex items-center border border-border-2 bg-bg-3 font-mono text-[11px]">
+                    <span className="bg-primary px-[7px] py-[3px] font-display text-[10px] font-bold tracking-[0.1em] text-primary-ink">{t(`mb.chip.${c.key}`)}</span>
+                    <span className="px-[7px] py-[3px] text-fg">{c.value}</span>
+                    {c.clears.length > 0 && onRemove && (
+                        <button
+                            type="button"
+                            onClick={() => onRemove(c)}
+                            aria-label={t("aria.remove_filter").replace("{k}", `${t(`mb.chip.${c.key}`)} ${c.value}`)}
+                            className="inline-flex min-h-[24px] min-w-[24px] items-center justify-center border-l border-border-2 px-[7px] py-[3px] text-[11px] text-fg-3 transition-colors hover:text-danger"
+                        >
+                            ×
+                        </button>
+                    )}
+                </span>
+            ))}
+        </div>
+    );
+}
+
 export function MagicBoxTitleResults({
     query,
     searching,
@@ -170,16 +184,16 @@ export function MagicBoxTitleResults({
 }: {
     query: string;
     searching: boolean;
-    directorCard: { name: string; film_count: number; profile_path?: string | null } | null;
+    directorCard: TitleMatches["director"];
     results: TitleResult[];
     language: string;
-    onSelectDirector?: (name: string) => void;
+    onSelectDirector: (name: string) => void;
     onSelectFilm: (r: TitleResult) => void;
     t: TFn;
 }) {
     return (
         <div className="max-h-[420px] overflow-y-auto px-4 py-3.5">
-            {directorCard && onSelectDirector && (
+            {directorCard && (
                 <button
                     onClick={() => onSelectDirector(directorCard.name)}
                     className="group mb-2 flex w-full items-center gap-3 border-2 border-primary bg-bg-2 px-3 py-2.5 text-left transition-colors hover:bg-bg-3"
@@ -217,8 +231,7 @@ export function MagicBoxTitleResults({
                                 >
                                     {localizedTitle(r, language)}
                                 </button>
-                                {r.director && !onSelectDirector && <span className="block truncate font-mono text-[11px] text-fg-3">{r.director}</span>}
-                                {r.director && onSelectDirector && (
+                                {r.director && (
                                     <button
                                         type="button"
                                         onClick={() => onSelectDirector(r.director!)}
@@ -246,7 +259,6 @@ const WATCHED_COUNT_LIMIT = 99; // the same as the server's: past it, it stops c
 
 export function MagicBoxVibeResults({
     chips,
-    isSignedIn,
     isPending,
     degraded,
     lowConfidence,
@@ -264,7 +276,6 @@ export function MagicBoxVibeResults({
     t,
 }: {
     chips: Chip[];
-    isSignedIn?: boolean;
     isPending: boolean;
     degraded: boolean;
     lowConfidence: boolean;
@@ -285,24 +296,7 @@ export function MagicBoxVibeResults({
         <>
             <div className="border-b border-border-2 bg-bg-2 px-4 py-2.5">
                 <div className="eyebrow mb-1.5 text-fg-3">{t("mb.parsed")}</div>
-                <div className="flex flex-wrap gap-1.5">
-                    {chips.map((c) => (
-                        <span key={c.key + c.value} className="flex items-center border border-border-2 bg-bg-3 font-mono text-[11px]">
-                            <span className="bg-primary px-[7px] py-[3px] font-display text-[10px] font-bold tracking-[0.1em] text-primary-ink">{t(`mb.chip.${c.key}`)}</span>
-                            <span className="px-[7px] py-[3px] text-fg">{c.value}</span>
-                            {c.clears.length > 0 && isSignedIn && (
-                                <button
-                                    type="button"
-                                    onClick={() => onRemoveChip(c)}
-                                    aria-label={t("aria.remove_filter").replace("{k}", `${t(`mb.chip.${c.key}`)} ${c.value}`)}
-                                    className="inline-flex min-h-[24px] min-w-[24px] items-center justify-center border-l border-border-2 px-[7px] py-[3px] text-[11px] text-fg-3 transition-colors hover:text-danger"
-                                >
-                                    ×
-                                </button>
-                            )}
-                        </span>
-                    ))}
-                </div>
+                <IntentChips chips={chips} onRemove={onRemoveChip} t={t} />
             </div>
 
             <div className="max-h-[380px] overflow-y-auto">

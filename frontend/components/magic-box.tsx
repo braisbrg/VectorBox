@@ -3,10 +3,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { useMutation } from "@tanstack/react-query";
-import { useUser } from "@clerk/nextjs";
 import { isAxiosError } from "axios";
 import { Loader2 } from "lucide-react";
-import { api } from "@/lib/api";
+import { api, findTitles, type TitleMatches, type TitleResult } from "@/lib/api";
 import { QuickLook, QuickLookFilm } from "@/components/quick-look";
 import { useLanguage } from "@/components/language-provider";
 import { cn } from "@/lib/utils";
@@ -19,20 +18,17 @@ import {
     type Chip,
     type SearchIntent,
     type SearchResult,
-    type TitleResult,
 } from "@/components/magic-box-results";
 import { useSuggestionKeys } from "@/hooks/useSuggestionKeys";
 
 const RECENTS_KEY = "vb_mb_recents";
 const MODE_KEY = "vb_mb_mode";
-const GUEST_MAX_QUERY = 140;
 
 export function MagicBox({ embedded = false, onClose, initialQuery }: {
     embedded?: boolean;
     onClose?: () => void;
     initialQuery?: string;
 }) {
-    const { isSignedIn } = useUser();
     const suggestions = useSuggestionKeys();
     const { language, t } = useLanguage();
     const router = useRouter();
@@ -55,7 +51,7 @@ export function MagicBox({ embedded = false, onClose, initialQuery }: {
         try { localStorage.setItem(MODE_KEY, m); } catch {}
     }, []);
     const [titleResults, setTitleResults] = useState<TitleResult[]>([]);
-    const [directorCard, setDirectorCard] = useState<{ name: string; film_count: number; profile_path?: string | null } | null>(null);
+    const [directorCard, setDirectorCard] = useState<TitleMatches["director"]>(null);
     const [titleSearching, setTitleSearching] = useState(false);
     const [titleFailed, setTitleFailed] = useState(false);
     const inputRef = useRef<HTMLInputElement>(null);
@@ -83,11 +79,11 @@ export function MagicBox({ embedded = false, onClose, initialQuery }: {
         setTitleSearching(true);
         const h = setTimeout(async () => {
             try {
-                const { data: payload } = await api.get(`/api/search/autocomplete?q=${encodeURIComponent(q)}`);
+                const { films, director } = await findTitles(q);
                 if (stale) return;
-                setTitleResults(Array.isArray(payload) ? payload : payload?.films || []);
+                setTitleResults(films);
                 setActive(0);
-                setDirectorCard(Array.isArray(payload) ? null : payload?.director || null);
+                setDirectorCard(director);
             } catch {
                 if (stale) return;
                 setTitleResults([]);
@@ -107,7 +103,6 @@ export function MagicBox({ embedded = false, onClose, initialQuery }: {
         onClose?.();
         router.push(href);
     }, [onClose, router]);
-    // QuickLook, not /movie/<id>: that page asks for an account.
     const openTitleResult = useCallback((r: TitleResult) => setQuickLook({
         tmdb_id: r.tmdb_id,
         title: r.title,
@@ -128,15 +123,13 @@ export function MagicBox({ embedded = false, onClose, initialQuery }: {
     const searchMutation = useMutation({
         mutationFn: async ({ text, cleared, watched }: { text: string; cleared?: string[]; watched?: boolean }) => {
             const t0 = performance.now();
-            const res = isSignedIn
-                ? await api.post("/api/search/natural", {
-                      query: text,
-                      ...(cleared && cleared.length ? { cleared_filters: cleared } : {}),
-                      country_code: "ES",
-                      watchlist: onlyWatchlist,
-                      include_watched: Boolean(watched),
-                  })
-                : await api.post("/api/search/try", { query: text.slice(0, GUEST_MAX_QUERY), country_code: "ES" });
+            const res = await api.post("/api/search/natural", {
+                query: text,
+                ...(cleared && cleared.length ? { cleared_filters: cleared } : {}),
+                country_code: "ES",
+                watchlist: onlyWatchlist,
+                include_watched: Boolean(watched),
+            });
             return { data: res.data, ms: Math.round(performance.now() - t0) };
         },
         onSuccess: ({ data, ms }) => {
@@ -251,7 +244,7 @@ export function MagicBox({ embedded = false, onClose, initialQuery }: {
                     placeholder={t(mode === "title" ? "mb.title_placeholder" : "mobile.placeholder")}
                     className="min-w-0 flex-1 bg-transparent font-mono text-base text-fg placeholder:text-fg-3 focus:outline-none sm:text-[15px]"
                 />
-                {mode === "vibe" && isSignedIn && (
+                {mode === "vibe" && (
                     <button
                         type="button"
                         onClick={() => setOnlyWatchlist((v) => !v)}
@@ -287,8 +280,7 @@ export function MagicBox({ embedded = false, onClose, initialQuery }: {
                     directorCard={directorCard}
                     results={titleResults}
                     language={language}
-                    // The director's page asks for an account.
-                    onSelectDirector={isSignedIn ? (name) => go(`/director/${encodeURIComponent(name)}`) : undefined}
+                    onSelectDirector={(name) => go(`/director/${encodeURIComponent(name)}`)}
                     onSelectFilm={openTitleResult}
                     t={t}
                 />
@@ -323,7 +315,6 @@ export function MagicBox({ embedded = false, onClose, initialQuery }: {
             {mode === "vibe" && hasResults && intent && (
                 <MagicBoxVibeResults
                     chips={intentToChips(intent, language, t)}
-                    isSignedIn={isSignedIn}
                     isPending={searchMutation.isPending}
                     degraded={degraded}
                     lowConfidence={lowConfidence}

@@ -32,15 +32,24 @@ export interface ShellContextValue {
     clearFilterResults: () => void;
 }
 
-const ShellContext = createContext<ShellContextValue | null>(null);
+/** What PublicShell has of it, for the pages that also open without an account. */
+type OpenShellValue = Pick<ShellContextValue, "countryCode" | "look">;
+
+const ShellContext = createContext<ShellContextValue | OpenShellValue | null>(null);
 
 export function useShell(): ShellContextValue {
     const ctx = useContext(ShellContext);
-    if (!ctx) throw new Error("useShell must be used within <AppShell>");
+    if (!ctx || !("session" in ctx)) throw new Error("useShell must be used within <AppShell>");
     return ctx;
 }
 
-/** Country for availability; QuickLook also opens outside the shell (/try, /explore). */
+export function useOpenShell(): OpenShellValue {
+    const ctx = useContext(ShellContext);
+    if (!ctx) throw new Error("useOpenShell must be used within <AppShell> or <PublicShell>");
+    return ctx;
+}
+
+/** Country for availability; QuickLook also opens outside any shell (the landing, /explore). */
 export const useShellCountry = () => useContext(ShellContext)?.countryCode ?? "ES";
 
 export const ShellProvider = ShellContext.Provider;

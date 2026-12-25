@@ -4,7 +4,10 @@ import { resolveLocale } from "@/lib/i18n";
 
 const isPublicRoute = createRouteMatcher([
     "/",                  // landing split-screen (logged-out); logged-in → /feed (page.tsx)
-    "/try(.*)",           // guest features from the landing (magic box, mlt) — no auth
+    "/try(.*)",           // guest features from the landing (mlt, group) — no auth
+    "/movie/(.*)",        // to read and to share; saving a film still asks for an account
+    "/director/(.*)",
+    "/actor/(.*)",
     "/login(.*)",
     "/register(.*)",
     "/privacy(.*)",

@@ -139,7 +139,7 @@ function Film({ film, titleId, onClose }: { film: QuickLookFilm; titleId: string
                             <h2 id={titleId} className="text-balance break-words font-display text-lg uppercase leading-tight tracking-tight text-fg">{title}</h2>
                             {meta.length > 0 && <p className="mt-1">{meta.join(" · ")}</p>}
                             {directors.length > 0 && (
-                                <p>{directedBefore}<b className="font-semibold text-fg"><People role="director" names={directors} linked={canSave} onNavigate={onClose} /></b>{directedAfter}</p>
+                                <p>{directedBefore}<b className="font-semibold text-fg"><People role="director" names={directors} onNavigate={onClose} /></b>{directedAfter}</p>
                             )}
                             {state?.is_watched && (
                                 <p className="mt-1 inline-flex items-center gap-1 text-primary">
@@ -187,7 +187,7 @@ function Film({ film, titleId, onClose }: { film: QuickLookFilm; titleId: string
 
                     {overview && <p>{overview}</p>}
                     {!!detail?.cast?.length && (
-                        <p className="text-fg-3">{castBefore}<People role="actor" names={detail.cast.slice(0, 3)} linked={canSave} onNavigate={onClose} />{castAfter}</p>
+                        <p className="text-fg-3">{castBefore}<People role="actor" names={detail.cast.slice(0, 3)} onNavigate={onClose} />{castAfter}</p>
                     )}
                     {state?.review?.trim() && (
                         <div className="border border-border-2 bg-bg-3 px-3 py-2.5">
@@ -231,10 +231,7 @@ function Film({ film, titleId, onClose }: { film: QuickLookFilm; titleId: string
                     </>
                 )}
                 <div className="col-span-2 flex justify-between gap-4 pt-1 font-mono text-[11px] text-fg-2">
-                    {/* The film's page asks for an account: a visitor would land on the sign-in screen. */}
-                    {canSave && (
-                        <Link href={`/movie/${id}`} onClick={onClose} className="py-1 transition-colors hover:text-primary">{t("film.page")}</Link>
-                    )}
+                    <Link href={`/movie/${id}`} onClick={onClose} className="py-1 transition-colors hover:text-primary">{t("film.page")}</Link>
                     <a href={getLetterboxdUrl(id)} target="_blank" rel="noopener noreferrer" className="py-1 transition-colors hover:text-primary">letterboxd ↗</a>
                 </div>
             </div>

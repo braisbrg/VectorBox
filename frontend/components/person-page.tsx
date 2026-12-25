@@ -11,7 +11,7 @@ import { AcidError } from "@/components/ui/acid-error";
 import { Loader2 } from "lucide-react";
 import { useLanguage } from "@/components/language-provider";
 import { MovieCard } from "@/components/ui/movie-card";
-import { useShell } from "@/components/shell/shell-context";
+import { useOpenShell } from "@/components/shell/shell-context";
 import { useWatchlist } from "@/hooks/useWatchlist";
 import { cn, genreLabel, localizedTitle } from "@/lib/utils";
 
@@ -66,7 +66,7 @@ function Biography({ text, wikidataId }: { text?: string | null; wikidataId?: st
 export function PersonPage({ role, name }: { role: PersonRole; name: string }) {
     const { t, language } = useLanguage();
     const [sort, setSort] = useState<PersonSort>("popularity");
-    const { look } = useShell();
+    const { look } = useOpenShell();
     const { canSave, ready, saved, toggle, failedId } = useWatchlist();
 
     const { data, isLoading, error, refetch } = useQuery({

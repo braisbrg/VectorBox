@@ -53,12 +53,12 @@ una barra con guardar, «ya la he visto» y «no me interesa»; en pantalla tác
 | :--- | :--- | :--- | :--- |
 | Feed, `/explore` | `movie-carousel.tsx` | Tarjeta | QuickLook |
 | Watchlist | `watchlist-view.tsx` | Tarjeta | QuickLook |
-| Portada | `landing.tsx` | Tarjeta | QuickLook |
+| Portada | `landing.tsx` | Tarjeta; las primeras vienen en el HTML del servidor (`lib/server.ts`) | QuickLook |
 | Director y actor | `person-page.tsx` | Tarjeta; vistas y pendientes en total. El reparto guarda ocho nombres por película | QuickLook |
-| Parecidas de la ficha | `app/(app)/movie/[id]/page.tsx` | Tarjeta | QuickLook |
+| Parecidas de la ficha | `movie-dossier.tsx` | Tarjeta | QuickLook |
 | Hero del feed (desde 1024 px) | `feed-hero.tsx` | Q, título, año, duración, géneros, dirección, motivo, sinopsis, plataformas | QuickLook |
 | QuickLook | `quick-look.tsx` | Ver §3 | Ficha, director, actor o Letterboxd |
-| Ficha | `app/(app)/movie/[id]/page.tsx` | Dirección, año, duración, géneros, Q y notas, plataformas, reparto, sinopsis, reseña, motivo | Director o `/why` |
+| Ficha | `movie-dossier.tsx` | Dirección, año, duración, géneros, Q y notas, plataformas, reparto, sinopsis, reseña, motivo | Director o `/why` |
 | Desglose | `app/(app)/why/[id]/page.tsx`, `why-breakdown.tsx` | Señales, vecinas con `d`, clúster y las cuatro notas con su peso real | QuickLook |
 | Similares | `more-like-this.tsx` | Año, % con tu mezcla, Q | QuickLook |
 | Magic Box, por descripción o título | `magic-box.tsx`, `magic-box-results.tsx` | Año, duración, Q; dirección en el modo título | QuickLook |
@@ -72,6 +72,10 @@ una barra con guardar, «ya la he visto» y «no me interesa»; en pantalla tác
 | Imágenes para compartir | `share-cards.tsx`, `taste-card.tsx` | Q, % y título | — |
 
 Los ficheros sin ruta están en `frontend/components/`.
+
+**Sin cuenta** se abren la portada, `/try/mlt`, `/try/group`, la ficha, el director, el actor y el QuickLook
+de todas ellas. No llevan motivo ni los botones de guardar, vista y «no me interesa»: en su sitio hay un
+enlace para registrarse. `/why` sí pide cuenta, porque habla de la biblioteca del lector.
 
 ## 3. El QuickLook
 

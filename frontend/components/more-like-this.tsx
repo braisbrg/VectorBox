@@ -9,7 +9,7 @@ import { useSearchParams } from "next/navigation";
 import { Search, Loader2 } from "lucide-react";
 import { useMutation } from "@tanstack/react-query";
 import Image from "next/image";
-import { getTMDBImageUrl, api } from "@/lib/api";
+import { api, findTitles, getTMDBImageUrl, type TitleResult } from "@/lib/api";
 import { QuickLook, QuickLookFilm } from "@/components/quick-look";
 import { useLanguage } from "@/components/language-provider";
 import { cn, fmtPct, joinNames, localizedTitle } from "@/lib/utils";
@@ -17,16 +17,6 @@ import { AcidError } from "@/components/ui/acid-error";
 import { QBadge } from "@/components/film-parts";
 
 interface MoreLikeThisProps {
-}
-
-interface SearchedMovie {
-    tmdb_id: number;
-    title: string;
-    title_es?: string | null;
-    poster_path?: string;
-    year?: number;
-    overview?: string;
-    director?: string | null;
 }
 
 interface SimilarRec {
@@ -53,8 +43,8 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
     // — you typed it once, so you should not type it twice.
     const handoff = useSearchParams().get("q") ?? "";
     const [searchQuery, setSearchQuery] = useState(handoff);
-    const [searchResults, setSearchResults] = useState<SearchedMovie[]>([]);
-    const [seeds, setSeeds] = useState<SearchedMovie[]>([]);
+    const [searchResults, setSearchResults] = useState<TitleResult[]>([]);
+    const [seeds, setSeeds] = useState<TitleResult[]>([]);
     const [recs, setRecs] = useState<SimilarRec[]>([]);
     const [blendMode, setBlendMode] = useState<"centroid" | "rrf">("centroid");
     const [quickLook, setQuickLook] = useState<QuickLookFilm | null>(null);
@@ -64,14 +54,7 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
     const wantedSeeds = useRef("");
 
     const searchMutation = useMutation({
-        mutationFn: async (query: string) => {
-            const res = await api.get(`/api/search/autocomplete?q=${encodeURIComponent(query)}`);
-            // Tolera la forma antigua (array) y la nueva ({director, films}).
-            // Cambiar la forma sin esto dejó la búsqueda vacía en cualquier
-            // pestaña abierta con el bundle anterior: JS viejo + API nueva =
-            // `.length` sobre un objeto, sin un solo error en consola.
-            return (Array.isArray(res.data) ? res.data : res.data?.films ?? []) as SearchedMovie[];
-        },
+        mutationFn: async (query: string) => (await findTitles(query)).films,
         onSuccess: (data, query) => {
             if (query !== wantedQuery.current) return;
             const seen = new Set(seeds.map((s) => s.tmdb_id));
@@ -129,7 +112,7 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
         wantedQuery.current = q;
         if (q) searchMutation.mutate(q);
     };
-    const addSeed = (movie: SearchedMovie) => {
+    const addSeed = (movie: TitleResult) => {
         if (seeds.length >= MAX_SEEDS || seeds.some((s) => s.tmdb_id === movie.tmdb_id)) return;
         setSeeds((prev) => [...prev, movie]);
         // Mobile (handoff mlt): picking an anchor clears the search so the
@@ -142,7 +125,7 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
     };
     const removeSeed = (tmdbId: number) => setSeeds((prev) => prev.filter((s) => s.tmdb_id !== tmdbId));
 
-    const toggleSeed = (movie: SearchedMovie, isPicked: boolean) =>
+    const toggleSeed = (movie: TitleResult, isPicked: boolean) =>
         isPicked ? removeSeed(movie.tmdb_id) : addSeed(movie);
 
     const blends = seeds.length >= 2;
@@ -228,6 +211,7 @@ export function MoreLikeThis({}: MoreLikeThisProps) {
                         <span className="text-primary">⌕</span>
                         <input
                             type="text"
+                            name="q"
                             value={searchQuery}
                             onChange={(e) => setSearchQuery(e.target.value)}
                             aria-label={t("mlt2.search_ph")}

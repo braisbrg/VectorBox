@@ -87,6 +87,10 @@ const nextConfig = {
       },
     ],
   },
+  // Its own page until 2026-12-25; the landing does the same and more.
+  async redirects() {
+    return [{ source: '/try/magic', destination: '/', permanent: true }];
+  },
   // API Proxy — accepts either base URL (http://backend:8000) or full rewrite
   // target (http://backend:8000/api/:path*) so runtime & build env vars never disagree.
   async rewrites() {

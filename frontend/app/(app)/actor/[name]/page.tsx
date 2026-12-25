@@ -1,5 +1,13 @@
+import type { Metadata } from "next";
 import { PersonPage } from "@/components/person-page";
+import { preview } from "@/lib/server";
 
-export default async function Page({ params }: { params: Promise<{ name: string }> }) {
+type Props = { params: Promise<{ name: string }> };
+
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
+    return preview(decodeURIComponent((await params).name));
+}
+
+export default async function Page({ params }: Props) {
     return <PersonPage role="actor" name={decodeURIComponent((await params).name)} />;
 }

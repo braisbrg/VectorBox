@@ -148,7 +148,7 @@ Por orden de utilidad, dado lo que ya nos ha mordido:
 >
 > | evento | puerta que ya existía |
 > |---|---|
-> | `landing.query.chip` | `GET /search/showcase` — sólo lo consumen los chips |
+> | `landing.query.chip` | `GET /search/showcase` — los chips. El primer ejemplo lo pide el servidor al pintar la portada y lo guarda una hora, así que ya no suma uno por visita |
 > | `landing.query.free` | `POST /search/try` — anónima por diseño |
 > | `landing.cta.profile` | `POST /onboarding/init-session`, y sólo cuando se crea un invitado NUEVO (contar la llamada sería contar montajes de página) |
 > | `landing.view` | no está en la API: sale del log de acceso del frontend |

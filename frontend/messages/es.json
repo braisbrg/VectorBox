@@ -754,7 +754,7 @@
         "mode_phrase": "una frase",
         "mode_title": "un título",
         "hint_phrase": "en lenguaje normal — el motor la convierte en un punto del mapa",
-        "hint_title": "autocompleta sobre el catálogo y te da sus vecinas más cercanas",
+        "hint_title": "escribe una película y salen las que más se le parecen",
         "ph_phrase": "algo lento y triste sobre el duelo, sin sustos",
         "ph_title": "Seven Samurai",
         "results": "Resultado real del motor",
@@ -777,7 +777,14 @@
         "clear": "limpiar",
         "go": "buscar",
         "results_own": "tu búsqueda",
-        "st_down": "La demo no responde ahora mismo. Prueba otra vez en unos minutos."
+        "st_down": "La demo no responde ahora mismo. Prueba otra vez en unos minutos.",
+        "lbxd": "¿Usas Letterboxd?",
+        "lbxd_cta": "Trae tu historial →",
+        "like": "Se parecen a {x}.",
+        "missing": "{x} aún no está en el catálogo.",
+        "mix": "mezclar varias →",
+        "st_no_title": "No encontramos ninguna película con ese título. Prueba con el original o con menos palabras.",
+        "other": "¿Era otra?"
     },
     "explore": {
         "guest_session": "◌ sesión de invitado",
@@ -792,8 +799,6 @@
     },
     "try": {
         "guest_mode": "◌ modo invitado · uso limitado",
-        "mb_title": "magic box",
-        "mb_sub": "descríbelo con tus palabras · sin cuenta",
         "grp_title": "recomendación de grupo",
         "grp_body": "pega de 2 a 6 usuarios de letterboxd y encuentra la película que aguantará toda la mesa — la matriz de acuerdo muestra quién ha visto ya qué.",
         "grp_note": "Inicia sesión para usar Group Vibe: VectorBox combina perfiles y diarios públicos de Letterboxd con límites de uso para encontrar pelis en común."

@@ -754,7 +754,7 @@
         "mode_phrase": "a sentence",
         "mode_title": "a title",
         "hint_phrase": "in plain words — the engine turns it into a point on the map",
-        "hint_title": "autocompletes over the catalogue and returns its nearest neighbours",
+        "hint_title": "type a film and get the ones most like it",
         "ph_phrase": "something slow and sad about grief, no jump scares",
         "ph_title": "Seven Samurai",
         "results": "Real engine output",
@@ -777,7 +777,14 @@
         "clear": "clear",
         "go": "search",
         "results_own": "your search",
-        "st_down": "The demo is not answering right now. Try again in a few minutes."
+        "st_down": "The demo is not answering right now. Try again in a few minutes.",
+        "lbxd": "On Letterboxd?",
+        "lbxd_cta": "Bring your history →",
+        "like": "These are like {x}.",
+        "missing": "{x} is not in the catalogue yet.",
+        "mix": "mix several →",
+        "st_no_title": "We found no film with that title. Try the original one, or fewer words.",
+        "other": "Another one?"
     },
     "explore": {
         "guest_session": "◌ guest session",
@@ -792,8 +799,6 @@
     },
     "try": {
         "guest_mode": "◌ guest mode · rate-limited",
-        "mb_title": "magic box",
-        "mb_sub": "describe it in your own words · no account needed",
         "grp_title": "group rec",
         "grp_body": "paste 2–6 letterboxd handles and find the film your whole table will sit through — the peer-agreement matrix shows who's already seen what.",
         "grp_note": "Sign in to run Group Vibe: VectorBox combines profiles and public Letterboxd diaries under rate limits to find shared picks."
