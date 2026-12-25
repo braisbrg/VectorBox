@@ -33,6 +33,8 @@ not just what changed. Where a number appears, it was taken from the running sys
 - **The search bar says what it is**: Magic Box, by name, with a sentence to try that searches on click, and "Ctrl K" outside a Mac.
 - **Magic Box puts first what fits the request.** Its order was the quality order whatever was asked (rank correlation 0.94 with the score, 0.08 with the match, over 22 searches). The match now weighs three times: 0.79 and 0.24, "road movie" opens with *Easy Rider*, and the labelled searches score the same (nDCG@10 0.876, it was 0.873).
   - It understands "short": "una peli corta", "nothing too long" or "short comedy" look between 40 and 90 minutes, and "short films" up to 40. "Short and weird, like Lanthimos", one of its own examples, opened with a 141-minute film and now and then found nothing.
+  - "Short" counts wherever it is said. After an age or a subject it was ignored: "an old short quinqui film". When fewer than three films of the subject last under 90 minutes it reaches 105, because the quinqui classics last 95 to 105.
+  - "Old" and "classic" date the film, not the things in it: "an old house", "classical music" and "a classic car" were limited to films before 1985.
   - A request made only of filters ("French cinema", "documentaries", "science fiction") picks the best of the catalogue. "Cine francés" was compared with the word "cinema" and brought documentaries about cinema. A film's country is the first it lists: *Terminator 2* also lists France.
   - "Anime" is Japanese animation: "sci-fi anime" brought *Star Trek* and *Dune*. English requests take the same short cuts as Spanish ones.
   - The examples change every day: six of 24, each one searched in Spanish and in English.

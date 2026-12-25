@@ -48,7 +48,7 @@ from services.nlp_search import (
     try_parse_simple_intent,
 )
 from services.phrase_lexicon import fact_clauses, load_known, match_expression, normalize_needle, theme_text, understand
-from services.phrase_rules import MOOD_WORDS, Phrase, measured_against
+from services.phrase_rules import MOOD_WORDS, SHORT_FILM_MINUTES, SHORT_MAX_MINUTES, SHORT_STRETCHED_MINUTES, Phrase, measured_against
 from services.provider_service import ProviderService
 from services.qdrant_service import QdrantService
 from services.recommendation_engine import SHORT_FILM_MAX_RUNTIME, movie_quality_gate
@@ -131,6 +131,8 @@ _CATALOGUE_FIELDS = (
     "mpaa_ratings", "production_companies", "max_runtime_minutes", "min_runtime_minutes", "year_min", "year_max",
     "min_oscar_wins", "min_imdb_rating", "min_metacritic", "min_rating", "countries", "original_language", "spoken_languages",
 )
+
+SHORT_ENOUGH = 3  # films of the theme under the 90 minutes for "corta" to stay at 90
 
 
 _NON_TITLE_MARKERS = (
@@ -384,6 +386,14 @@ async def _run_natural_search(
                 "mood_bounds": None, "semantic_query": MOOD_WORDS[intent.mood] if by_rules else f"{MOOD_WORDS[intent.mood]}, {intent.semantic_query}",
                 "reasoning": BY_THEME if by_rules else intent.reasoning})
             clauses = fact_clauses(intent, (search_req.country_code or "ES").upper())
+
+        # "Corta" is a loose word and its 90 minutes are ours: the theme goes first. A limit given in minutes has no lower one.
+        if intent.tags and reference_id is None and (intent.min_runtime_minutes, intent.max_runtime_minutes) == (SHORT_FILM_MINUTES, SHORT_MAX_MINUTES):
+            of_the_theme = await _catalogue_selection(
+                db, 0, top_ranked=True, size=SHORT_ENOUGH, watchlist_ids=watchlist_ids, watched_tmdb_ids=left_out,
+                genres=intent.include_genres, clauses=[*clauses, Movie.keywords.overlap(intent.tags)], **{name: getattr(intent, name) for name in _CATALOGUE_FIELDS})
+            if len(of_the_theme) < SHORT_ENOUGH:
+                intent = intent.model_copy(update={"max_runtime_minutes": SHORT_STRETCHED_MINUTES})
 
         filters_only = intent.reasoning == FILTERS_ONLY and reference_id is None
         # The model's way of saying the same.

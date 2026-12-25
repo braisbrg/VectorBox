@@ -23,6 +23,7 @@ CLASSIC_YEAR_MAX = 1985
 MODERN_YEAR_MIN = 2000
 RECENT_YEARS = 5
 SHORT_MAX_MINUTES = 90
+SHORT_STRETCHED_MINUTES = 105  # when next to nothing of the theme is that short: "cine quinqui español antiguo" starts at 95
 SHORT_FILM_MINUTES = 40  # below this it is a "cortometraje", and whoever asks for "una corta" wants a film
 LONG_MIN_MINUTES = 150
 YEAR_STEP = 5
@@ -113,6 +114,9 @@ _GENRE_RE, _COUNTRY_RE, _THEME_RE, _FACT_RE = (re.compile(rf"\b(?:{_any(t)})\b")
 # Words that say what kind of film, as opposed to what happens in it.
 _KIND_WORDS = (frozenset(w for t in (GENRES, COUNTRIES, FACT_WORDS, STUDIOS, LANGUAGES, _DECADES) for form in t for w in form.split()) | frozenset(
     "peliculas pelicula pelis peli films film movies movie cine cinema algo something anything clasicas clasica recientes moderna modernas buena buenas pero but aunque muy y o and ,".split())) - ANYONE
+_AGE_RE = re.compile(r"(?: (?:antigu|clasic|modern|viej|nuev)[oa]s?| recientes?)+$")  # "cine español antiguo corto" is still about the film
+_ARTICLES = frozenset("un una unos unas el la los las a an the".split())
+_OF_THE_PLOT = frozenset("musica danza pelo cabello".split())  # classical music, short hair: never the film
 _TRANSLATED = frozenset(w for form in TAGS_ES for w in form.split())  # "éticos" is no typo of "épicos"
 _GENERAL = frozenset(w for t in (GENRES, COUNTRIES) for form in t for w in form.split()) | FILLER  # "crime drama" is two genres, not a tag
 # What a misspelt word is compared with: the words the rules can read.
@@ -267,8 +271,22 @@ class _Reader:
 
     def _of_the_film(self, start: int) -> bool:
         """Whether what goes before `start` speaks of the film ("un thriller…") and not of its plot ("un hombre…")."""
-        before = self.text[:start].split()
+        before = _AGE_RE.sub("", self.text[:start].rstrip()).split()
         return not before or before[-1] in _KIND_WORDS or before[-1].endswith("~")
+
+    def _after_a_theme(self, start: int) -> bool:
+        """"Cine quinqui corto" is a short film; "un viaje corto" is a short trip."""
+        before = _AGE_RE.sub("", self.text[:start].rstrip()).split()
+        return len(before) > 1 and before[-2] not in _ARTICLES and before[-1] not in _OF_THE_PLOT and bool(before[-1] in THEMES or self._tag(before[-1]))
+
+    def _of_a_thing(self, start: int, end: int) -> bool:
+        """"Una casa antigua", "una antigua leyenda", "música clásica": something in the film, and not the film."""
+        before, after = self.text[:start].split(), self.text[end:].split()
+        if not before or before[-1] in _OF_THE_PLOT:
+            return bool(before)
+        if before[-1] in _ARTICLES:
+            return bool(after) and after[0] not in _KIND_WORDS | FILLER and not re.search(rf"\b(?:{_FILM})\b", " ".join(after[:3]))
+        return len(before) > 1 and before[-2] in _ARTICLES and not self._of_the_film(start)
 
     def exclusions(self) -> None:
         if self.take(_NOT_FOR_KIDS_RE):
@@ -404,10 +422,10 @@ class _Reader:
             self.add("awards", ["any award"])
             self.labels["any award"] = m.group(0)
 
-    def _adjective(self, word: str) -> bool:
+    def _adjective(self, word: str, after_a_theme: bool = False) -> bool:
         """"Un documental largo": said of the film. "Un viaje largo" is not."""
         for m in re.finditer(rf"\b{word}\b", self.text):
-            if self._of_the_film(m.start()):
+            if self._of_the_film(m.start()) or (after_a_theme and self._after_a_theme(m.start())):
                 self.blank(m.start(), m.end())
                 return True
         return False
@@ -422,8 +440,8 @@ class _Reader:
         if self.take(_SHORT_FILM_RE):
             self.fields["max_runtime_minutes"] = SHORT_FILM_MINUTES
             return
-        short = self.take(_SHORT_RE) or self._adjective("(?<=. )cortos?")
-        long = self.take(_LONG_RE) or self._adjective("largos?")
+        short = self.take(_SHORT_RE) or self._adjective("(?<=. )cortos?", after_a_theme=True)
+        long = self.take(_LONG_RE) or self._adjective("largos?", after_a_theme=True)
         hours = r"(?:h|horas?|hours?|hrs?)"
         half = r"(?: (?:y media|and a half|and half))?"
         span = rf"(?:{_N} ?{hours}(?P<half>{half})(?: y? ?(?P<extra>\d+) ?(?:min|minutos|minutes))?|{_N} ?(?:min|mins|minutos?|minutes?)|(?P<hh>hora y media|an hour and a half)|media hora|half an hour)"
@@ -494,8 +512,9 @@ class _Reader:
             first = now - RECENT_YEARS
         elif self.take(r"\b(?:modern[oa]s?|modern|contemporane[oa]s?|contemporary)\b") and not dated:
             first = MODERN_YEAR_MIN
-        elif self.take(r"\b(?:clasic[oa]s?|clasicazos?|classics?|antigu[oa]s?|vintage|golden age|epoca dorada)\b") and not dated:
-            last = CLASSIC_YEAR_MAX
+        elif (m := re.search(r"\b(?:clasic[oa]s?|clasicazos?|classics?|antigu[oa]s?|vintage|golden age|epoca dorada)\b", self.text)) and not self._of_a_thing(*m.span()):
+            self.blank(*m.span())
+            last = last if dated else CLASSIC_YEAR_MAX
         elif self._adjective(r"(?:viej[oa]s?|old|older)(?! (?:man|men|woman|women|people|lady|ladies|friends?|couple|house|boy|amig|hombre|mujer))") and not dated:
             last = CLASSIC_YEAR_MAX
         if first is not None or last is not None:

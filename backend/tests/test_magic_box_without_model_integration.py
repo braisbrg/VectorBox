@@ -123,6 +123,26 @@ async def test_only_the_winners(monkeypatch, query, award, chip):
 
 
 @pytest.mark.asyncio
+async def test_short_gives_way_before_the_theme_does(monkeypatch):
+    """Spain's quinqui films start at 95 minutes: held to our 90, the list had none of them and began with *Muerte de un ciclista*."""
+    monkeypatch.setattr(search_router, "parse_user_intent_cached", None)
+
+    async def ask(query):
+        return await search_router._run_natural_search(
+            search_router.SearchRequest(query=query), None, db, TMDBClient(), QdrantService(), EmbeddingService())
+
+    async with AsyncSessionLocal() as db:
+        await load_known(db)
+        quinqui = await ask("una película de cine quinqui español antiguo corto")
+        zombies = await ask("cine de zombis corto")
+        in_minutes = await ask("cine quinqui español antiguo de menos de 90 minutos")
+    assert {"Navajeros", "Deprisa, deprisa"} <= {r["title_es"] or r["title"] for r in quinqui.results[:4]}
+    assert quinqui.intent["max_runtime_minutes"] == 105
+    assert zombies.intent["max_runtime_minutes"] == 90  # there are plenty
+    assert in_minutes.intent["max_runtime_minutes"] == 90  # that limit is the reader's
+
+
+@pytest.mark.asyncio
 async def test_a_bafta_nominee_did_not_win_one(monkeypatch):
     """OMDb writes "Nominated for 2 BAFTA Awards" too, and any film whose text said BAFTA counted as a winner."""
     monkeypatch.setattr(search_router, "parse_user_intent_cached", None)

@@ -22,7 +22,7 @@ KNOWN = Known(
     },
     surnames={"pacino": "al pacino", "huppert": "isabelle huppert", "kurosawa": "akira kurosawa", "morricone": "ennio morricone", "kaufman": ""},
     common_words=frozenset("pierden madre lose mother extraños ascensor strangers elevator mismo hombre vida perro largo viaje longer ultimos".split()),
-    tags={"isolated house": "isolated house", "heist": "heist", "west germany": "west germany", "japan": "japan"},
+    tags={"pelo": "hair", "isolated house": "isolated house", "heist": "heist", "west germany": "west germany", "japan": "japan"},
     companies={"kyoto animation": "Kyoto Animation"},
 )
 GHOSTS = ["ghost", "haunt", "poltergeist", "supernatural"]
@@ -112,6 +112,9 @@ def test_what_is_not_wanted_is_never_what_is_searched(query, fields):
     ("clásicos", (None, 1985)),
     ("entre 1950 y 1965", (1950, 1965)),
     ("un hombre viejo y su perro", None),  # he is old, the film need not be
+    # Until 2026-12-25 "una casa antigua encantada" left out every film after 1985.
+    ("una casa antigua encantada", None), ("la maldición de una antigua leyenda", None), ("un pianista de música clásica", None), ("a classic car", None),
+    ("un clásico de aventuras", (None, 1985)), ("una comedia romántica antigua", (None, 1985)), ("a classic heist movie", (None, 1985)), ("una de las antiguas", (None, 1985)),
 ])
 def test_years(query, years):
     fields = read_phrase(query, KNOWN).fields
@@ -121,6 +124,9 @@ def test_years(query, years):
 @pytest.mark.parametrize("query, minutes", [
     ("épica de hora y media", (None, 90)), ("menos de 100 min", (None, 100)), ("under an hour and a half", (None, 90)),
     ("de 2h 30min como mucho", (None, 150)), ("un documental largo", (150, None)), ("un viaje largo", (None, None)),
+    # Until 2026-12-25 the word was dropped in silence after an age or a theme.
+    ("cine quinqui español antiguo corto", (40, 90)), ("cine quinqui corto", (40, 90)), ("un thriller de atracos corto", (40, 90)), ("cine de vampiros largo", (150, None)),
+    ("una película de un atraco corto", (None, None)), ("una chica de pelo corto", (None, None)),
 ])
 def test_minutes(query, minutes):
     fields = read_phrase(query, KNOWN).fields
