@@ -146,6 +146,53 @@ test("a long biography opens in full, and leads to Wikipedia", async ({ page }) 
     await expect(page.getByRole("link", { name: "Wikipedia" })).toHaveAttribute("href", /\/eswiki,enwiki,eswiki\/Q25191$/);
 });
 
+// Until 2026-12-25 the page only said "seen": no rating could be given there, and a mark made by mistake stayed.
+test("a film is rated from its page, half stars too, and the mark comes off", async ({ page }) => {
+    await page.goto("/movie/8960"); // Hancock: see the watchlist test
+    const ask = page.getByRole("heading", { name: es.dossier.seen_ask });
+    const given = page.getByRole("status").filter({ hasText: "3,5★" });
+    await expect(ask).toBeVisible({ timeout: 20_000 });
+    await page.getByRole("button", { name: es.dossier.star.replace("{n}", "4") }).click({ position: { x: 5, y: 16 } });
+    await expect(given).toBeVisible();
+    const undo = page.getByRole("button", { name: es.dossier.undo });
+    await expect(undo).toBeVisible();
+    // It has reached the server, and has not only been drawn.
+    await page.reload();
+    await expect(given).toBeVisible({ timeout: 20_000 });
+
+    await undo.click();
+    await expect(ask).toBeVisible();
+    await page.reload();
+    await expect(ask).toBeVisible({ timeout: 20_000 });
+    await expect(given).toHaveCount(0);
+});
+
+// Until 2026-12-25 a person had one trade per page with no way to the others, and shorts and documentaries mixed with the features.
+test("a person's page filters their films and leads to their other trades", async ({ page }) => {
+    await page.goto("/director/Martin%20Scorsese");
+    const films = page.locator("main article");
+    const all = page.getByRole("button", { name: new RegExp(`^${es.dir.show_all} \\d+$`) });
+    await expect(all).toHaveAttribute("aria-pressed", "true", { timeout: 20_000 });
+    const total = await films.count();
+    await expect(all).toHaveText(`${es.dir.show_all} ${total}`);
+
+    let kinds = 0;
+    for (const kind of [es.dir.show_feature, es.dir.show_documentary, es.dir.show_short]) {
+        const only = page.getByRole("button", { name: new RegExp(`^${kind} \\d+$`) });
+        await only.click();
+        const shown = await films.count();
+        await expect(only).toHaveText(`${kind} ${shown}`);
+        kinds += shown;
+    }
+    expect(kinds).toBe(total);
+
+    await page.getByRole("navigation", { name: es.dir.trades }).getByRole("link", { name: es.dir.trade_actor }).click();
+    await page.waitForURL("**/actor/Martin%20Scorsese");
+    await expect(page.getByRole("link", { name: es.dir.trade_actor })).toHaveAttribute("aria-current", "page", { timeout: 20_000 });
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Martin Scorsese");
+    await expect(all).toHaveAttribute("aria-pressed", "true");
+});
+
 // Until 2026-12-24 the arrow jumped to another place on folding, squeezed against the logo.
 test("the button that folds the sidebar unfolds it from the same spot", async ({ page }) => {
     await page.goto("/feed");

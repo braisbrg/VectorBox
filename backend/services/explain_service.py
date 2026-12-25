@@ -18,15 +18,15 @@ from services.user_library import library_rows
 from utils.scoring import FILM_NOISE_TOP, GEM_IMDB_VOTES, GEM_TMDB_VOTES
 
 ANTI_VECTOR_WARNING_THRESHOLD = 0.72
+VECTOR_SAMPLE = 400  # Enough of a library for its mean; the closest films are searched in all of it.
 
 
 def why_library_query(user_id: int, tmdb_id: int):
-    """Rated and liked films used to explain why a film was recommended, capped at 400."""
+    """Every rated or liked film but this one: what explains why it was recommended."""
     return (
         library_rows(Movie.tmdb_id, Movie.title, Movie.title_es, Movie.year, Movie.poster_path, Movie.vectorbox_score, Movie.directors)
         .where(UserRating.user_id == user_id, or_(UserRating.rating.isnot(None), UserRating.is_liked.is_(True)), Movie.tmdb_id != tmdb_id)
         .order_by(desc(func.coalesce(UserRating.rating, 4.5)), desc(UserRating.watched_date).nullslast(), UserRating.id)
-        .limit(400)
     )
 
 
@@ -128,18 +128,22 @@ async def build_why_explanation(
     anti_vector_warning: Optional[dict] = None
 
     if target_vec is not None and rated_rows:
-        vec_map = await qdrant.get_vectors_batch([m.tmdb_id for _, m in rated_rows])
-        t = np.asarray(target_vec, dtype=np.float32)
-        t_norm = float(np.linalg.norm(t) or 1.0)
-        scored = [
-            (_cosine(t, t_norm, vec_map[m.tmdb_id]), r, m)
-            for r, m in rated_rows
-            if m.tmdb_id in vec_map
-        ]
-        scored.sort(key=lambda s: s[0], reverse=True)
-        if scored:
-            max_sim = max(0.0, scored[0][0])
+        by_id = {m.tmdb_id: (r, m) for r, m in rated_rows}
+        liked = [m.tmdb_id for r, m in rated_rows if (r.rating is not None and r.rating >= 3.5) or bool(getattr(r, "is_liked", False))]
+        disliked = [m for r, m in rated_rows if r.rating is not None and r.rating <= 2.0]
 
+        async def closest(ids: list[int], n: int) -> list[tuple]:
+            hits = await qdrant.search_similar(
+                target_vec, limit=n, score_threshold=0.0, with_payload=False,
+                filters={"include_tmdb_ids": ids, "include_unenriched": True},
+            )
+            return [(h["score"], *by_id[h["movie_id"]]) for h in hits]
+
+        near, near_liked, vec_map = await asyncio.gather(
+            closest(list(by_id), 5),
+            closest(liked, 3),
+            qdrant.get_vectors_batch(list(dict.fromkeys([m.tmdb_id for _, m in rated_rows[:VECTOR_SAMPLE]] + [m.tmdb_id for m in disliked]))),
+        )
         neighbors = [
             {
                 "tmdb_id": m.tmdb_id,
@@ -149,16 +153,13 @@ async def build_why_explanation(
                 "dist": round(max(0.0, 1.0 - sim), 2),
                 "poster_url": m.poster_path,
             }
-            for sim, _, m in scored[:5]
+            for sim, _, m in near
         ]
-        anchor_pool = [
-            (sim, r, m)
-            for sim, r, m in scored
-            if (r.rating is not None and r.rating >= 3.5) or bool(getattr(r, "is_liked", False))
-        ][:3]
-        weight_total = sum(max(s, 0.0) for s, _, _ in anchor_pool) or 1.0
-        anchors = []
-        for sim, r, m in anchor_pool:
+        max_sim = max(0.0, near_liked[0][0]) if near_liked else 0.0
+        # The closest films of a small library are often no closer than random ones: those are not a reason.
+        near_liked = [hit for hit in near_liked if hit[0] > FILM_NOISE_TOP]
+        weight_total = sum(sim for sim, _, _ in near_liked) or 1.0
+        for sim, r, m in near_liked:
             if (r.watch_count or 0) > 1:
                 reason = f"rewatched {r.watch_count}x"
             elif r.rating is not None:
@@ -173,9 +174,7 @@ async def build_why_explanation(
                     "title_es": m.title_es,
                     "year": m.year,
                     "rating": r.rating,
-                    "weight": round(max(sim, 0.0) / weight_total, 2),
-                    # The closest film of a small library is often no closer than a random one.
-                    "alike": sim > FILM_NOISE_TOP,
+                    "weight": round(sim / weight_total, 2),
                     "reason": reason,
                     "watch_count": r.watch_count or 0,
                     "watched_date": r.watched_date.strftime("%Y-%m-%d") if r.watched_date else None,
@@ -183,48 +182,19 @@ async def build_why_explanation(
                 }
             )
 
-        # Anti-vector check against disliked films (<= 2.0★). For libraries >400 rows,
-        # rated_rows ordered by rating DESC can truncate disliked films completely.
-        disliked = [
-            (sim, m)
-            for sim, r, m in scored
-            if r.rating is not None and r.rating <= 2.0
-        ]
-        if not disliked and len(rated_rows) >= 400:
-            extra_disliked_rows = (
-                await db.execute(
-                    library_rows(Movie.tmdb_id, Movie.title, Movie.title_es)
-                    .where(
-                        UserRating.user_id == user_id,
-                        UserRating.rating.isnot(None),
-                        UserRating.rating <= 2.0,
-                        Movie.tmdb_id != tmdb_id,
-                    )
-                    .order_by(UserRating.rating.asc(), desc(UserRating.watched_date).nullslast())
-                    .limit(60)
-                )
-            ).all()
-            extra_tids = [m.tmdb_id for _, m in extra_disliked_rows if m.tmdb_id not in vec_map]
-            if extra_tids:
-                vec_map.update(await qdrant.get_vectors_batch(extra_tids))
-            disliked = [
-                (_cosine(t, t_norm, vec_map[m.tmdb_id]), m)
-                for _, m in extra_disliked_rows
-                if m.tmdb_id in vec_map
-            ]
+        disliked = [m for m in disliked if m.tmdb_id in vec_map]
         if disliked:
-            d_vecs = [np.asarray(vec_map[m.tmdb_id], dtype=np.float32) for _, m in disliked if m.tmdb_id in vec_map]
-            if d_vecs:
-                anti_centroid = np.mean(d_vecs, axis=0)
-                anti_sim = _cosine(t, t_norm, anti_centroid)
-                if anti_sim >= ANTI_VECTOR_WARNING_THRESHOLD:
-                    closest_disliked = max(disliked, key=lambda item: item[0])[1]
-                    anti_vector_warning = {
-                        "cosine": round(anti_sim, 3),
-                        "closest_title": closest_disliked.title,
-                        "closest_title_es": closest_disliked.title_es,
-                        "closest_tmdb_id": closest_disliked.tmdb_id,
-                    }
+            t = np.asarray(target_vec, dtype=np.float32)
+            t_norm = float(np.linalg.norm(t) or 1.0)
+            anti_sim = _cosine(t, t_norm, np.mean([np.asarray(vec_map[m.tmdb_id], dtype=np.float32) for m in disliked], axis=0))
+            if anti_sim >= ANTI_VECTOR_WARNING_THRESHOLD:
+                closest_disliked = max(disliked, key=lambda m: _cosine(t, t_norm, vec_map[m.tmdb_id]))
+                anti_vector_warning = {
+                    "cosine": round(anti_sim, 3),
+                    "closest_title": closest_disliked.title,
+                    "closest_title_es": closest_disliked.title_es,
+                    "closest_tmdb_id": closest_disliked.tmdb_id,
+                }
 
     cluster_out = None
     clusters = (await db.execute(select(UserCluster).where(UserCluster.user_id == user_id))).scalars().all()
@@ -296,7 +266,7 @@ async def build_why_explanation(
     )
 
     signals_present = await _read_cached_trident_signals(user_id, movie.id)
-    vibe_present = signals_present["vibe"] or max_sim >= 0.65
+    vibe_present = signals_present["vibe"] or bool(anchors)
     auteur_present = signals_present["auteur"] or best_matches > 0
     crowd_present = signals_present["crowd"]
 

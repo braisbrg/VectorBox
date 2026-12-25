@@ -20,7 +20,8 @@ test("a visitor searches by title, reads the film and goes on to its director", 
     await page.waitForURL("**/movie/**");
     await expect(page.getByRole("heading", { level: 1 })).toHaveText(title, { ignoreCase: true });
     await expect(page.getByRole("link", { name: es.film.sign_up })).toBeVisible();
-    await expect(page.getByRole("button", { name: es.film.mark_watched })).toHaveCount(0);
+    // Nothing about their taste either: a visitor has none on record.
+    await expect(page.getByRole("heading", { name: new RegExp(`${es.dossier.seen_ask.replace("?", "\\?")}|${es.dossier.why_title}`) })).toHaveCount(0);
 
     await page.locator('a[href^="/director"]').first().click();
     await page.waitForURL("**/director/**");

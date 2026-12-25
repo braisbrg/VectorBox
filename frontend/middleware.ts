@@ -6,8 +6,7 @@ const isPublicRoute = createRouteMatcher([
     "/",                  // landing split-screen (logged-out); logged-in → /feed (page.tsx)
     "/try(.*)",           // guest features from the landing (mlt, group) — no auth
     "/movie/(.*)",        // to read and to share; saving a film still asks for an account
-    "/director/(.*)",
-    "/actor/(.*)",
+    "/(director|actor|writer|composer|cinematographer)/(.*)",
     "/login(.*)",
     "/register(.*)",
     "/privacy(.*)",

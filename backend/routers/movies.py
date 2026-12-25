@@ -20,6 +20,7 @@ from services.clustering_service import regroup_if_grown
 from services.movie_factory import extract_release_dates_map, upcoming_release
 from services.movie_service import MovieService
 from services.onboarding_service import maybe_complete_onboarding
+from services.phrase_words import awards_of
 from services.qdrant_service import QdrantService
 from models.schemas import TokenResponse
 
@@ -73,13 +74,13 @@ async def _user_state(db: AsyncSession, movie_id: int, user_id) -> Optional[dict
         return None
     row = (await db.execute(
         select(UserRating.rating, UserRating.is_watched, UserRating.is_watchlist,
-               UserRating.is_liked, UserRating.is_rejected, UserRating.review)
+               UserRating.is_liked, UserRating.is_rejected, UserRating.review, UserRating.watched_date, UserRating.watch_count)
         .where(UserRating.movie_id == movie_id)
         .where(UserRating.user_id == user_id)
     )).first()
     if not row:
         return {"is_watched": False, "is_watchlist": False, "is_liked": False,
-                "is_rejected": False, "rating": None, "review": None}
+                "is_rejected": False, "rating": None, "review": None, "watched_date": None, "from_app": True}
     return {
         "rating": row.rating,
         "is_watched": bool(row.is_watched),
@@ -87,7 +88,21 @@ async def _user_state(db: AsyncSession, movie_id: int, user_id) -> Optional[dict
         "is_liked": bool(row.is_liked),
         "is_rejected": bool(row.is_rejected),
         "review": row.review,
+        "watched_date": row.watched_date.strftime("%Y-%m-%d") if row.watched_date else None,
+        "from_app": not row.watch_count,  # A mark made here: Letterboxd's own would come back with the next import.
     }
+
+
+async def _saga(db: AsyncSession, collection_id: Optional[int]) -> list[dict]:
+    """The films of its collection in order, itself included; nothing if we only have this one."""
+    if not collection_id:
+        return []
+    rows = (await db.execute(
+        select(Movie.tmdb_id, Movie.title, Movie.title_es, Movie.year, Movie.poster_path, Movie.vectorbox_score)
+        .where(Movie.collection_id == collection_id, Movie.is_excluded.is_(False), Movie.is_adult.is_(False))
+        .order_by(Movie.year.asc().nullslast(), Movie.release_date_ww.asc().nullslast(), Movie.tmdb_id)
+    )).all()
+    return [dict(r._mapping) for r in rows] if len(rows) > 1 else []
 
 
 def _serialize_movie_detail(
@@ -103,7 +118,8 @@ def _serialize_movie_detail(
     budget: Optional[int] = None, revenue: Optional[int] = None,
     videos: list | None = None,
     streaming_providers: list | None = None, user_state: Optional[dict] = None,
-    release: Optional[dict] = None,
+    release: Optional[dict] = None, original_title: Optional[str] = None, tagline_es: Optional[str] = None,
+    countries: list | None = None, oscar_wins: Optional[int] = None, saga: list | None = None,
 ) -> dict:
     curated_videos = videos or []
     return {
@@ -140,6 +156,12 @@ def _serialize_movie_detail(
         "streaming_providers": streaming_providers,
         "user_state": user_state,
         "release": release,
+        "original_title": original_title,
+        "tagline_es": tagline_es,
+        "countries": countries or [],
+        "oscar_wins": oscar_wins or 0,
+        "awards": awards_of(tmdb_id),
+        "saga": saga or [],
     }
 
 
@@ -183,6 +205,9 @@ async def get_movie_details(
                 budget=movie.budget, revenue=movie.revenue, videos=movie.videos or [],
                 streaming_providers=streaming_providers,
                 release=upcoming_release(movie, country),
+                original_title=movie.original_title, tagline_es=movie.tagline_es,
+                countries=movie.omdb_countries, oscar_wins=movie.oscar_wins,
+                saga=await _saga(db, movie.collection_id),
                 user_state=await _user_state(db, movie.id, current_user.user_id if current_user else None),
             )
 
@@ -207,6 +232,7 @@ async def get_movie_details(
             budget=ext["budget"], revenue=ext["revenue"], videos=ext["videos"],
             tagline=details.get("tagline"), title_es=details.get("title_es"),
             overview_es=details.get("overview_es"),
+            original_title=details.get("original_title"), tagline_es=details.get("tagline_es"),
             vote_average=details.get("vote_average"), vote_count=details.get("vote_count"),
             release=upcoming_release(SimpleNamespace(
                 release_dates=extract_release_dates_map(details), is_upcoming=details.get("status") not in (None, "Released"),

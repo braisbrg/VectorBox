@@ -10,12 +10,25 @@ not just what changed. Where a number appears, it was taken from the running sys
 
 ## [Unreleased]
 
+**Upgrading:** run `alembic upgrade head` (one new column, the tagline in Spanish; the maintenance run fills it).
+
 ### Changed & Fixed
 - **New app shell.** At 1280 px the feed's content is 1086 px wide (it was 830) and its first row starts at 331 px (it was 555).
   - The right-hand console is gone. Filters open in a drawer from a button in the feed, and from the bottom on a phone.
   - One film panel, Quick Look, replaces four. It says why the film is there and has watchlist, seen and not interested, always in reach. On desktop a poster opens it; it used to open Letterboxd in a new tab (Ctrl or ⌘ + click still does).
   - The top bar is one wide search field.
-- **Films, directors and actors can be read without an account.** Their pages sent a visitor to the sign-in screen. They now open under a plain header, with the film's title and poster in the link preview; saving a film still asks for an account.
+- **Films and the people who make them can be read without an account.** Their pages sent a visitor to the sign-in screen. They now open under a plain header, with the film's title and poster in the link preview; saving a film still asks for an account.
+- **A film's page tells who made it, what it won and what you thought of it.**
+  - Writers, music, photography, studio, countries and original title, with a link for each person; the eight names of the cast (three before); its Oscars and other main prizes; the rest of its series, in order; and the trailer.
+  - A film is rated there, half stars included, and a mark made in VectorBox can be taken back. The page only said "seen": 63 of the 95 films marked in the app have no rating.
+  - "Why this film" is no longer offered for a film you have already seen.
+- **Whoever writes, scores or photographs a film has a page too**, and everyone's page leads to their other trades.
+  - It says who they work with again and again, as links, and separates features, documentaries and shorts: Scorsese's "46 films" are 27, 13 and 6. The average Q is that of the features.
+  - Films come by how many people have seen them on Letterboxd. TMDB's popularity opened De Niro's page with a 2026 release.
+  - A page could carry the photo and the life of someone else with that name: Steve McQueen the director had those of the actor. The person is now the one whose films are in the catalogue.
+- **"Why this film" cites a film only if it is really close.** It always named the three closest, however far: *Rear Window* for *Parasite*, no closer than unrelated films often are. It also compared only with the 400 best rated, and in the largest library the closest film was outside them for 44 % of recommendations.
+- **The CSV for Letterboxd carries your rating**; it only had the title and the year.
+- **Country names are Spanish in Spanish**, "Estados Unidos" and those that no longer exist included.
 - **The landing answers on the spot.**
   - A title gives the films closest to it on the same page, with the other films of that name one press away ("Solaris" is five) and the director's page when the name is a director's. It used to send you to another screen to type it again.
   - A sentence shows how it was read: subject, country, years, length. It also says what could not be filtered by, and from which film on the years or the country were let go.

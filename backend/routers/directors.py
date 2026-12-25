@@ -1,11 +1,12 @@
-"""A person's profile and filmography, as director or in the cast (queries Movie's arrays, no table of people)."""
+"""A person's profile and filmography in one trade: director, actor, writer... (Movie's arrays, no table of people)."""
 import logging
+from collections import Counter
 from datetime import date, timedelta
 from typing import Literal, Optional
 
 import json
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import get_db
@@ -16,6 +17,7 @@ from models.schemas import TokenResponse
 # La misma plegadura que usan los títulos (unaccent + lower + puntuación). Se
 # importa en vez de copiarse: dos definiciones de "el mismo nombre" se separan.
 from services.phrase_lexicon import match_expression, normalize_needle
+from services.recommendation_engine import SHORT_FILM_MAX_RUNTIME
 from services.tmdb_client import TMDBClient
 
 logger = logging.getLogger(__name__)
@@ -29,14 +31,12 @@ MIN_FILMS_TO_COMPARE = 3
 
 # Split cache: public filmography/TMDB bio cached 6h (shared across users); personal `library` recomputed per user.
 DIRECTOR_CACHE_TTL = timedelta(hours=6)
-DIRECTOR_CACHE_VERSION = "v3"  # v3: carries the Wikidata id
+DIRECTOR_CACHE_VERSION = "v4"  # v4: trades, team, kinds of film
 
-# Default to popularity so iconic films appear first.
-SORTS = {
-    "popularity": (Movie.popularity, True),
-    "year": (Movie.year, True),
-    "score": (Movie.vectorbox_score, True),
-    "title": (Movie.title, False),
+PersonRole = Literal["director", "actor", "writer", "composer", "cinematographer"]
+CREDITS = {
+    "director": Movie.directors, "actor": Movie.cast, "writer": Movie.writers,
+    "composer": Movie.composers, "cinematographer": Movie.cinematographers,
 }
 
 
@@ -47,28 +47,36 @@ def is_director(needle: str):
 
 
 def credited(role: str, name: str):
-    """An actor is matched as written, by the GIN index (1.5 ms): folding the cast took 297 ms to join 11 spellings."""
-    return Movie.cast.contains([name]) if role == "actor" else is_director(normalize_needle(name))
+    """Only a director is matched folded: folding the cast took 297 ms to join 11 spellings; as written, 1.5 ms by its GIN index.
+
+    shortcut: writers, composers and cinematographers have no index (25 ms, cached 6 h), add it if their pages get read a lot.
+    """
+    return is_director(normalize_needle(name)) if role == "director" else CREDITS[role].contains([name])
 
 
-def director_shape(rows: list, name: str = "") -> dict:
-    """Recurring cast (>=2, excluding self), top genres, span, and avg Q across full filmography."""
-    actors: dict = {}
-    genres: dict = {}
-    years: list = []
-    scores: list = []
-    for cast, film_genres, year, score in rows:
-        for a in cast or []:
-            actors[a] = actors.get(a, 0) + 1
-        for g in film_genres or []:
-            genres[g] = genres.get(g, 0) + 1
-        if year:
-            years.append(year)
-        if score is not None:
-            scores.append(score)
+def film_kind(film) -> str:
+    """One kind each, so that the counts add up: a documentary of half an hour is a short."""
+    if 0 < (film.runtime or 0) <= SHORT_FILM_MAX_RUNTIME:
+        return "short"
+    return "documentary" if "Documentary" in (film.genres or []) else "feature"
+
+
+def person_shape(films: list, name: str = "") -> dict:
+    """Who they repeat with (two films or more, themselves aside), the years, and the average Q of the features."""
+    def repeated(names) -> list[dict]:
+        return [{"name": n, "films": c} for n, c in Counter(names).most_common() if c >= 2 and n != name]
+
+    team: dict = {}
+    for role in ("writer", "composer", "cinematographer"):
+        for person in repeated(n for f in films for n in getattr(f, CREDITS[role].key) or []):
+            if person["films"] > team.get(person["name"], {"films": 0})["films"]:
+                team[person["name"]] = {**person, "role": role}
+    years = [f.year for f in films if f.year]
+    scores = [f.vectorbox_score for f in films if f.vectorbox_score is not None and film_kind(f) == "feature"]
     return {
-        "recurring_cast": [{"name": a, "films": n} for a, n in sorted(actors.items(), key=lambda kv: -kv[1]) if n >= 2 and a != name][:8],
-        "genres": [{"name": g, "films": n} for g, n in sorted(genres.items(), key=lambda kv: -kv[1])[:5]],
+        "recurring_cast": repeated(a for f in films for a in f.cast or [])[:8],
+        "directed_by": repeated(d for f in films for d in f.directors or [])[:8],
+        "team": sorted(team.values(), key=lambda p: -p["films"])[:8],
         "span": {"from": min(years), "to": max(years)} if years else None,
         "avg_score": round(sum(scores) / len(scores), 1) if scores else None,
     }
@@ -146,7 +154,7 @@ async def director_films(
     limit: int = Query(50, ge=1, le=PAGE_MAX),
     offset: int = Query(0, ge=0, le=5000),
     lang: Literal["en", "es"] = Query("en"),
-    role: Literal["director", "actor"] = Query("director"),
+    role: PersonRole = Query("director"),
     db: AsyncSession = Depends(get_db),
     tmdb: TMDBClient = Depends(get_tmdb_client),
     redis=Depends(get_redis),
@@ -155,7 +163,7 @@ async def director_films(
     current_user: Optional[TokenResponse] = Depends(get_optional_current_user),
 ):
     """Public filmography + optional per-user library stats (cached split by normalized name)."""
-    needle = name.strip() if role == "actor" else normalize_needle(name)
+    needle = normalize_needle(name) if role == "director" else name.strip()
     cache_key = (f"{role}:{DIRECTOR_CACHE_VERSION}:{lang}:"
                  f"{needle}:{sort}:{limit}:{offset}")
     public = None
@@ -168,6 +176,7 @@ async def director_films(
 
     if public is None:
         public = await _build_public(needle, sort, limit, offset, lang, db, tmdb, role)
+        public["roles"] = await _roles(public["name"], public.pop("credits"), db)
         try:
             await redis.setex(cache_key, DIRECTOR_CACHE_TTL, json.dumps(public))
         except Exception as e:
@@ -198,26 +207,25 @@ async def _build_public(needle: str, sort: str, limit: int, offset: int,
     if not all_movies:
         raise HTTPException(status_code=404, detail="No films by that name")
 
-    sort_key = sort if sort in SORTS else "popularity"
     shown_title = lambda m: (m.title_es if lang == "es" else None) or m.title or ""
     attr_map = {
-        "popularity": lambda m: (m.popularity is None, -(m.popularity or 0), m.title or ""),
+        # The most seen: TMDB's popularity is this week's, and named another film first for 46% of 515 directors.
+        "popularity": lambda m: (-(m.letterboxd_vote_count or 0), -(m.vote_count or 0), m.title or ""),
         "year": lambda m: (m.year is None, -(m.year or 0), m.title or ""),
         "score": lambda m: (m.vectorbox_score is None, -(m.vectorbox_score or 0), m.title or ""),
         # Folded: "Él" and "¡Átame!" came after Z.
         "title": lambda m: (normalize_needle(shown_title(m)) or shown_title(m).casefold(), shown_title(m)),
     }
-    sorted_movies = sorted(all_movies, key=attr_map[sort_key])
+    sorted_movies = sorted(all_movies, key=attr_map[sort])
     rows = sorted_movies[offset:offset + limit]
-    shape_rows = [(m.cast, m.genres, m.year, m.vectorbox_score, m.directors) for m in all_movies]
 
     name = next(
-        (d for r in shape_rows for d in (r[4] or []) if normalize_needle(d) == needle),
+        (d for m in all_movies for d in (m.directors or []) if normalize_needle(d) == needle),
         needle,
     )
 
     try:
-        person = await tmdb.get_person(name, lang=lang)
+        person = await tmdb.get_person(name, lang=lang, role=role, films=[m.tmdb_id for m in all_movies])
     except Exception as e:
         logger.warning("TMDB person lookup failed for %r: %s", name, e)
         person = None
@@ -225,11 +233,14 @@ async def _build_public(needle: str, sort: str, limit: int, offset: int,
     return {
         "name": name,
         "total": len(all_movies),
-        "sort": sort_key,
-        **director_shape([r[:4] for r in shape_rows], name),
+        "sort": sort,
+        # The most seen first: on a tie, whoever is in the best known film. Unsorted, ties changed place on their own.
+        **person_shape(sorted(all_movies, key=attr_map["popularity"]), name),
+        "credits": (person or {}).get("credits"),
         "profile_path": (person or {}).get("profile_path"),
         "biography": (person or {}).get("biography"),
         "birthday": (person or {}).get("birthday"),
+        "deathday": (person or {}).get("deathday"),
         "place_of_birth": (person or {}).get("place_of_birth"),
         "wikidata_id": (person or {}).get("wikidata_id"),
         "offset": offset,
@@ -241,12 +252,24 @@ async def _build_public(needle: str, sort: str, limit: int, offset: int,
                 "year": m.year,
                 "poster_path": m.poster_path,
                 "vectorbox_score": m.vectorbox_score,
-                "popularity": m.popularity,
+                "runtime": m.runtime,
+                "kind": film_kind(m),
                 "genres": m.genres or [],
             }
             for m in rows
         ],
     }
+
+
+async def _roles(name: str, credits: Optional[list], db: AsyncSession) -> dict:
+    """How many films they have in each trade. A namesake's trade is left out: none of its films is among this person's `credits`."""
+    has = {role: column.contains([name]) for role, column in CREDITS.items()}
+    rows = (await db.execute(
+        select(Movie.tmdb_id, *(clause.label(role) for role, clause in has.items()))
+        .where(or_(*has.values()), Movie.is_excluded.is_(False))
+    )).all()
+    films = {role: {r.tmdb_id for r in rows if getattr(r, role)} for role in CREDITS}
+    return {role: len(ids) for role, ids in films.items() if ids and (credits is None or ids & set(credits))}
 
 
 async def _build_library(

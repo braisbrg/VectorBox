@@ -5,7 +5,6 @@
 // the rest.
 
 import Image from "next/image";
-import Link from "next/link";
 import { getTMDBImageUrl, WhyBreakdown, WhyNeighbor, WhyAnchor } from "@/lib/api";
 import { useLanguage } from "@/components/language-provider";
 import { useShell } from "@/components/shell/shell-context";
@@ -57,12 +56,12 @@ function anchorReason(a: WhyAnchor, language: string, t: Translate): string {
 }
 
 // ============= ANCHOR LIST (D2/D3) =============
-export function AnchorList({ anchors, posterW = 28 }: { anchors: WhyAnchor[]; posterW?: number }) {
+export function AnchorList({ anchors, posterW = 28, row }: { anchors: WhyAnchor[]; posterW?: number; row?: boolean }) {
     const { t, language } = useLanguage();
     const { look } = useShell();
     if (!anchors.length) return <div className="font-mono text-[11px] text-fg-3">{t("why2.no_anchors")}</div>;
     return (
-        <div className="flex flex-col">
+        <div className={row ? "grid gap-x-4 sm:grid-cols-3" : "flex flex-col"}>
             {anchors.map((a, i) => (
                 <button
                     key={a.tmdb_id}
@@ -71,7 +70,7 @@ export function AnchorList({ anchors, posterW = 28 }: { anchors: WhyAnchor[]; po
                     onClick={() => look({ tmdb_id: a.tmdb_id, title: a.title, year: a.year, poster_url: a.poster_url })}
                     className={cn(
                         "group flex w-full items-center gap-2.5 py-2 text-left transition-colors hover:bg-bg-3",
-                        i > 0 && "border-t border-dashed border-border-2"
+                        !row && i > 0 && "border-t border-dashed border-border-2"
                     )}
                 >
                     <PMicro posterUrl={a.poster_url} title={a.title} w={posterW} />
@@ -143,18 +142,5 @@ export function ClusterCard({ cluster }: { cluster: WhyBreakdown["cluster"] }) {
                 )}
             </div>
         </div>
-    );
-}
-
-/** "see full breakdown →" under the film page's why panel. */
-export function BreakdownCta({ tmdbId }: { tmdbId: number }) {
-    const { t } = useLanguage();
-    return (
-        <Link
-            href={`/why/${tmdbId}`}
-            className="block w-full border border-border-2 bg-transparent px-2 py-1.5 text-center font-mono text-[11px] uppercase tracking-[0.1em] text-fg-2 transition-colors hover:border-primary hover:text-primary"
-        >
-            {t("why.full_breakdown")}
-        </Link>
     );
 }

@@ -107,6 +107,7 @@ async def test_similar_movies_calibrates_scores_uses_none_for_fallback_and_batch
         genres=["Sci-Fi"],
         poster_path="/inc.jpg",
         year=2010,
+        runtime=148,
         vote_average=8.4,
         vectorbox_score=89,
         imdb_rating=8.8,
@@ -243,10 +244,15 @@ async def test_directors_build_public_runs_single_catalogue_query():
         year=1954,
         poster_path="/ss.jpg",
         vectorbox_score=95.0,
-        popularity=80.0,
+        letterboxd_vote_count=900000,
+        vote_count=3000,
+        runtime=207,
         genres=["Action", "Drama"],
         cast=["Toshiro Mifune"],
         directors=["Akira Kurosawa"],
+        writers=[],
+        composers=[],
+        cinematographers=[],
     )
     res = Mock()
     res.scalars.return_value.all.return_value = [film]

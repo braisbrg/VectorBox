@@ -25,10 +25,10 @@ function rowReason(contributors: Contributor[] | undefined, sectionId: string, l
     return null;
 }
 
-/** One fact from the breakdown, the strongest signal first. `anchors` are films the reader liked; `neighbors` may not be. */
+/** One fact from the breakdown, the strongest signal first. `anchors` are liked films that are really alike; `neighbors` may be neither. */
 export function whyReason(why: WhyBreakdown, language: string): Line | null {
     const { trident, auteur, anchors, signals_present: present } = why;
-    const like = anchors[0]?.alike ? anchors[0] : null;
+    const like = anchors[0];
     const lines: Record<keyof typeof trident, Line | null> = {
         auteur: auteur?.films_rated
             ? { key: auteur.films_rated === 1 ? "reason.auteur_one" : "reason.auteur_many", vars: { x: auteur.name, n: String(auteur.films_rated) } }

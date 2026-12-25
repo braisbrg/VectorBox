@@ -1,4 +1,5 @@
 """Hermetic tests for Block 3 backend endpoints and MovieOfTheNight v4 expansions."""
+from datetime import date
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -23,6 +24,8 @@ async def test_user_state_exposes_letterboxd_review():
                 is_liked=True,
                 is_rejected=False,
                 review="Crisp shadows and unforgettable pacing.",
+                watched_date=date(2024, 5, 1),
+                watch_count=2,
             )
             return SimpleNamespace(first=lambda: row)
 
@@ -33,6 +36,7 @@ async def test_user_state_exposes_letterboxd_review():
     state = await movies_router._user_state(_FakeDBWithReview(), 10, 212)
     assert state["review"] == "Crisp shadows and unforgettable pacing."
     assert state["rating"] == 4.5
+    assert (str(state["watched_date"]), state["from_app"]) == ("2024-05-01", False)
 
     empty = await movies_router._user_state(_FakeDBEmpty(), 10, 212)
     assert empty["review"] is None

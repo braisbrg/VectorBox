@@ -62,7 +62,7 @@ async def _fetch_gated_similar_movies(db: AsyncSession, tmdb_ids: List[int]) -> 
 def _serialize_similar_movie(movie: Movie, similarity_pct: Optional[int]) -> dict:
     return {
         "movie_id": movie.tmdb_id, "title": movie.title, "poster_path": movie.poster_path,
-        "year": movie.year, "similarity_score": min(similarity_pct, 100) if similarity_pct is not None else None,
+        "year": movie.year, "runtime": movie.runtime, "similarity_score": min(similarity_pct, 100) if similarity_pct is not None else None,
         "streaming_providers": [], "overview": movie.overview, "vote_average": movie.vote_average,
         "vectorbox_score": movie.vectorbox_score, "imdb_rating": movie.imdb_rating,
         "metacritic_rating": movie.metacritic_rating, "title_es": movie.title_es, "overview_es": movie.overview_es,

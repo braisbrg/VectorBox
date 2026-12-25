@@ -273,6 +273,7 @@ async def test_similar_movies_tmdb_fallback_handles_list_and_skips_upcoming_db_r
         id=403,
         tmdb_id=7777,
         title="Good Local",
+        runtime=101,
         overview="Ok",
         poster_path="/g.jpg",
         year=2022,

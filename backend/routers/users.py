@@ -456,10 +456,11 @@ async def _clear_rss_redis_state(user_id: int) -> None:
 async def delete_my_rating(
     request: Request,
     tmdb_id: int,
+    watched: bool = False,
     current_user: TokenResponse = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Un-rate a film without destroying watchlist/watched/liked/review state."""
+    """Un-rate a film without destroying watchlist/liked/review state; with `watched`, take back a mark made here too."""
     movie = await get_movie_by_tmdb_or_404(db, tmdb_id)
     row = (
         await db.execute(
@@ -470,6 +471,8 @@ async def delete_my_rating(
         )
     ).scalar_one_or_none()
     if row is not None:
+        if watched and not row.watch_count:
+            row.is_watched = False
         has_other_state = bool(
             row.is_watchlist
             or row.is_liked

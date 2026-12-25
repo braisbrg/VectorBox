@@ -143,6 +143,7 @@ class MovieFactory:
                 poster_path=details.get("poster_path"),
                 backdrop_path=details.get("backdrop_path"),
                 tagline=details.get("tagline") or None,
+                tagline_es=details.get("tagline_es"),
                 is_adult=bool(details.get("adult", False)),
                 is_excluded=excluded,
                 vote_average=details.get("vote_average"),

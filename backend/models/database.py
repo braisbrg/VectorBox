@@ -113,6 +113,7 @@ class Movie(Base):
     is_adult = Column(Boolean, nullable=False, server_default="false")
     is_excluded = Column(Boolean, nullable=False, server_default="false")  # Soft-delete non-films
     tagline = Column(Text, nullable=True)
+    tagline_es = Column(Text, nullable=True)
 
     # Metadata freshness
     last_metadata_refresh = Column(DateTime, nullable=True)

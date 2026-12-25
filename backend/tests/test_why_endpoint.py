@@ -18,6 +18,7 @@ sys.path.append(os.getcwd())
 
 from unittest.mock import AsyncMock, Mock
 
+import numpy as np
 from fastapi import HTTPException
 
 
@@ -63,6 +64,21 @@ def _scalars_all_result(values):
     return res
 
 
+def _qdrant(target, vectors):
+    """Qdrant stub: the search ranks `vectors` by cosine, as the real one does."""
+    async def search(vec, limit=20, score_threshold=0.5, filters=None, with_payload=True):
+        def cos(v):
+            return float(np.dot(vec, v) / (np.linalg.norm(vec) * np.linalg.norm(v)))
+        hits = [{"movie_id": i, "score": cos(vectors[i]), "metadata": {}} for i in filters["include_tmdb_ids"] if i in vectors]
+        return sorted((h for h in hits if h["score"] >= score_threshold), key=lambda h: -h["score"])[:limit]
+
+    qdrant = Mock()
+    qdrant.get_vector = AsyncMock(return_value=target)
+    qdrant.get_vectors_batch = AsyncMock(side_effect=lambda ids: {i: vectors[i] for i in ids if i in vectors})
+    qdrant.search_similar = AsyncMock(side_effect=search)
+    return qdrant
+
+
 def _handler():
     from routers.recommendations import why_this_film
     return why_this_film.__wrapped__ if hasattr(why_this_film, "__wrapped__") else why_this_film
@@ -95,9 +111,7 @@ async def test_why_happy_path_shape_and_ordering():
         _scalars_all_result([["Jane Doe"]] * 3),  # loved films by the same directors, whole library
     ])
 
-    qdrant = Mock()
-    qdrant.get_vector = AsyncMock(return_value=[1.0, 0.0, 0.0])
-    qdrant.get_vectors_batch = AsyncMock(return_value={
+    qdrant = _qdrant([1.0, 0.0, 0.0], {
         201: [0.9, 0.1, 0.0],   # most similar
         202: [0.5, 0.6, 0.0],   # no closer than two random films
         203: [0.0, 1.0, 0.0],   # orthogonal
@@ -123,13 +137,10 @@ async def test_why_happy_path_shape_and_ordering():
     dists = [n["dist"] for n in out["neighbors"]]
     assert dists == sorted(dists)
     assert out["neighbors"][0]["tmdb_id"] == 201
-    # anchors exclude the 2★ film and weights sum to ~1
-    anchor_ids = {a["tmdb_id"] for a in out["anchors"]}
-    assert 203 not in anchor_ids
+    # 2026-12-25: the list always named three, so Parasite "looked like" Rear Window at 0.579, when two random
+    # films are at 0.48. In a library of 23 liked films the third was noise in 97% of the recommended ones.
+    assert [a["tmdb_id"] for a in out["anchors"]] == [201]
     assert abs(sum(a["weight"] for a in out["anchors"]) - 1.0) < 0.05
-    # 2026-12-23: "looks like X" named the closest liked film however far it was; with 23 liked films that
-    # was within the noise for 82% of the unseen catalogue.
-    assert [a["alike"] for a in out["anchors"]] == [True, False]
     # rank not yet computable → explicit nulls (UI hides)
     assert out["rank"] is None and out["rank_pool"] is None
 
@@ -207,9 +218,7 @@ async def test_why_credits_co_director_and_unrated_like():
         _scalars_all_result([]),
         _scalars_all_result([["Co Dir"]]),
     ])
-    qdrant = Mock()
-    qdrant.get_vector = AsyncMock(return_value=[1.0, 0.0, 0.0])
-    qdrant.get_vectors_batch = AsyncMock(return_value={
+    qdrant = _qdrant([1.0, 0.0, 0.0], {
         201: [0.85, 0.15, 0.0],
         202: [0.95, 0.05, 0.0],
     })
@@ -234,9 +243,22 @@ async def test_why_names_the_cluster_the_map_draws():
         _scalars_all_result([_movie(10, 300, "Medoid raw"), _movie(11, 301, "Medoid map")]),
     ])
     vectors = {201: [1.0, 0.0, 0.0], 202: [1.0, 0.2, 0.0], 300: [1.0, 0.0, 0.05], 301: [1.0, 0.9, 0.0]}
-    qdrant = Mock()
-    qdrant.get_vector = AsyncMock(return_value=[1.0, 0.3, 0.0])
-    qdrant.get_vectors_batch = AsyncMock(side_effect=lambda ids: {i: vectors[i] for i in ids})
+    qdrant = _qdrant([1.0, 0.3, 0.0], vectors)
 
     out = await _handler()(request=None, tmdb_id=100, current_user=_token(), db=db, qdrant=qdrant)
     assert out["cluster"]["name"] == "Map"
+
+
+@pytest.mark.asyncio
+async def test_a_film_close_only_to_one_you_hated_is_not_your_taste():
+    """2026-12-25: the closest of ALL rated films switched the taste signal on, so a film next to a 1★ read "close to your taste"."""
+    db = _db_with_results([
+        _scalar_result(_movie(1, 100, "Target", vectorbox_score=80.0)),
+        _rows_result([(_rating(5.0), _movie(2, 201, "Loved")), (_rating(1.0), _movie(3, 202, "Hated"))]),
+        _scalars_all_result([]),
+    ])
+    qdrant = _qdrant([1.0, 0.0, 0.0], {201: [0.2, 1.0, 0.0], 202: [0.95, 0.05, 0.0]})
+    out = await _handler()(request=None, tmdb_id=100, current_user=_token(), db=db, qdrant=qdrant)
+    assert out["anchors"] == [] and out["trident"]["vibe"] == 0.0
+    assert out["signals_present"]["vibe"] is False
+    assert out["anti_vector_warning"]["closest_tmdb_id"] == 202

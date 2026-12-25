@@ -130,8 +130,8 @@ def pick_fallback_overview(original_language: Optional[str], usable_overviews: D
     return None, None
 
 
-def spanish_texts(data: Dict) -> tuple[Optional[str], Optional[str]]:
-    """Title and synopsis for Spain; another country's only if Spain has none.
+def spanish_texts(data: Dict) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    """Title, synopsis and tagline for Spain; another country's only if Spain has none.
 
     TMDB leaves the title blank where Spain keeps the original one (Pulp Fiction, Amores perros).
     """
@@ -147,6 +147,7 @@ def spanish_texts(data: Dict) -> tuple[Optional[str], Optional[str]]:
     return (
         title or next((d["title"] for d in ordered if d.get("title")), None),
         next((d["overview"] for d in ordered if d.get("overview")), None),
+        next((d["tagline"] for d in ordered if d.get("tagline")), None),
     )
 
 
@@ -324,29 +325,35 @@ class TMDBClient:
             logger.warning(f"No TMDB match for '{title}' ({year}); first was '{results[0].get('title')}'")
         return picked
 
-    async def get_person(self, name: str, lang: str = "en") -> Optional[Dict]:
+    async def get_person(self, name: str, lang: str = "en", role: str = "director", films=()) -> Optional[Dict]:
+        """Who has that exact name; of several namesakes, the one credited in most of `films` (TMDB ids)."""
         name = (name or "").strip()[:200]
         if not name:
             return None
 
         async def _fetch():
             results = ((await self._make_request("/search/person", {"query": name, "include_adult": "false"})) or {}).get("results") or []
-            match = next((p for p in results if (p.get("name") or "").lower() == name.lower()), None)
+            params = {"language": TMDB_LANGS[lang]} if lang in TMDB_LANGS else {}
+            match, detail, credits = None, {}, set()
+            for person in [p for p in results if (p.get("name") or "").lower() == name.lower()][:5]:
+                found = await self._make_request(f"/person/{person['id']}", {**params, "append_to_response": "external_ids,movie_credits"}) or {}
+                theirs = {c["id"] for kind in ("cast", "crew") for c in (found.get("movie_credits") or {}).get(kind) or []}
+                if match is None or len(theirs & set(films)) > len(credits & set(films)):
+                    match, detail, credits = person, found, theirs
             if not match:
                 return None
-            params = {"language": TMDB_LANGS[lang]} if lang in TMDB_LANGS else {}
-            detail = await self._make_request(f"/person/{match['id']}", {**params, "append_to_response": "external_ids"}) or {}
             bio = (detail.get("biography") or "").strip()
             if not bio and params:
                 bio = ((await self._make_request(f"/person/{match['id']}", {}) or {}).get("biography") or "").strip()
             return {
                 "tmdb_id": match["id"], "name": match.get("name") or name,
                 "profile_path": match.get("profile_path"), "biography": bio or None,
-                "birthday": detail.get("birthday"), "place_of_birth": detail.get("place_of_birth"),
+                "birthday": detail.get("birthday"), "deathday": detail.get("deathday"), "place_of_birth": detail.get("place_of_birth"),
+                "credits": sorted(credits),
                 "wikidata_id": (detail.get("external_ids") or {}).get("wikidata_id") or None,
             }
 
-        return await self._cached_fetch(f"tmdb:person:v2:{lang}:{name.lower()}", timedelta(days=30), _fetch)
+        return await self._cached_fetch(f"tmdb:person:v3:{lang}:{role}:{name.lower()}", timedelta(days=30), _fetch)
 
     async def get_movie_details(self, tmdb_id: int, force_refresh: bool = False) -> Optional[Dict]:
         """Film details with the flat fields callers read; the raw TMDB blocks are dropped (33 KB -> 5 KB cached)."""
@@ -373,7 +380,7 @@ class TMDBClient:
                 ov = (td.get("overview") or "").strip()
                 if len(ov) >= MIN_OVERVIEW_CHARS:
                     usable_overviews[t.get("iso_639_1")] = ov
-            title_es, overview_es = spanish_texts(data)
+            title_es, overview_es, data["tagline_es"] = spanish_texts(data)
             if title_es:  # None: known to be the same, so a refresh clears the old one
                 data["title_es"] = title_es if title_es != data.get("title") else None
             if overview_es and overview_es != data.get("overview"):

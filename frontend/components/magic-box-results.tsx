@@ -5,7 +5,7 @@ import { QBadge } from "@/components/film-parts";
 import type { QuickLookFilm } from "@/components/quick-look";
 import { getTMDBImageUrl, type ShowcaseFilm, type TitleMatches, type TitleResult } from "@/lib/api";
 import { PROVIDER_NAMES } from "@/lib/constants";
-import { cn, countryLabel, fmtRuntime, genreLabel, joinNames, localizedTitle } from "@/lib/utils";
+import { cn, countriesLabel, fmtRuntime, genreLabel, joinNames, localizedTitle } from "@/lib/utils";
 
 export interface SearchResult {
     movie_id: number;
@@ -71,13 +71,6 @@ const FACT_LABELS = new Set([
     "silent film", "black and white", "woman director", "based on true story", "based on novel", "based on comic", "based on video game",
     "remake", "stop motion", "christmas", "superhero", "lgbt", "oscar nominated",
 ]);
-// Second names of a country that is already in the list.
-const COUNTRY_ALIASES = new Set(["USA", "UK", "West Germany", "East Germany"]);
-
-function countriesLabel(names: string[], language: string): string {
-    const shown = names.filter((n) => names.length === 1 || !COUNTRY_ALIASES.has(n));
-    return shown.slice(0, 3).map((n) => countryLabel(n, language)).join(" · ") + (shown.length > 3 ? ` +${shown.length - 3}` : "");
-}
 
 export function intentToChips(intent: SearchIntent, language: string, t: TFn): Chip[] {
     const chips: Chip[] = [];
@@ -94,7 +87,7 @@ export function intentToChips(intent: SearchIntent, language: string, t: TFn): C
     add("crew", intent.crew_name && `${intent.crew_role ? `${t(`mb.role.${intent.crew_role}`)}: ` : ""}${intent.crew_name}`, "crew_role", "crew_name");
     add("studio", intent.production_companies?.[0], "production_companies");
     add("platform", list(intent.providers?.map((id) => PROVIDER_NAMES[id]).filter(Boolean)), "providers");
-    add("country", intent.countries?.length && countriesLabel(intent.countries, language), "countries");
+    add("country", intent.countries?.length && countriesLabel(intent.countries, language, t), "countries");
     add("era", (intent.year_min || intent.year_max) && `${intent.year_min ?? "…"}–${intent.year_max ?? "…"}`, "year_min", "year_max");
     // A short film asked for leaves out the shorts of under 40 minutes; that is ours to know, not a request.
     add("duration", max ? `<${max} min` : min && `>${min} min`, "max_runtime_minutes", "min_runtime_minutes");
@@ -102,7 +95,7 @@ export function intentToChips(intent: SearchIntent, language: string, t: TFn): C
     add("facts", list(intent.facts?.map((f) => (FACT_LABELS.has(f) ? t(`mb.fact.${f.replaceAll(" ", "_")}`) : label(f)))), "facts");
     add("without", list([
         ...(intent.exclude_genres ?? []).map((g) => genreLabel(g, t).toLowerCase()),
-        ...(intent.exclude_countries?.length ? [countriesLabel(intent.exclude_countries, language)] : []),
+        ...(intent.exclude_countries?.length ? [countriesLabel(intent.exclude_countries, language, t)] : []),
         ...(intent.exclude_terms ?? []).filter((term) => intent.labels?.[term]).map(label),
     ]), "exclude_genres", "exclude_countries", "exclude_terms");
     add("oscars", intent.min_oscar_wins && `≥${intent.min_oscar_wins}`, "min_oscar_wins");

@@ -54,5 +54,6 @@ setup("a guest's ratings follow them into their account", async ({ page }) => {
 
     expect(claimed).toMatchObject({ migrated: true, ratings_transferred: 15 });
     await page.goto(`/movie/${firstFilm}`);
-    await expect(page.getByText(es.dossier.already_seen)).toContainText("5★");
+    await expect(page.getByRole("heading", { name: es.dossier.your_rating })).toBeVisible();
+    await expect(page.getByRole("status").filter({ hasText: "5★" })).toBeVisible();
 });

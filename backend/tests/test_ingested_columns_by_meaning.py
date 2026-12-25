@@ -65,6 +65,15 @@ def test_why_keeps_the_loved_films_whatever_their_import_order(db):
     assert 1 in _movie_ids(db, _why_library_query(user_id=1, tmdb_id=999))
 
 
+def test_why_looks_at_the_whole_library(db):
+    """2026-12-25: only the 400 best rated were compared. With 1,126 liked films, the closest one was outside them for
+    44% of the recommended films, and another took its place."""
+    for i in range(1, 452):
+        _add(db, i, created=T0, rating=5.0)
+    _add(db, 900, created=T0, rating=3.5)
+    assert 900 in _movie_ids(db, _why_library_query(user_id=1, tmdb_id=999))
+
+
 def test_the_taste_map_keeps_what_was_watched_and_added_last(db):
     # Library: the film watched last was imported first.
     _add(db, 1, created=T0, rating=3.0, watched=datetime(2026, 11, 1))
@@ -83,7 +92,7 @@ def test_the_taste_map_keeps_what_was_watched_and_added_last(db):
 @pytest.mark.asyncio
 async def test_the_letterboxd_export_carries_no_made_up_watch_date():
     rows = [SimpleNamespace(letterboxd_uri="https://letterboxd.com/film/x/", title="X", year=2001,
-                            created_at=datetime(2026, 8, 10, 12, 0))]
+                            created_at=datetime(2026, 8, 10, 12, 0), rating=4.5)]
     db = Mock()
     db.execute = AsyncMock(return_value=SimpleNamespace(all=lambda: rows))
     resp = await export_web_watches_csv(
@@ -92,6 +101,8 @@ async def test_the_letterboxd_export_carries_no_made_up_watch_date():
 
     assert "2026-08-10" not in body
     assert "X" in body  # the film itself is still exported
+    # 2026-12-25: 32 films rated here reached Letterboxd as seen and without their rating.
+    assert [line.split(",")[-1] for line in body.splitlines()] == ["Rating", "4.5"]
 
 
 @pytest.mark.asyncio

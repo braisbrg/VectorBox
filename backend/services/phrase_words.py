@@ -190,6 +190,14 @@ AWARD_FOR = _by_form({
 })
 # What "best film" is called where it has a name of its own.
 TOP_PRIZE = {"cannes": "palme d'or", "venice": "golden lion", "berlin": "golden bear", "san sebastian": "golden shell"}
+
+
+def awards_of(tmdb_id: int) -> List[str]:
+    """What a film won. The top prize already says its festival, and "best film" its award."""
+    won = [award for award, films in AWARD_FILMS.items() if tmdb_id in films and not award.startswith("any ")]
+    return [award for award in won if TOP_PRIZE.get(award, f"{award} best film") not in won]
+
+
 # Awards nobody told us who won: they are said, never guessed.
 UNKNOWN_AWARDS = _by_form({
     "Feroz": "premio feroz|premios feroz", "Gaudí": "premio gaudi|premios gaudi", "Forqué": "premio forque|premios forque", "Ariel": "premio ariel|premios ariel", "Platino": "premio platino|premios platino",

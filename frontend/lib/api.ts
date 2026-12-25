@@ -377,8 +377,6 @@ export interface WhyAnchor {
     year?: number;
     rating?: number;
     weight: number;
-    /** Closer to the film than two random films are: only then may a text say they are alike. */
-    alike: boolean;
     reason: string;
     watch_count?: number;
     watched_date?: string | null;
@@ -458,6 +456,14 @@ export interface MovieDetail {
     videos?: MovieVideo[];
     trailer_key?: string | null;
     tagline?: string | null;
+    tagline_es?: string | null;
+    original_title?: string | null;
+    countries?: string[];
+    oscar_wins?: number;
+    /** Keys of `award.*` in the messages. */
+    awards?: string[];
+    /** Its collection in order, itself included. Empty when we only have this one. */
+    saga?: { tmdb_id: number; title: string; title_es?: string | null; year?: number | null; poster_path?: string | null; vectorbox_score?: number | null }[];
     match_score: number | null;
     vectorbox_score?: number | null;
     imdb_rating?: number;
@@ -487,6 +493,9 @@ export interface MovieUserState {
     is_liked: boolean;
     is_rejected: boolean;
     review?: string | null;
+    watched_date?: string | null;
+    /** Marked here, so it can be taken back here: Letterboxd's own marks return with the next import. */
+    from_app?: boolean;
 }
 
 export const getMovieDetail = (tmdbId: number, country: string = "ES"): Promise<MovieDetail> =>
@@ -497,6 +506,7 @@ export interface SimilarMovie {
     title: string;
     poster_path?: string | null;
     year?: number;
+    runtime?: number;
     similarity_score: number | null;
     vectorbox_score?: number | null;
     overview?: string;
@@ -572,6 +582,11 @@ export const getMyProfile = (): Promise<ProfileAggregates> => getJson("/api/user
 
 /** Un-rate a film (profile "recently rated" → ✕). */
 export const unrateFilm = (tmdbId: number): Promise<void> => deleteJson(`/api/users/me/ratings/${tmdbId}`);
+
+export const rateFilm = (tmdbId: number, rating: number): Promise<void> => postJson(`/api/movies/${tmdbId}/rate`, { rating });
+
+/** Take back a film marked as seen here, and its rating. */
+export const unwatchFilm = (tmdbId: number): Promise<void> => deleteJson(`/api/users/me/ratings/${tmdbId}?watched=true`);
 
 // ---- Stats (/stats) — distributions only; headline numbers live in ProfileAggregates ----
 /** A film as the stats lists reference it. */
@@ -735,8 +750,10 @@ export const findTitles = async (q: string): Promise<TitleMatches> => {
     return Array.isArray(found) ? { films: [], director: null } : found; // [] is the answer to a single letter
 };
 
-// ---- A person's page (/director/[name], /actor/[name]) ----
-export type PersonRole = "director" | "actor";
+// ---- A person's page (/director/[name], /actor/[name]...) ----
+export const PERSON_ROLES = ["director", "actor", "writer", "composer", "cinematographer"] as const;
+export type PersonRole = (typeof PERSON_ROLES)[number];
+export type FilmKind = "feature" | "documentary" | "short";
 
 export interface PersonFilm {
     tmdb_id: number;
@@ -745,8 +762,15 @@ export interface PersonFilm {
     year?: number | null;
     poster_path?: string | null;
     vectorbox_score?: number | null;
-    popularity?: number | null;
+    runtime?: number | null;
+    kind: FilmKind;
     genres: string[];
+}
+
+export interface Colleague {
+    name: string;
+    films: number;
+    role?: PersonRole;
 }
 
 export interface PersonProfile {
@@ -757,12 +781,17 @@ export interface PersonProfile {
     profile_path?: string | null;
     biography?: string | null;
     birthday?: string | null;
+    deathday?: string | null;
     place_of_birth?: string | null;
     wikidata_id?: string | null;
-    /** Actors in ≥2 of their films, themselves excluded. */
-    recurring_cast: { name: string; films: number }[];
-    genres: { name: string; films: number }[];
+    /** How many films they have in each of their trades. */
+    roles: Partial<Record<PersonRole, number>>;
+    /** Who they share two films or more with, themselves excluded. */
+    recurring_cast: Colleague[];
+    directed_by: Colleague[];
+    team: Colleague[];
     span?: { from: number; to: number } | null;
+    /** Of the features alone. */
     avg_score?: number | null;
     /** Null when signed out — the page renders without it. */
     library?: {

@@ -527,7 +527,7 @@ def _web_watches_query(user_id: int, *, ascending: bool):
     return (
         select(
             Movie.tmdb_id, Movie.title, Movie.title_es, Movie.year,
-            Movie.letterboxd_uri, Movie.poster_path,
+            Movie.letterboxd_uri, Movie.poster_path, UserRating.rating,
         )
         .join(UserRating, Movie.id == UserRating.movie_id)
         .where(UserRating.user_id == user_id)
@@ -580,12 +580,13 @@ async def export_web_watches_csv(
 
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["Letterboxd URI", "Title", "Year"])
+    writer.writerow(["Letterboxd URI", "Title", "Year", "Rating"])
     for r in rows:
         writer.writerow([
             _csv_safe(r.letterboxd_uri),
             _csv_safe(r.title),
             _csv_safe(r.year),
+            r.rating,
         ])
     buf.seek(0)
     return StreamingResponse(

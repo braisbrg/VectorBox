@@ -35,6 +35,7 @@ _TMDB_TRUTHY_FIELDS = (
     ("directors", "directors"),
     ("overview_es", "overview_es"),
     ("tagline", "tagline"),
+    ("tagline_es", "tagline_es"),
     ("backdrop_path", "backdrop_path"),
 )
 

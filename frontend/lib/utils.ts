@@ -64,11 +64,18 @@ export function localizeFields<T>(data: T, language: string): T {
     ) as T;
 }
 
-/** "Estados Unidos", or "EE. UU." on a badge: how a country code reads. */
 let regionCodes: Map<string, string> | undefined;
+// Names the browser's table of countries does not have, or not under that spelling.
+const OTHER_CODES: Record<string, string> = {
+    "United States": "US", USA: "US", "United Kingdom": "GB", UK: "GB", "Czech Republic": "CZ", Turkey: "TR", "Bosnia and Herzegovina": "BA",
+};
+const GONE = new Set(["West Germany", "East Germany", "Soviet Union", "Czechoslovakia", "Yugoslavia"]);
+// Second names of a country: left out where the first one is in the list too.
+const SAME_COUNTRY: Record<string, string> = { USA: "United States", UK: "United Kingdom", "West Germany": "Germany", "East Germany": "Germany" };
 
-/** The catalogue keeps countries by their English name. One that no longer exists has no translation and stays as it is. */
-export function countryLabel(name: string, language: string): string {
+/** The catalogue keeps countries by their English name. */
+function countryLabel(name: string, language: string, t: (key: string) => string): string {
+    if (GONE.has(name)) return t(`country.${name.toLowerCase().replace(" ", "_")}`);
     if (!regionCodes) {
         regionCodes = new Map();
         const english = new Intl.DisplayNames("en", { type: "region", style: "short" });
@@ -78,10 +85,16 @@ export function countryLabel(name: string, language: string): string {
             if (region && region !== a + b && !regionCodes.has(region)) regionCodes.set(region, a + b);
         }
     }
-    const code = regionCodes.get({ "United States": "US", "United Kingdom": "UK" }[name] ?? name);
+    const code = OTHER_CODES[name] ?? regionCodes.get(name);
     return code ? regionName(code, language) : name;
 }
 
+export function countriesLabel(names: string[], language: string, t: (key: string) => string): string {
+    const shown = names.filter((n) => !names.includes(SAME_COUNTRY[n]));
+    return shown.slice(0, 3).map((n) => countryLabel(n, language, t)).join(" · ") + (shown.length > 3 ? ` +${shown.length - 3}` : "");
+}
+
+/** "Estados Unidos", or "EE. UU." on a badge: how a country code reads. */
 export const regionName = (code: string, language: string, style: "long" | "short" = "long") =>
     new Intl.DisplayNames(language, { type: "region", style }).of(code) ?? code;
 

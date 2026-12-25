@@ -624,17 +624,15 @@ async def autocomplete_search(
         person_name = next(
             n for names in (mv.directors for mv in director_rows) for n in (names or []) if lower in n.lower()
         )
-        total = await db.scalar(
-            select(func.count()).select_from(
-                select(Movie.id).where(Movie.directors.contains([person_name]), Movie.is_excluded.is_(False)).subquery()
-            )
-        )
+        films = (await db.scalars(
+            select(Movie.tmdb_id).where(Movie.directors.contains([person_name]), Movie.is_excluded.is_(False))
+        )).all()
         profile_path = None
         try:
-            profile_path = ((await tmdb.get_person(person_name)) or {}).get("profile_path")
+            profile_path = ((await tmdb.get_person(person_name, films=films)) or {}).get("profile_path")
         except Exception as e:
             logger.warning("TMDB person lookup failed for %r: %s", person_name, e)
-        director_card = {"name": person_name, "film_count": total or 0, "profile_path": profile_path}
+        director_card = {"name": person_name, "film_count": len(films), "profile_path": profile_path}
 
     def _to_item(tmdb_id: int, title: str, year: Optional[int], poster_path: Optional[str], overview: str, director: Optional[str], title_es: Optional[str]) -> Dict:
         return {
